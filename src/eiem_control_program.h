@@ -136,6 +136,7 @@ struct Program {
   std::vector<Binding> bindings;
   std::vector<EiemControlRenderRules::DissolveRule> dissolves;
   std::vector<EiemControlRenderRules::CharacterSurface> surfaces;
+  std::vector<EiemControlRenderRules::GlobalMaterialRule> globalMaterials;
   std::vector<GlobalCloth> globalCloths;
   std::map<std::string,Ui> ui;
   std::map<std::string,std::vector<std::string>> children;
@@ -328,8 +329,17 @@ inline RuleFields TransitionProfile(const RuleFields& values){
     }else if(Starts(field,"keyword.")){
       Check(Boolean(value)&&profile.emplace("keyword",field.substr(8)).second,"transition requires one enabled Shader keyword");
     }else if(Starts(field,"texture.")){
-      Check(Starts(value,"game:")&&profile.emplace("mask",field.substr(8)).second,"transition texture requires one game: logical path");
-      profile.emplace("texture",value.substr(5));
+      Check(profile.emplace("mask",field.substr(8)).second,"transition requires one texture property");
+      if(Starts(value,"game:")){
+        profile.emplace("texture",value.substr(5));
+      }else if(Starts(value,"file:")){
+        Check(EiemControlRenderRules::ValidLocalDdsPath(value),"transition local texture requires file:<relative>.dds");
+        profile.emplace("texture",value);
+      }else{
+        const auto wrapped="file:"+value;
+        Check(EiemControlRenderRules::ValidLocalDdsPath(wrapped),"transition texture requires game:assets/... or local .dds path");
+        profile.emplace("texture",wrapped);
+      }
     }else if(Starts(field,"sweep.")){
       profile.emplace("cutoff."+field.substr(6),value);
     }else{
@@ -359,13 +369,64 @@ inline ClothProfileInputs ReadClothProfile(const RuleFields& fields,const EiemVa
           optional("world_inertia"),optional("local_inertia"),optional("world_inertia_smoothing"),
           optional("preview_world_inertia"),optional("max_distance"),optional("preview_max_distance")};
 }
+inline std::vector<std::string> SplitArgs(const std::string& text){
+  std::vector<std::string> out;
+  int depth=0;
+  size_t start=0;
+  for(size_t i=0;i<=text.size();++i){
+    const char c=i<text.size()?text[i]:',';
+    if(c=='(')++depth;
+    else if(c==')'&&depth>0)--depth;
+    else if(c==','&&depth==0){
+      auto part=Trim(text.substr(start,i-start));
+      Check(!part.empty(),"empty comma-separated expression");
+      out.push_back(std::move(part));
+      start=i+1;
+    }
+  }
+  return out;
+}
+inline void SplitGlobalMaterialCondition(std::string condition,std::vector<std::string>& shaders,std::string& remaining){
+  remaining.clear();
+  condition=Trim(condition);
+  if(condition.empty())return;
+  auto pos=condition.find("target.shader");
+  if(pos==condition.npos){remaining=condition;return;}
+  // Extract optional leading condition before && and optional trailing condition after &&
+  std::string before=Trim(condition.substr(0,pos));
+  std::string rest=Trim(condition.substr(pos));
+  if(!before.empty()&&before.back()=='('){
+    // Shader group wrapped in parentheses: ... && (target.shader == ... || ...)
+    auto close=rest.find(')');
+    Check(close!=rest.npos,"unclosed parenthesis around target.shader filter");
+    auto filterStr=ShaderFilter(rest.substr(0,close));
+    for(const auto& s:EiemControlRenderRules::List(filterStr))shaders.push_back(s);
+    before=Trim(before.substr(0,before.size()-1));
+    std::string after=Trim(rest.substr(close+1));
+    if(before.size()>=2&&before.substr(before.size()-2)=="&&")before=Trim(before.substr(0,before.size()-2));
+    if(Starts(after,"&&"))after=Trim(after.substr(2));
+    if(!before.empty()&&!after.empty())remaining="("+before+") && ("+after+")";
+    else remaining=before.empty()?after:before;
+    return;
+  }
+  // Unparenthesized: either whole string is shader filter or split on &&
+  auto andAfter=rest.find("&&");
+  std::string filterPart=andAfter==rest.npos?rest:Trim(rest.substr(0,andAfter));
+  std::string after=andAfter==rest.npos?std::string{}:Trim(rest.substr(andAfter+2));
+  auto filterStr=ShaderFilter(filterPart);
+  for(const auto& s:EiemControlRenderRules::List(filterStr))shaders.push_back(s);
+  if(before.size()>=2&&before.substr(before.size()-2)=="&&")before=Trim(before.substr(0,before.size()-2));
+  if(!before.empty()&&!after.empty())remaining="("+before+") && ("+after+")";
+  else remaining=before.empty()?after:before;
+}
 inline void AddRule(Program& p,const std::string& id,const RuleFields& fields,
                     const std::map<std::string,const RuleFields*>& index,
                     const std::map<std::string,ClothProfileInputs>& clothProfiles,
                     EiemVariables& defaults,const EiemVariables& declared,const std::set<std::string>& clips){
   for(const auto& field:fields)
     Check(field.first=="scope"||field.first=="on"||field.first=="when"||field.first=="enabled"||
-          field.first=="target"||field.first=="do"||field.first=="priority"||field.first=="match",
+          field.first=="target"||field.first=="do"||field.first=="priority"||field.first=="match"||
+          field.first=="shaders"||field.first=="mesh"||field.first=="path"||field.first=="character",
           "unknown Rule field: "+field.first);
   const auto scope=Field(fields,"scope","mod"),on=Field(fields,"on"),target=Field(fields,"target");
   auto condition=Trim(Field(fields,"when"));
@@ -374,12 +435,125 @@ inline void AddRule(Program& p,const std::string& id,const RuleFields& fields,
   Check(!command.empty(),"missing Rule do command");
   Check(scope=="mod"||scope=="global","Rule scope must be mod or global");
   const bool globalBones=scope=="global"&&target=="game.character.bones";
+  const bool globalMaterial=scope=="global"&&(target=="game.character.material_slots"||target=="game.material_slots");
   Check(!fields.count("match")||globalBones,"match requires target=game.character.bones and scope=global");
+  Check((!fields.count("shaders")&&!fields.count("mesh")&&!fields.count("path")&&!fields.count("character"))||globalMaterial,
+        "shaders/mesh/path/character require global material_slots target");
   Check(!fields.count("enabled")||(scope=="global"&&on=="part.visibility.changed"),
         "enabled requires a global visibility transition Rule");
   if(scope=="global"){
     auto mod=index.find("Mod");
     Check(mod!=index.end()&&Field(*mod->second,"type")=="logic","global Rules require a Mod with type=logic");
+    if(globalMaterial){
+      Check(on.empty(),"global material override does not use an event");
+      std::vector<std::string> shaders;
+      if(fields.count("shaders")){
+        for(const auto& s:EiemControlRenderRules::List(fields.at("shaders"))){
+          Check(!s.empty()&&s.size()<=256,"invalid global material Shader selector");
+          shaders.push_back(s);
+        }
+      }
+      std::string exprCondition;
+      SplitGlobalMaterialCondition(condition,shaders,exprCondition);
+      if(shaders.empty())shaders.push_back("*");
+      const auto enabledExpr=Expression(exprCondition.empty()?"true":exprCondition,defaults,id);
+      const int prio=EiemControlRenderRules::Priority(Field(fields,"priority","0"));
+      const auto meshFilter=Trim(Field(fields,"mesh"));
+      const auto pathFilter=Trim(Field(fields,"path"));
+      auto charFilter=Trim(Field(fields,"character"));
+      for(auto& ch:charFilter)if(ch>='A'&&ch<='Z')ch=char(ch-'A'+'a');
+      const bool charOnly=(target=="game.character.material_slots");
+      std::istringstream lines(command);
+      std::string line;
+      size_t lineIndex=0;
+      while(std::getline(lines,line)){
+        line=Trim(line);
+        if(line.empty()||line[0]==';'||line[0]=='#')continue;
+        using MO=EiemControlRenderRules::MaterialOverride;
+        MO::Op op=MO::Set;
+        std::string lhs,rhs;
+        auto eq=line.find('=');
+        Check(eq!=line.npos&&eq>0,"global material rule requires assignment (=, *=, +=)");
+        if(line[eq-1]=='*'){op=MO::Multiply;lhs=Trim(line.substr(0,eq-1));rhs=Trim(line.substr(eq+1));}
+        else if(line[eq-1]=='+'){op=MO::Add;lhs=Trim(line.substr(0,eq-1));rhs=Trim(line.substr(eq+1));}
+        else{lhs=Trim(line.substr(0,eq));rhs=Trim(line.substr(eq+1));}
+        Check(!rhs.empty(),"missing right-hand value in global material rule");
+        EiemControlRenderRules::GlobalMaterialRule rule;
+        rule.shaders=shaders;
+        rule.mesh=meshFilter;
+        rule.path=pathFilter;
+        rule.character=charFilter;
+        rule.op=op;
+        rule.enabled=enabledExpr;
+        rule.characterOnly=charOnly;
+        rule.priority=prio;
+        rule.id=id+"#"+std::to_string(lineIndex++);
+        const auto checkProp=[&](const std::string& prop){
+          Check(!prop.empty()&&prop.size()<=256&&prop.find_first_not_of(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")==prop.npos,"invalid Shader property: "+prop);
+        };
+        if(Starts(lhs,"target.float.")){
+          rule.kind=MO::Float;
+          rule.property=lhs.substr(13);
+          checkProp(rule.property);
+          rule.expressions[0]=Expression(rhs,defaults,rule.id);
+        }else if(Starts(lhs,"target.color.")||Starts(lhs,"target.vector.")){
+          const bool isColor=Starts(lhs,"target.color.");
+          rule.kind=isColor?MO::Color:MO::Vector;
+          const auto rest=lhs.substr(isColor?13:14);
+          const auto dot=rest.find('.');
+          if(dot==rest.npos){
+            rule.property=rest;
+            checkProp(rule.property);
+            auto parts=SplitArgs(rhs);
+            Check(parts.size()==3||parts.size()==4,"color/vector requires 3 or 4 components");
+            for(size_t ci=0;ci<parts.size();++ci)rule.expressions[ci]=Expression(parts[ci],defaults,rule.id);
+            if(parts.size()==3)rule.expressions[3]=Expression(op==MO::Add?"0":"1",defaults,rule.id);
+          }else{
+            rule.property=rest.substr(0,dot);
+            checkProp(rule.property);
+            const auto suffix=rest.substr(dot+1);
+            if(isColor&&suffix=="hsv"){
+              Check(op==MO::Set,"target.color.<prop>.hsv requires = operator");
+              rule.op=MO::HsvShift;
+              auto parts=SplitArgs(rhs);
+              Check(parts.size()==3||parts.size()==4,"hsv requires hue, satScale, valScale [, alphaScale]");
+              for(size_t ci=0;ci<parts.size();++ci)rule.expressions[ci]=Expression(parts[ci],defaults,rule.id);
+              if(parts.size()==3)rule.expressions[3]=Expression("1",defaults,rule.id);
+            }else{
+              const std::string channels=isColor?"rgba":"xyzw";
+              Check(suffix.size()==1&&channels.find(suffix)!=channels.npos,"invalid component selector: "+suffix);
+              const unsigned ci=unsigned(channels.find(suffix));
+              rule.componentMask=uint8_t(1u<<ci);
+              rule.expressions[ci]=Expression(rhs,defaults,rule.id);
+            }
+          }
+        }else if(Starts(lhs,"target.texture.")){
+          Check(op==MO::Set,"target.texture requires = operator");
+          rule.kind=MO::Texture;
+          rule.property=lhs.substr(15);
+          checkProp(rule.property);
+          if(Starts(rhs,"game:")){
+            const auto logical=rhs.substr(5);
+            Check(logical.size()<=512&&EiemRelativeFilePath(logical)&&Starts(logical,"assets/"),"invalid game: texture path");
+            rule.texturePath=logical;
+          }else if(Starts(rhs,"file:")){
+            Check(EiemControlRenderRules::ValidLocalDdsPath(rhs),"invalid local file:*.dds path");
+            rule.texturePath=rhs;
+          }else{
+            const auto wrapped="file:"+rhs;
+            Check(EiemControlRenderRules::ValidLocalDdsPath(wrapped),"global texture override requires game:assets/... or local .dds path");
+            rule.texturePath=wrapped;
+          }
+        }else{
+          Check(false,"unsupported global material target field: "+lhs);
+        }
+        Check(p.globalMaterials.size()<128,"too many global material rules");
+        p.globalMaterials.push_back(std::move(rule));
+      }
+      Check(lineIndex>0,"global material rule has no assignments");
+      return;
+    }
     if(globalBones){
       Check(on.empty()&&fields.count("match"),"global cloth requires match and does not use an event");
       const auto match=Trim(fields.at("match"));

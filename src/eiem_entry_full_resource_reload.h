@@ -295,12 +295,10 @@ void ForgetControlledClone(void* root){
 std::string MaterialClonePath(void* source){
  try{
   if(!proxyContext||(source!=proxySource&&source!=proxyOriginalSource))return {};
-  if(!RuntimeShapes::enabled||!RuntimeShapes::Main()||
-      (RuntimeControls::renderRules.surfaces.empty()&&RuntimeControls::materialOverrides.empty()&&
-       RuntimeControls::globalCloths.empty()))return {};
+  if(!RuntimeShapes::enabled||!RuntimeShapes::Main())return {};
   const auto path=NormalizeAssetPath(proxyLogicalPath);
   if(path.empty())return {};
-  // Character paths and explicit scene paths establish the material owner.
+  // Always track character clones so live Ins Global Material overrides apply immediately.
   if(!EiemCharacterMods::Character(path).empty())return path;
   for(const auto& rule:RuntimeControls::materialOverrides)
    if(rule.path==path)return path;

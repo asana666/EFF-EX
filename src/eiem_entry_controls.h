@@ -62,6 +62,11 @@ struct SurfaceRoute {
 struct DissolveRoute {
   const Package* owner;
   const EiemControlRenderRules::DissolveRule* rule;
+  DissolveProfiles resolvedProfiles;
+};
+struct GlobalMaterialRoute {
+  const Package* owner;
+  const EiemControlRenderRules::GlobalMaterialRule* rule;
 };
 struct ClothRoute {
   const Package* owner;
@@ -75,6 +80,8 @@ struct RenderRules {
   std::set<std::string> surfaceOwners;
   std::vector<DissolveRoute> dissolves;
   std::set<std::string> conditionalDissolveOwners;
+  std::vector<GlobalMaterialRoute> globalMaterials;
+  std::set<std::string> globalMaterialOwners;
   std::shared_ptr<const DissolveProfiles> keyboardDissolves,uiDissolves;
 };
 RenderRules renderRules;
@@ -82,6 +89,10 @@ bool dissolveRulesDirty=true;
 uint64_t dissolveRulesRevision=0;
 std::atomic<uint32_t> characterSurface{0};
 bool surfaceDirty=true;
+bool materialRulesDirty=true;
+uint64_t lastStudioMaterialRevision=0;
+uint64_t lastStudioCatalogGeneration=0;
+bool lastMaterialHidden=false;
 std::vector<EiemControlRenderRules::MaterialOverride> materialOverrides;
 uint64_t materialOverrideRevision=0;
 struct MaterialTween {
@@ -188,8 +199,24 @@ void PreparePanel(State& state) {
         state.renderRules.surfaceOwners.insert(p.id);
       }
       for(const auto& rule:p.program->dissolves){
-        state.renderRules.dissolves.push_back({&p,&rule});
+        DissolveProfiles resolved;
+        resolved.reserve(rule.profiles.size());
+        for(const auto& prof:rule.profiles){
+          if(prof&&prof->texture.rfind("file:",0)==0){
+            auto copy=std::make_shared<EiemControlRenderRules::Dissolve>(*prof);
+            const auto rel=prof->texture.substr(5);
+            copy->texture="local:"+(p.root/std::filesystem::u8path(rel)).lexically_normal().u8string();
+            resolved.push_back(std::move(copy));
+          }else{
+            resolved.push_back(prof);
+          }
+        }
+        state.renderRules.dissolves.push_back({&p,&rule,std::move(resolved)});
         if(rule.enabled)state.renderRules.conditionalDissolveOwners.insert(p.id);
+      }
+      for(const auto& rule:p.program->globalMaterials){
+        state.renderRules.globalMaterials.push_back({&p,&rule});
+        state.renderRules.globalMaterialOwners.insert(p.id);
       }
       for(const auto& rule:p.program->globalCloths)state.globalCloths.push_back({&p,&rule});
       if(!p.program->globalCloths.empty())state.globalClothOwners.insert(p.id);
@@ -206,6 +233,8 @@ void PreparePanel(State& state) {
     }
   }
   std::stable_sort(state.renderRules.surfaces.begin(),state.renderRules.surfaces.end(),
+    [](const auto& a,const auto& b){return a.rule->priority>b.rule->priority;});
+  std::stable_sort(state.renderRules.globalMaterials.begin(),state.renderRules.globalMaterials.end(),
     [](const auto& a,const auto& b){return a.rule->priority>b.rule->priority;});
   std::stable_sort(state.globalCloths.begin(),state.globalCloths.end(),
     [](const auto& a,const auto& b){return a.rule->priority>b.rule->priority;});
@@ -332,6 +361,7 @@ void Swap(State& state) noexcept {
   characterSurface=0;
   surfaceDirty=true;
   dissolveRulesDirty=true;
+  materialRulesDirty=true;
   partTransitions.clear();
   materialTweens.clear();materialOverrides.clear();++materialOverrideRevision;
   continuousChannels.swap(state.continuousChannels);
@@ -405,6 +435,7 @@ void Changed(const std::string& package){
   if(globalClothOwners.count(package))++globalClothRevision;
   if(!surfaceDirty&&renderRules.surfaceOwners.count(package))surfaceDirty=true;
   if(!dissolveRulesDirty&&renderRules.conditionalDissolveOwners.count(package))dissolveRulesDirty=true;
+  if(!materialRulesDirty&&renderRules.globalMaterialOwners.count(package))materialRulesDirty=true;
 }
 using PlaybackCommand=std::pair<EiemControlProgram::Instruction::Op,std::string>;
 struct QueuedParameterEvent {
@@ -619,18 +650,88 @@ void RefreshCharacterSurface(){
   }
   characterSurface.store(EnvironmentBits(result),std::memory_order_relaxed);
 }
+void RefreshMaterialOverrides(){
+  const bool hidden=panel.modsHidden.load()||panel.stopping.load();
+  const auto studioRev=panel.globalMaterials.revision.load(std::memory_order_acquire);
+  const auto catalog=panel.globalMaterials.ReadCatalog();
+  const uint64_t catGen=catalog?catalog->generation:0;
+  if(!materialRulesDirty&&studioRev==lastStudioMaterialRevision&&catGen==lastStudioCatalogGeneration&&hidden==lastMaterialHidden)return;
+  materialRulesDirty=false;
+  lastStudioMaterialRevision=studioRev;
+  lastStudioCatalogGeneration=catGen;
+  lastMaterialHidden=hidden;
+  std::vector<EiemControlRenderRules::MaterialOverride> next;
+  if(!hidden){
+    using MO=EiemControlRenderRules::MaterialOverride;
+    std::set<std::tuple<std::string,std::string,std::string,std::string,uint8_t>> claimedSet;
+    for(const auto& route:renderRules.globalMaterials){
+      try{
+        const auto& values=EffectiveValues(route.owner->id);
+        if(route.rule->enabled&&!route.rule->enabled->Evaluate(values))continue;
+        std::array<float,4> evaluated{0.f,0.f,0.f,1.f};
+        if(route.rule->kind!=MO::Texture){
+          for(size_t ci=0;ci<4;++ci){
+            if(!route.rule->expressions[ci])continue;
+            const double v=route.rule->expressions[ci]->Evaluate(values);
+            if(!std::isfinite(v)||std::abs(v)>FLT_MAX)throw std::runtime_error("non-finite global material value");
+            evaluated[ci]=float(v);
+          }
+        }
+        std::string resolvedTex=route.rule->texturePath;
+        if(resolvedTex.rfind("file:",0)==0){
+          resolvedTex="local:"+(route.owner->root/std::filesystem::u8path(resolvedTex.substr(5))).lexically_normal().u8string();
+        }
+        for(const auto& shader:route.rule->shaders){
+          if(route.rule->op==MO::Set){
+            auto key=std::make_tuple(shader,route.rule->mesh,route.rule->path,route.rule->property+"|"+route.rule->character,route.rule->componentMask);
+            if(!claimedSet.insert(std::move(key)).second)continue;
+          }
+          MO mo;
+          mo.shader=shader;
+          mo.mesh=route.rule->mesh;
+          mo.path=route.rule->path;
+          mo.property=route.rule->property;
+          mo.texturePath=resolvedTex;
+          mo.character=route.rule->character;
+          mo.kind=route.rule->kind;
+          mo.op=route.rule->op;
+          mo.values=evaluated;
+          mo.componentMask=route.rule->componentMask;
+          mo.characterOnly=route.rule->characterOnly;
+          next.push_back(std::move(mo));
+        }
+      }catch(const std::exception& error){
+        Log("[CONTROL-MATERIAL-GAP] mod=%s rule=%s reason=%s",route.owner->id.c_str(),route.rule->id.c_str(),error.what());
+      }
+    }
+    auto studioRules=EiemGlobalMaterials::CompileOverrides(panel.globalMaterials.ReadConfig(),catalog.get());
+    const auto baseDir=panel.globalMaterials.configPath.parent_path();
+    for(auto& mo:studioRules){
+      if(mo.kind==MO::Texture&&mo.texturePath.rfind("file:",0)==0&&!baseDir.empty()){
+        mo.texturePath="local:"+(baseDir/std::filesystem::u8path(mo.texturePath.substr(5))).lexically_normal().u8string();
+      }
+      next.push_back(std::move(mo));
+    }
+  }
+  if(next!=materialOverrides){
+    materialOverrides=std::move(next);
+    ++materialOverrideRevision;
+  }
+}
 void RefreshDissolveRules(){
   if(!dissolveRulesDirty)return;
   DissolveProfiles keyboard,ui;
-  for(const auto& [owner,rule]:renderRules.dissolves){
+  for(const auto& route:renderRules.dissolves){
+    const auto* owner=route.owner;
+    const auto* rule=route.rule;
     if(rule->enabled)try{
       if(!rule->enabled->Evaluate(EffectiveValues(owner->id)))continue;
     }catch(const std::exception& error){
       Log("[CONTROL-DISSOLVE-GAP] mod=%s rule=%s reason=%s",owner->id.c_str(),rule->id.c_str(),error.what());
       continue;
     }
-    keyboard.insert(keyboard.end(),rule->profiles.begin(),rule->profiles.end());
-    if(!rule->keyboardOnly)ui.insert(ui.end(),rule->profiles.begin(),rule->profiles.end());
+    keyboard.insert(keyboard.end(),route.resolvedProfiles.begin(),route.resolvedProfiles.end());
+    if(!rule->keyboardOnly)ui.insert(ui.end(),route.resolvedProfiles.begin(),route.resolvedProfiles.end());
   }
   const auto snapshot=[](const std::shared_ptr<const DissolveProfiles>& current,DissolveProfiles profiles)
       ->std::shared_ptr<const DissolveProfiles>{

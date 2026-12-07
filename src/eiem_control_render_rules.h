@@ -32,11 +32,42 @@ struct DissolveRule {
   std::string id;
 };
 struct MaterialOverride {
-  enum Kind { Float, Color, Vector };
-  std::string shader,mesh,path,property;
+  enum Kind { Float, Color, Vector, Texture };
+  enum Op { Set, Multiply, Add, HsvShift };
+  std::string shader,mesh,path,property,texturePath,character;
   Kind kind=Float;
+  Op op=Set;
   std::array<float,4> values{};
+  uint8_t componentMask=0;
+  bool characterOnly=false;
+  bool operator==(const MaterialOverride& other) const {
+    return std::tie(shader,mesh,path,property,texturePath,character,kind,op,values,componentMask,characterOnly)==
+      std::tie(other.shader,other.mesh,other.path,other.property,other.texturePath,other.character,other.kind,other.op,other.values,other.componentMask,other.characterOnly);
+  }
 };
+struct GlobalMaterialRule {
+  std::vector<std::string> shaders;
+  std::string mesh,path,property,texturePath,character;
+  MaterialOverride::Kind kind=MaterialOverride::Float;
+  MaterialOverride::Op op=MaterialOverride::Set;
+  std::shared_ptr<EiemExpression> enabled;
+  std::array<std::shared_ptr<EiemExpression>,4> expressions{};
+  uint8_t componentMask=0;
+  bool characterOnly=true;
+  int priority=0;
+  std::string id;
+};
+inline bool EndsWithDds(const std::string& path){
+  if(path.size()<4)return false;
+  auto tail=path.substr(path.size()-4);
+  for(auto& c:tail)if(c>='A'&&c<='Z')c=char(c-'A'+'a');
+  return tail==".dds";
+}
+inline bool ValidLocalDdsPath(const std::string& text){
+  if(text.rfind("file:",0)!=0)return false;
+  const auto rel=text.substr(5);
+  return !rel.empty()&&rel.size()<=512&&EiemRelativeFilePath(rel)&&EndsWithDds(rel);
+}
 struct CharacterSurface {
   enum Channel { Wetness, Snow } channel=Wetness;
   std::shared_ptr<EiemExpression> enabled,value;
@@ -115,8 +146,10 @@ inline DissolveRule ReadDissolve(const std::map<std::string,std::string>& fields
   profile.hidden=Float(get("hidden","1"));
   profile.mask=get("mask","");
   profile.texture=get("texture","");
-  check(profile.texture.empty()||(profile.texture.size()<=512&&EiemRelativeFilePath(profile.texture)&&
-    profile.texture.rfind("assets/",0)==0&&!profile.mask.empty()),"dissolve texture requires a logical assets/ path and mask");
+  check(profile.texture.empty()||(!profile.mask.empty()&&
+    ((profile.texture.size()<=512&&EiemRelativeFilePath(profile.texture)&&profile.texture.rfind("assets/",0)==0)||
+     ValidLocalDdsPath(profile.texture))),
+    "dissolve texture requires a logical assets/ path or local file:*.dds path and mask");
   std::set<std::string> properties{profile.progress};
   const auto property=[&](const std::string& name){
     auto value=symbol(name);

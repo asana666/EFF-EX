@@ -14,11 +14,22 @@ using Components=std::array<float,4>;
 using Samples=std::map<std::string,double>;
 constexpr int authoredSlot=0; // PFB assembly places each authored Part's material in its own Renderer's first slot.
 struct Api {void *blockClass=nullptr,*ctor=nullptr,*copy=nullptr,*clear=nullptr,*getSlot=nullptr,*getGlobal=nullptr,*empty=nullptr,*propertyId=nullptr,*has=nullptr,*hasFloat=nullptr,*hasColor=nullptr,*hasVector=nullptr,*materials=nullptr,*setFloat=nullptr,*setVector=nullptr,*setColor=nullptr,*getVector=nullptr;
- void *clone=nullptr,*sharedMaterial=nullptr,*setSharedMaterial=nullptr,*materialFloat=nullptr,*materialVector=nullptr,*materialColor=nullptr,*getMaterialVector=nullptr;
+ void *clone=nullptr,*sharedMaterial=nullptr,*setSharedMaterial=nullptr,*materialFloat=nullptr,*materialVector=nullptr,*materialColor=nullptr,*getMaterialFloat=nullptr,*getMaterialVector=nullptr;
  void *getMaterialColor=nullptr,*hasBlockVector=nullptr,*getTag=nullptr,*copyMaterial=nullptr,*arraySet=nullptr;
  void *keywordOn=nullptr,*keywordOff=nullptr,*keywordEnabled=nullptr,*keywordIndex=nullptr,*keywordCount=nullptr;
- void *shadowMode=nullptr,*texture=nullptr;
+ void *shadowMode=nullptr,*texture=nullptr,*getMaterialTexture=nullptr;
  void *blockTexture=nullptr,*rendererBounds=nullptr;
+ void *shaderPropCount=nullptr,*shaderPropName=nullptr,*shaderPropType=nullptr,*shaderPropRange=nullptr;
+ void *textureClass=nullptr,*textureCtor=nullptr,*textureCtor6=nullptr,*textureRaw=nullptr,*textureApply=nullptr;
+ void *textureFilter=nullptr,*textureWrap=nullptr,*textureName=nullptr,*objectDestroy=nullptr;
+ int(*shaderPropCountIcall)(void*)=nullptr;
+ void*(*shaderPropNameIcall)(void*,int)=nullptr;
+ int(*shaderPropTypeIcall)(void*,int)=nullptr;
+ void(*shaderPropRangeIcall)(void*,int,std::array<float,2>*)=nullptr;
+ void*(*materialPropNamesIcall)(void*,int)=nullptr;
+ float(*getMaterialFloatIcall)(void*,int)=nullptr;
+ void(*getMaterialColorIcall)(void*,int,std::array<float,4>*)=nullptr;
+ void(*getMaterialVectorIcall)(void*,int,std::array<float,4>*)=nullptr;
  bool(*emptyIcall)(void*)=nullptr;
  bool(*hasBlockVectorIcall)(void*,int)=nullptr;} api;
 using SlotSetter=void(*)(void*,void*,int);using GlobalSetter=void(*)(void*,void*);
@@ -67,7 +78,7 @@ struct Bound {
 std::map<void*,Bound> bound;bool enabled=false;uint64_t revision=0;
 std::set<void*> dissolving;
 void CancelDissolve(void* renderer) noexcept;
-struct DissolveTextureLease {FullResourceReload::Lease lease;uint64_t revision;ULONGLONG lastUsed;};
+struct DissolveTextureLease {FullResourceReload::Lease lease;uint64_t revision;ULONGLONG lastUsed;bool isLocal=false;};
 std::map<std::string,DissolveTextureLease> dissolveTextures;
 Ref dissolveTextureType;
 std::atomic<DWORD> unityThread{0};std::atomic<bool> hasBindings{false};
@@ -461,9 +472,55 @@ void Register(void* renderer,void* mesh,const RuntimeControls::Spec& spec) try {
  // unavailable. Keep its mesh controls and continue registering siblings.
  Log("[MATERIAL-ANIMATION-GAP] package=%s part=%s renderer=%p registration=%s",spec.package.c_str(),spec.part.c_str(),renderer,error.what());
 }
-// Share a native asynchronous lease for each mask requested by a valid switch.
+Ref CreateLocalDdsTexture(const std::string& absPath){
+ if(!api.textureClass||!(api.textureCtor6||api.textureCtor)||!api.textureRaw||!api.textureApply)return {};
+ try{
+  const auto filePath=std::filesystem::u8path(absPath);
+  std::ifstream in(filePath,std::ios::binary|std::ios::ate);
+  if(!in)return {};
+  const auto fileSize=in.tellg();
+  if(fileSize<128||fileSize>(128LL<<20))return {};
+  EiemNativeInput::Bytes raw(static_cast<size_t>(fileSize));
+  in.seekg(0,std::ios::beg);
+  if(!in.read(reinterpret_cast<char*>(raw.data()),fileSize))return {};
+  auto layout=EiemDdsTexture::ParseAny(raw,raw.size());
+  const auto maxSize=settings.Get().modTextureMaxSize;
+  if(maxSize)layout=EiemDdsTexture::LimitSizeAny(layout,maxSize);
+  auto tex=Ref::Make(il2cpp_object_new(api.textureClass),false);
+  if(!tex.Get())return {};
+  int w=int(layout.width),h=int(layout.height),fmt=int(layout.format),mips=int(layout.mips);
+  unsigned char linear=layout.linear?1:0,uninit=1;
+  if(api.textureCtor6){
+   void* args[]={&w,&h,&fmt,&mips,&linear,&uninit};
+   Call(api.textureCtor6,tex.Get(),args);
+  }else{
+   void* args[]={&w,&h,&fmt,&mips,&linear};
+   Call(api.textureCtor,tex.Get(),args);
+  }
+  if(api.textureName){
+   auto name=Ref::Make(il2cpp_string_new(filePath.filename().u8string().c_str()),false);
+   void* args[]={name.Get()};
+   Call(api.textureName,tex.Get(),args);
+  }
+  void* ptr=const_cast<unsigned char*>(raw.data()+layout.offset);
+  int sz=int(layout.bytes);
+  void* loadArgs[]={&ptr,&sz};
+  Call(api.textureRaw,tex.Get(),loadArgs);
+  if(api.textureFilter){int f=1;void* a[]={&f};Call(api.textureFilter,tex.Get(),a);}
+  if(api.textureWrap){int wr=0;void* a[]={&wr};Call(api.textureWrap,tex.Get(),a);}
+  unsigned char recalc=0,discardCpu=1;
+  void* applyArgs[]={&recalc,&discardCpu};
+  Call(api.textureApply,tex.Get(),applyArgs);
+  Log("[LOCAL-DDS-TEXTURE] path=%s %ux%u fmt=%u mips=%u linear=%d",
+      filePath.filename().u8string().c_str(),layout.width,layout.height,layout.format,layout.mips,int(layout.linear));
+  return tex;
+ }catch(const std::exception& error){
+  Log("[LOCAL-DDS-TEXTURE-GAP] path=%s reason=%s",absPath.c_str(),error.what());
+  return {};
+ }
+}
+// Share a native asynchronous lease (or local DDS texture) for each mask/texture requested.
 const FullResourceReload::Lease* RequestDissolveTexture(const std::string& path){
- if(!dissolveTextureType.Get()||!FullResourceReload::enabled)return nullptr;
  const auto now=GetTickCount64();
  auto found=dissolveTextures.find(path);
  if(found!=dissolveTextures.end()){
@@ -471,7 +528,14 @@ const FullResourceReload::Lease* RequestDissolveTexture(const std::string& path)
   found->second.revision=RuntimeControls::revision;
   return &found->second.lease;
  }
- if(dissolveTextures.size()>=16)return nullptr;
+ if(dissolveTextures.size()>=32)return nullptr;
+ if(path.rfind("local:",0)==0){
+  FullResourceReload::Lease lease;
+  lease.done=true;
+  lease.source=CreateLocalDdsTexture(path.substr(6));
+  return &dissolveTextures.emplace(path,DissolveTextureLease{std::move(lease),RuntimeControls::revision,now,true}).first->second.lease;
+ }
+ if(!dissolveTextureType.Get()||!FullResourceReload::enabled)return nullptr;
  namespace R=FullResourceReload;
  R::SourceReadScope scope;
  R::Lease lease;
@@ -479,7 +543,7 @@ const FullResourceReload::Lease* RequestDissolveTexture(const std::string& path)
  void* args[]={R::Self(lease.pathHash,R::api.pathClass),dissolveTextureType.Get(),R::api.rootCategory.Data(),R::api.priority.Data()};
  lease.handle=Ref::Make(Call(R::api.load,nullptr,args),false);
  if(!lease.handle.Get())return nullptr;
- return &dissolveTextures.emplace(path,DissolveTextureLease{std::move(lease),RuntimeControls::revision,now}).first->second.lease;
+ return &dissolveTextures.emplace(path,DissolveTextureLease{std::move(lease),RuntimeControls::revision,now,false}).first->second.lease;
 }
 void UpdateDissolveTextures(){
  const auto now=GetTickCount64();
@@ -487,7 +551,7 @@ void UpdateDissolveTextures(){
   auto& lease=it->second.lease;
   namespace R=FullResourceReload;
   const bool stale=it->second.revision!=RuntimeControls::revision||RuntimeControls::panel.modsHidden;
-  if(lease.handle.Get()&&!lease.done){
+  if(!it->second.isLocal&&lease.handle.Get()&&!lease.done){
    auto self=R::Self(lease.handle,R::api.handleClass);
    lease.done=Scalar<unsigned char>(R::api.done,self)!=0;
    if(lease.done&&!stale)try{
@@ -502,8 +566,15 @@ void UpdateDissolveTextures(){
   }
   if(lease.done&&(stale||!lease.source.Get()||now-it->second.lastUsed>30000)){
    auto retired=dissolveTextures.extract(it++);
-   try{R::Dispose(retired.mapped().lease);}
-   catch(const std::exception& error){Log("[LUA-DISSOLVE-GAP] path=%s retireMask=%s",retired.key().c_str(),error.what());}
+   if(retired.mapped().isLocal){
+    if(retired.mapped().lease.source.Get()&&api.objectDestroy)try{
+     void* dargs[]={retired.mapped().lease.source.Get()};
+     Call(api.objectDestroy,nullptr,dargs);
+    }catch(...){}
+   }else{
+    try{R::Dispose(retired.mapped().lease);}
+    catch(const std::exception& error){Log("[LUA-DISSOLVE-GAP] path=%s retireMask=%s",retired.key().c_str(),error.what());}
+   }
   }else ++it;
  }
 }
@@ -780,12 +851,54 @@ void Install(void** assemblies,size_t count){try{
  api.shadowMode=Exact(renderer,"get_shadowCastingMode",{},"UnityEngine.Rendering.ShadowCastingMode",false);
  api.rendererBounds=Exact(renderer,"get_bounds",{},"UnityEngine.Bounds",false);
  api.texture=Exact(material,"SetTexture",{"System.Int32","UnityEngine.Texture"},"System.Void",false);
+ api.getMaterialTexture=Exact(material,"GetTexture",{"System.Int32"},"UnityEngine.Texture",false);
  api.blockTexture=Exact(api.blockClass,"SetTexture",{"System.Int32","UnityEngine.Texture"},"System.Void",false);
- if(auto texture=FindClass("UnityEngine","Texture2D",assemblies,count))dissolveTextureType=FullResourceReload::Type(texture);
+ if(auto texture=FindClass("UnityEngine","Texture2D",assemblies,count)){
+  dissolveTextureType=FullResourceReload::Type(texture);
+  api.textureClass=texture;
+  api.textureCtor=Exact(texture,".ctor",{"System.Int32","System.Int32","UnityEngine.TextureFormat","System.Int32","System.Boolean"},"System.Void",false);
+  api.textureCtor6=Exact(texture,".ctor",{"System.Int32","System.Int32","UnityEngine.TextureFormat","System.Int32","System.Boolean","System.Boolean"},"System.Void",false);
+  api.textureRaw=Exact(texture,"LoadRawTextureData",{"System.IntPtr","System.Int32"},"System.Void",false);
+  api.textureApply=Exact(texture,"Apply",{"System.Boolean","System.Boolean"},"System.Void",false);
+  if(auto baseTex=FindClass("UnityEngine","Texture",assemblies,count)){
+   api.textureFilter=Exact(baseTex,"set_filterMode",{"UnityEngine.FilterMode"},"System.Void",false);
+   api.textureWrap=Exact(baseTex,"set_wrapMode",{"UnityEngine.TextureWrapMode"},"System.Void",false);
+  }
+ }
+ auto unityObj=FindClass("UnityEngine","Object",assemblies,count);
+ api.textureName=Exact(unityObj,"set_name",{"System.String"},"System.Void",false);
+ api.objectDestroy=Exact(unityObj,"DestroyImmediate",{"UnityEngine.Object"},"System.Void",true);
+ api.shaderPropCount=Exact(shader,"GetPropertyCount",{},"System.Int32",false);
+ api.shaderPropName=Exact(shader,"GetPropertyName",{"System.Int32"},"System.String",false);
+ api.shaderPropType=Exact(shader,"GetPropertyType",{"System.Int32"},"UnityEngine.Rendering.ShaderPropertyType",false);
+ api.shaderPropRange=Exact(shader,"GetPropertyRangeLimits",{"System.Int32"},"UnityEngine.Vector2",false);
+ const auto resolveAny=[](std::initializer_list<const char*> names)->void*{
+  if(!il2cpp_resolve_icall)return nullptr;
+  for(const char* n:names)if(auto fn=il2cpp_resolve_icall(n))return fn;
+  return nullptr;
+ };
+ api.shaderPropCountIcall=(decltype(api.shaderPropCountIcall))resolveAny({
+  "UnityEngine.Shader::GetPropertyCount(UnityEngine.Shader)","UnityEngine.Shader::GetPropertyCount"});
+ api.shaderPropNameIcall=(decltype(api.shaderPropNameIcall))resolveAny({
+  "UnityEngine.Shader::GetPropertyName(UnityEngine.Shader,System.Int32)","UnityEngine.Shader::GetPropertyName"});
+ api.shaderPropTypeIcall=(decltype(api.shaderPropTypeIcall))resolveAny({
+  "UnityEngine.Shader::GetPropertyType(UnityEngine.Shader,System.Int32)","UnityEngine.Shader::GetPropertyType"});
+ api.shaderPropRangeIcall=(decltype(api.shaderPropRangeIcall))resolveAny({
+  "UnityEngine.Shader::GetPropertyRangeLimits_Injected(UnityEngine.Shader,System.Int32,UnityEngine.Vector2&)","UnityEngine.Shader::GetPropertyRangeLimits_Injected"});
+ api.materialPropNamesIcall=(decltype(api.materialPropNamesIcall))resolveAny({
+  "UnityEngine.Material::GetPropertyNamesImpl(System.Int32)","UnityEngine.Material::GetPropertyNamesImpl"});
+ api.getMaterialFloatIcall=(decltype(api.getMaterialFloatIcall))resolveAny({
+  "UnityEngine.Material::GetFloatImpl(System.Int32)","UnityEngine.Material::GetFloatImpl"});
+ api.getMaterialColorIcall=(decltype(api.getMaterialColorIcall))resolveAny({
+  "UnityEngine.Material::GetColorImpl_Injected(System.Int32,UnityEngine.Color&)","UnityEngine.Material::GetColorImpl_Injected"});
+ api.getMaterialVectorIcall=(decltype(api.getMaterialVectorIcall))resolveAny({
+  "UnityEngine.Material::GetVectorImpl_Injected(System.Int32,UnityEngine.Vector4&)","UnityEngine.Material::GetVectorImpl_Injected"});
  api.sharedMaterial=method(renderer,"get_sharedMaterial",{},"UnityEngine.Material",false);api.setSharedMaterial=method(renderer,"set_sharedMaterial",{"UnityEngine.Material"},"System.Void",false);
- api.clone=method(FindClass("UnityEngine","Object",assemblies,count),"Instantiate",{"UnityEngine.Object"},"UnityEngine.Object",true);
+ api.clone=method(unityObj,"Instantiate",{"UnityEngine.Object"},"UnityEngine.Object",true);
  api.copyMaterial=method(material,"CopyPropertiesFromMaterial",{"UnityEngine.Material"},"System.Void",false);
  api.materialFloat=method(material,"SetFloat",{"System.Int32","System.Single"},"System.Void",false);api.materialVector=method(material,"SetVector",{"System.Int32","UnityEngine.Vector4"},"System.Void",false);api.materialColor=method(material,"SetColor",{"System.Int32","UnityEngine.Color"},"System.Void",false);
+ api.getMaterialFloat=Exact(material,"GetFloat",{"System.Int32"},"System.Single",false);
+ if(!api.getMaterialFloat)api.getMaterialFloat=Exact(material,"GetFloatImpl",{"System.Int32"},"System.Single",false);
  api.getMaterialVector=Exact(material,"GetVector",{"System.Int32"},"UnityEngine.Vector4",false);
  if(!api.getMaterialVector)api.getMaterialVector=Exact(material,"GetColorImpl",{"System.Int32"},"UnityEngine.Color",false);
  api.getMaterialColor=Exact(material,"GetColor",{"System.Int32"},"UnityEngine.Color",false);
@@ -811,5 +924,13 @@ void Install(void** assemblies,size_t count){try{
  Log("[LUA-DISSOLVE-READY] keywordValidation=%d directionalCutoff=%d modelVisibility=%d",
      int(api.keywordIndex&&api.keywordCount),int(api.rendererBounds&&api.materialVector&&api.setVector),
      int(RuntimeShapes::api.rendererVisible||RuntimeShapes::api.rendererVisibleIcall));
+ Log("[GLOBAL-MATERIAL-API] shaderIcall=%d matNamesIcall=%d getF=%d getC=%d getV=%d clone=%d setMatArr=%d",
+     int(api.shaderPropCountIcall&&api.shaderPropNameIcall&&api.shaderPropTypeIcall),
+     int(api.materialPropNamesIcall!=nullptr),
+     int(api.getMaterialFloat||api.getMaterialFloatIcall),
+     int(api.getMaterialColor||api.getMaterialColorIcall),
+     int(api.getMaterialVector||api.getMaterialVectorIcall),
+     int(api.clone!=nullptr),
+     int(originalSetMaterialArray&&api.arraySet));
  }catch(const std::exception& e){enabled=false;Log("[MATERIAL-ANIMATION-GAP] install=%s existingModStartupPreserved=1",e.what());}}
 }

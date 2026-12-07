@@ -1041,6 +1041,7 @@ void Update() {
   RuntimeAnimations::Frame(elapsed,frame);
   RuntimeControls::RefreshCharacterSurface();
   RuntimeCharacterSurface::Frame();
+  RuntimeControls::RefreshMaterialOverrides();
   RuntimeMaterialOverrides::Frame();
 }
 void ApplyOutputs(int frame) {

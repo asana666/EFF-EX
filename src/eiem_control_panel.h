@@ -2,6 +2,7 @@
 #include "eiem_resource_directory.h"
 #include "eiem_character_mods.h"
 #include "eiem_shape_animation_player.h"
+#include "eiem_global_materials.h"
 #include <atomic>
 #include <deque>
 #include <mutex>
@@ -100,6 +101,7 @@ public:
   std::atomic<HWND> window{nullptr}, gameWindow{nullptr};
   std::filesystem::path guiSettingsPath;
   std::string logDirectory;
+  EiemGlobalMaterials::Store globalMaterials;
   // Assigned before the UI worker starts; UI diagnostics never call Unity.
   std::function<void(const std::string&)> diagnostic;
 #ifdef EIEM_PANEL_TEST

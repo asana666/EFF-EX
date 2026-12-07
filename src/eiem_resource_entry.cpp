@@ -63,6 +63,7 @@
 #include "eiem_entry_settings.h"
 #include "eiem_shortcut_input.h"
 #include "eiem_camera_fade_core.h"
+#include "eiem_dds_texture.h"
 #include "eiem_package_protocol.h"
 #include "eiem_version.h"
 #include "eiem_control_panel_win32.h"
@@ -1799,6 +1800,7 @@ DWORD StartImpl() {
   managed.Detach();
   if(!RuntimeControls::panel.Read()) RuntimeControls::PublishPanel();
   RuntimeControls::panel.guiSettingsPath=gameDirectory/"plugin"/"eff_ui.ini";
+  RuntimeControls::panel.globalMaterials.Init(gameDirectory/"plugin"/"eff_global_materials.ini");
   RuntimeControls::panel.logDirectory=logPath.parent_path().u8string();
   RuntimeControls::panel.requestAppearance=DemandGenerationReload::RequestAppearance;
   RuntimeControls::panel.diagnostic=[](const std::string& message){Log("[CONTROL-PANEL-GRAPHICS] %s",message.c_str());};

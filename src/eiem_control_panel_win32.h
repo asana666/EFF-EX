@@ -58,7 +58,14 @@ class Window {
   UINT width=604,height=640;
   std::exception_ptr pendingError;
   bool layoutsDrawn=false,regionApplied=false;
-  bool english=false,showSettings=false;
+  bool english=false,showSettings=false,showGlobalMaterials=false;
+  EiemGlobalMaterials::Config matCfg;
+  bool matCfgLoaded=false,matTargetAutoPicked=false;
+  std::string selectedMatTarget; // "" = global, else character code e.g. "endminf"
+  ULONGLONG saveMatAt=0,matNoticeUntil=0;
+  std::string matNotice;
+  int inspectorShaderIdx=0;
+  char propFilter[64]={};
   std::string savedCharacter,selectedTab="appearance";
   std::string parameterPackage;
   bool restoreCharacter=false,restoreTab=false;
@@ -652,6 +659,345 @@ class Window {
     ImGui::TextLinkOpenURL(Localized(u8"报告问题","Report an issue"),
       "https://github.com/ssice-a/EFF/issues/new?template=runtime-bug.yml");
   }
+  void CommitGlobalMaterials(bool immediateSave=false){
+    store.globalMaterials.WriteConfig(matCfg);
+    if(immediateSave){
+      store.globalMaterials.SaveNow();
+      saveMatAt=0;
+    }else{
+      saveMatAt=GetTickCount64()+500;
+    }
+  }
+  void GlobalMaterialsView(){
+    if(!matCfgLoaded){
+      matCfg=store.globalMaterials.ReadConfig();
+      matCfgLoaded=true;
+    }
+    auto catalog=store.globalMaterials.ReadCatalog();
+    if(!catalog)store.globalMaterials.RequestScan();
+    // Auto-pick first live character on first scan so editing is per-character by default!
+    if(!matTargetAutoPicked&&catalog&&!catalog->detectedCharacters.empty()){
+      selectedMatTarget=catalog->detectedCharacters.front();
+      matTargetAutoPicked=true;
+    }
+    // Build combined character list: live detected characters + any saved per-char profiles
+    std::set<std::string> charSet;
+    if(catalog)charSet.insert(catalog->detectedCharacters.begin(),catalog->detectedCharacters.end());
+    for(const auto& [cid,prof]:matCfg.perChar)if(!cid.empty())charSet.insert(cid);
+    if(!selectedMatTarget.empty())charSet.insert(selectedMatTarget);
+
+    bool topChanged=false,profChanged=false;
+    if(ImGui::Checkbox(Localized(u8"启用材质覆写","Enable Material Overrides"),&matCfg.masterEnabled))topChanged=true;
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"扫描角色材质","Scan Live Shaders"))){
+      store.globalMaterials.RequestScan();
+      matNotice=Localized(u8"已触发材质扫描…","Shader scan requested...");
+      matNoticeUntil=GetTickCount64()+2000;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"复制 INI 规则","Copy INI Rules"))){
+      auto ini=EiemGlobalMaterials::ExportIniRules(matCfg,catalog.get());
+      ImGui::SetClipboardText(ini.c_str());
+      matNotice=Localized(u8"已复制 mod.ini 规则到剪贴板","Copied mod.ini rules to clipboard");
+      matNoticeUntil=GetTickCount64()+2500;
+    }
+    // Target selector row: Per-character independent by default + Apply to Global button!
+    auto targetLabel=[&](const std::string& id)->std::string {
+      if(id.empty()){
+        std::string s=Localized(u8"全局默认 (所有角色)","Global Default (All Characters)");
+        if(matCfg.global.HasAnyActive())s+=" [*]";
+        return s;
+      }
+      std::string s=std::string(Localized(u8"角色: ","Character: "))+id;
+      auto it=matCfg.perChar.find(id);
+      if(it!=matCfg.perChar.end()&&it->second.HasAnyActive())s+=" [*]";
+      return s;
+    };
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(Localized(u8"编辑目标","Target"));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(220);
+    if(ImGui::BeginCombo("##mat-target",targetLabel(selectedMatTarget).c_str())){
+      for(const auto& cid:charSet){
+        if(ImGui::Selectable(targetLabel(cid).c_str(),selectedMatTarget==cid)){
+          selectedMatTarget=cid;
+          matTargetAutoPicked=true;
+        }
+      }
+      if(!charSet.empty())ImGui::Separator();
+      if(ImGui::Selectable(targetLabel("").c_str(),selectedMatTarget.empty())){
+        selectedMatTarget.clear();
+        matTargetAutoPicked=true;
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"套用至全局","Apply to Global"))){
+      if(!selectedMatTarget.empty()){
+        auto it=matCfg.perChar.find(selectedMatTarget);
+        matCfg.global=(it!=matCfg.perChar.end())?it->second:EiemGlobalMaterials::Profile{};
+        matCfg.perChar.clear();
+        selectedMatTarget.clear();
+      }else{
+        matCfg.perChar.clear();
+      }
+      topChanged=true;
+      matNotice=Localized(u8"已套用至全局（全角色立即生效）","Applied to Global (all characters updated)");
+      matNoticeUntil=GetTickCount64()+2500;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"重置当前","Reset Current"))){
+      if(selectedMatTarget.empty()){
+        matCfg.global=EiemGlobalMaterials::Profile{};
+      }else{
+        matCfg.perChar.erase(selectedMatTarget);
+      }
+      topChanged=true;
+      matNotice=Localized(u8"已重置当前目标并恢复原生材质","Current target reset to native");
+      matNoticeUntil=GetTickCount64()+2500;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"全部重置","Reset All"))){
+      matCfg=EiemGlobalMaterials::Config{};
+      topChanged=true;
+      matNotice=Localized(u8"已重置全部角色与全局材质","Reset all characters and global");
+      matNoticeUntil=GetTickCount64()+2500;
+    }
+
+    if(catalog){
+      ImGui::TextDisabled(Localized(u8"已发现 %zu 个角色 · %zu 个着色器 · %zu 个渲染器 · 反射=%s",
+        "Detected %zu chars · %zu shaders · %zu renderers · reflection=%s"),
+        catalog->detectedCharacters.size(),catalog->shaders.size(),catalog->totalRenderers,
+        catalog->reflectionAvailable?Localized(u8"可用","OK"):Localized(u8"受限","limited"));
+    }else{
+      ImGui::TextDisabled("%s",Localized(u8"正在等待游戏主线程扫描角色材质…","Waiting for game thread to scan live shaders..."));
+    }
+    if(!matNotice.empty()&&GetTickCount64()<matNoticeUntil){
+      ImGui::TextColored({0.45f,0.92f,0.62f,1.f},"%s",matNotice.c_str());
+    }
+    ImGui::Separator();
+    // Working copy of active profile; written back only when changed so unselected characters stay clean!
+    EiemGlobalMaterials::Profile workProf;
+    if(selectedMatTarget.empty()){
+      workProf=matCfg.global;
+    }else{
+      auto it=matCfg.perChar.find(selectedMatTarget);
+      if(it!=matCfg.perChar.end())workProf=it->second;
+    }
+    bool& changed=profChanged;
+    if(ImGui::BeginTabBar("##global-mat-tabs")){
+      // Tab 1: Quick Studio
+      if(ImGui::BeginTabItem(Localized(u8"快捷调参###quick","Quick Studio###quick"))){
+        auto& q=workProf.quick;
+        // --- Skin ---
+        if(ImGui::CollapsingHeader(Localized(u8"皮肤：肤色 / 晒黑 / 白皙 / 泛红 / 油亮###skin","Skin: Tone / Tan / Pale / Blush / Gloss###skin"),ImGuiTreeNodeFlags_DefaultOpen)){
+          if(ImGui::Button(Localized(u8"原版","Default"))){
+            q.skinEnabled=false;q.skinShadowEnabled=false;q.skinGlossEnabled=false;
+            q.skinTint={1.f,1.f,1.f};q.skinHue=0.f;q.skinSat=1.f;q.skinVal=1.f;
+            q.skinShadowTint={1.f,1.f,1.f};q.skinRoughMul=1.f;q.skinSpecMul=1.f;
+            changed=true;
+          }
+          ImGui::SameLine();
+          if(ImGui::Button(Localized(u8"冷白皙","Fair"))){
+            q.skinEnabled=true;q.skinTint={1.08f,1.06f,1.10f};q.skinHue=0.f;q.skinSat=0.82f;q.skinVal=1.10f;changed=true;
+          }
+          ImGui::SameLine();
+          if(ImGui::Button(Localized(u8"小麦晒黑","Tan"))){
+            q.skinEnabled=true;q.skinTint={0.86f,0.68f,0.54f};q.skinHue=-0.01f;q.skinSat=1.22f;q.skinVal=0.84f;changed=true;
+          }
+          ImGui::SameLine();
+          if(ImGui::Button(Localized(u8"古铜黑皮","Bronze"))){
+            q.skinEnabled=true;q.skinTint={0.66f,0.47f,0.35f};q.skinHue=-0.015f;q.skinSat=1.28f;q.skinVal=0.72f;changed=true;
+          }
+          ImGui::SameLine();
+          if(ImGui::Button(Localized(u8"微醺泛红","Blush"))){
+            q.skinEnabled=true;q.skinTint={1.06f,0.90f,0.90f};q.skinSat=1.18f;q.skinVal=1.0f;
+            q.skinShadowEnabled=true;q.skinShadowTint={1.15f,0.78f,0.80f};changed=true;
+          }
+          ImGui::SameLine();
+          if(ImGui::Button(Localized(u8"油亮高光","Oil Gloss"))){
+            q.skinGlossEnabled=true;q.skinRoughMul=3.20f;q.skinSpecMul=2.20f;changed=true;
+          }
+          if(ImGui::Checkbox(Localized(u8"启用肤色调整","Enable Skin Tone"),&q.skinEnabled))changed=true;
+          if(q.skinEnabled){
+            if(ImGui::ColorEdit3(Localized(u8"肤色染色 (乘)","Skin Tint (Mul)"),q.skinTint.data()))changed=true;
+            float hueDeg=q.skinHue*360.f;
+            if(ImGui::SliderFloat(Localized(u8"肤色色相 (°)","Skin Hue (°)"),&hueDeg,-60.f,60.f,"%.1f")){q.skinHue=hueDeg/360.f;changed=true;}
+            if(ImGui::SliderFloat(Localized(u8"肤色饱和度","Skin Saturation"),&q.skinSat,0.f,2.f,"%.2f"))changed=true;
+            if(ImGui::SliderFloat(Localized(u8"肤色明度","Skin Brightness"),&q.skinVal,0.2f,1.8f,"%.2f"))changed=true;
+          }
+          if(ImGui::Checkbox(Localized(u8"启用阴影偏色","Enable Shadow Tint"),&q.skinShadowEnabled))changed=true;
+          if(q.skinShadowEnabled){
+            if(ImGui::ColorEdit3(Localized(u8"阴影染色 (乘)","Shadow Tint (Mul)"),q.skinShadowTint.data()))changed=true;
+          }
+          if(ImGui::Checkbox(Localized(u8"启用高光/油亮调整","Enable Smoothness / Specular"),&q.skinGlossEnabled))changed=true;
+          if(q.skinGlossEnabled){
+            if(ImGui::SliderFloat(Localized(u8"光滑/油亮倍率 (_Smoothness)","Smoothness Mul (_Smoothness)"),&q.skinRoughMul,0.f,4.f,"%.2f"))changed=true;
+            if(ImGui::SliderFloat(Localized(u8"高光强度倍率 (_Specular)","Specular Mul (_Specular)"),&q.skinSpecMul,0.f,4.f,"%.2f"))changed=true;
+          }
+        }
+        // --- Outline ---
+        if(ImGui::CollapsingHeader(Localized(u8"描边：黑边开关 / 粗细 / 颜色###outline","Outline: Toggle / Width / Color###outline"),ImGuiTreeNodeFlags_DefaultOpen)){
+          if(ImGui::Checkbox(Localized(u8"启用描边覆写","Enable Outline Override"),&q.outlineEnabled))changed=true;
+          if(q.outlineEnabled){
+            if(ImGui::Checkbox(Localized(u8"一键去除二次元黑边","Disable Outlines"),&q.outlineDisable))changed=true;
+            if(!q.outlineDisable){
+              if(ImGui::SliderFloat(Localized(u8"描边粗细倍率","Outline Width Mul"),&q.outlineWidthMul,0.f,3.f,"%.2f"))changed=true;
+            }
+            if(ImGui::Checkbox(Localized(u8"自定义描边颜色","Override Outline Color"),&q.outlineColorEnabled))changed=true;
+            if(q.outlineColorEnabled){
+              if(ImGui::ColorEdit3(Localized(u8"描边颜色","Outline Color"),q.outlineColor.data()))changed=true;
+            }
+          }
+        }
+        // --- Hair ---
+        if(ImGui::CollapsingHeader(Localized(u8"染发：发色色相 / 染色###hair","Hair Dye: Hue / Saturation / Tint###hair"))){
+          if(ImGui::Checkbox(Localized(u8"启用染发","Enable Hair Dye"),&q.hairEnabled))changed=true;
+          if(q.hairEnabled){
+            float hueDeg=q.hairHue*360.f;
+            if(ImGui::SliderFloat(Localized(u8"发色色相偏移 (°)","Hair Hue Shift (°)"),&hueDeg,-180.f,180.f,"%.1f")){q.hairHue=hueDeg/360.f;changed=true;}
+            if(ImGui::SliderFloat(Localized(u8"发色饱和度","Hair Saturation"),&q.hairSat,0.f,2.5f,"%.2f"))changed=true;
+            if(ImGui::SliderFloat(Localized(u8"发色明度","Hair Brightness"),&q.hairVal,0.1f,2.5f,"%.2f"))changed=true;
+            if(ImGui::ColorEdit3(Localized(u8"发色染色 (乘)","Hair Tint (Mul)"),q.hairTint.data()))changed=true;
+            if(ImGui::Button(Localized(u8"重置发色","Reset Hair"))){
+              q.hairHue=0.f;q.hairSat=1.f;q.hairVal=1.f;q.hairTint={1.f,1.f,1.f};changed=true;
+            }
+          }
+        }
+        // --- Eyes ---
+        if(ImGui::CollapsingHeader(Localized(u8"瞳色：眼部色相 / 染色###eye","Eye Color: Hue / Saturation / Tint###eye"))){
+          if(ImGui::Checkbox(Localized(u8"启用变瞳色","Enable Eye Color"),&q.eyeEnabled))changed=true;
+          if(q.eyeEnabled){
+            float hueDeg=q.eyeHue*360.f;
+            if(ImGui::SliderFloat(Localized(u8"瞳色色相偏移 (°)","Eye Hue Shift (°)"),&hueDeg,-180.f,180.f,"%.1f")){q.eyeHue=hueDeg/360.f;changed=true;}
+            if(ImGui::SliderFloat(Localized(u8"瞳色饱和度","Eye Saturation"),&q.eyeSat,0.f,2.5f,"%.2f"))changed=true;
+            if(ImGui::SliderFloat(Localized(u8"瞳色明度","Eye Brightness"),&q.eyeVal,0.1f,2.5f,"%.2f"))changed=true;
+            if(ImGui::ColorEdit3(Localized(u8"瞳色染色 (乘)","Eye Tint (Mul)"),q.eyeTint.data()))changed=true;
+            if(ImGui::Button(Localized(u8"重置瞳色","Reset Eyes"))){
+              q.eyeHue=0.f;q.eyeSat=1.f;q.eyeVal=1.f;q.eyeTint={1.f,1.f,1.f};changed=true;
+            }
+          }
+        }
+        ImGui::EndTabItem();
+      }
+      // Tab 2: Live Shader Inspector & Custom Overrides
+      if(ImGui::BeginTabItem(Localized(u8"实时探针 / 自定义覆写###inspector","Shader Inspector & Custom###inspector"))){
+        using MO=EiemControlRenderRules::MaterialOverride;
+        if(catalog&&!catalog->shaders.empty()){
+          if(inspectorShaderIdx<0||inspectorShaderIdx>=int(catalog->shaders.size()))inspectorShaderIdx=0;
+          const auto& cur=catalog->shaders[size_t(inspectorShaderIdx)];
+          ImGui::SetNextItemWidth(-1);
+          if(ImGui::BeginCombo("##inspect-shader",cur.name.c_str())){
+            for(int i=0;i<int(catalog->shaders.size());++i){
+              const auto& s=catalog->shaders[size_t(i)];
+              std::string label=s.name+" ("+std::to_string(s.properties.size())+")";
+              if(ImGui::Selectable(label.c_str(),i==inspectorShaderIdx))inspectorShaderIdx=i;
+            }
+            ImGui::EndCombo();
+          }
+          ImGui::InputTextWithHint("##prop-filter",Localized(u8"筛选属性名 (如 Outline / Rough / Color / Shadow)","Filter property (e.g. Outline / Rough / Color / Shadow)"),propFilter,sizeof(propFilter));
+          const std::string filterLow=EiemGlobalMaterials::LowerAscii(propFilter);
+          if(ImGui::BeginChild("##shader-props",ImVec2(0,190),true)){
+            for(size_t pi=0;pi<cur.properties.size();++pi){
+              const auto& p=cur.properties[pi];
+              if(!filterLow.empty()&&EiemGlobalMaterials::LowerAscii(p.name).find(filterLow)==std::string::npos)continue;
+              if(p.type==EiemGlobalMaterials::ShaderProp::Int)continue;
+              ImGui::PushID(int(pi));
+              const char* tname=p.type==0?"Color":p.type==1?"Vec4":p.type==2?"Float":p.type==3?"Range":"Tex";
+              if(ImGui::SmallButton("+")){
+                EiemGlobalMaterials::CustomOverride entry;
+                entry.enabled=true;
+                entry.characterOnly=true;
+                entry.shader=cur.name;
+                entry.property=p.name;
+                if(p.type==EiemGlobalMaterials::ShaderProp::Color){
+                  entry.kind=MO::Color;entry.op=MO::Multiply;entry.values={1.f,1.f,1.f,1.f};
+                }else if(p.type==EiemGlobalMaterials::ShaderProp::Vector){
+                  entry.kind=MO::Vector;entry.op=MO::Set;entry.values=p.hasSample?p.sample:std::array<float,4>{0.f,0.f,0.f,0.f};
+                }else if(p.type==EiemGlobalMaterials::ShaderProp::Texture){
+                  entry.kind=MO::Texture;entry.op=MO::Set;entry.texturePath="file:masks/custom.dds";
+                }else{
+                  entry.kind=MO::Float;entry.op=MO::Set;entry.values={p.hasSample?p.sample[0]:1.f,0.f,0.f,0.f};
+                }
+                workProf.custom.push_back(std::move(entry));
+                changed=true;
+              }
+              ImGui::SameLine();
+              if(p.hasSample&&(p.type==2||p.type==3)){
+                ImGui::Text("[%s] %s = %.3f",tname,p.name.c_str(),p.sample[0]);
+              }else if(p.hasSample&&(p.type==0||p.type==1)){
+                ImGui::Text("[%s] %s = (%.2f, %.2f, %.2f, %.2f)",tname,p.name.c_str(),p.sample[0],p.sample[1],p.sample[2],p.sample[3]);
+              }else{
+                ImGui::Text("[%s] %s",tname,p.name.c_str());
+              }
+              ImGui::PopID();
+            }
+          }
+          ImGui::EndChild();
+        }else{
+          ImGui::TextDisabled("%s",Localized(u8"点击上方「扫描角色材质」查看当前角色的完整 Shader 属性清单。","Click 'Scan Live Shaders' above to inspect live shader properties."));
+        }
+        ImGui::SeparatorText(Localized(u8"已激活的自定义覆写","Active Custom Overrides"));
+        int removeIdx=-1;
+        for(int i=0;i<int(workProf.custom.size());++i){
+          auto& c=workProf.custom[size_t(i)];
+          ImGui::PushID(i);
+          if(ImGui::Checkbox("##en",&c.enabled))changed=true;
+          ImGui::SameLine();
+          ImGui::Text("%s :: %s",c.shader.c_str(),c.property.c_str());
+          ImGui::SameLine();
+          if(ImGui::SmallButton("X"))removeIdx=i;
+          if(c.kind!=MO::Texture){
+            const char* ops[]={"Set (=)","Mul (*)","Add (+)","HSV"};
+            int opCount=c.kind==MO::Color?4:3;
+            int opIdx=int(c.op);
+            if(opIdx>=opCount)opIdx=0;
+            ImGui::SetNextItemWidth(95);
+            if(ImGui::Combo("##op",&opIdx,ops,opCount)){
+              c.op=MO::Op(opIdx);
+              if(c.op==MO::Multiply)c.values={1.f,1.f,1.f,1.f};
+              else if(c.op==MO::Add)c.values={0.f,0.f,0.f,0.f};
+              else if(c.op==MO::HsvShift)c.values={0.f,1.f,1.f,1.f};
+              changed=true;
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(-1);
+            if(c.kind==MO::Float){
+              if(ImGui::DragFloat("##val",&c.values[0],0.01f,-100.f,100.f,"%.3f"))changed=true;
+            }else if(c.kind==MO::Color&&c.op==MO::HsvShift){
+              float h=c.values[0]*360.f;
+              if(ImGui::DragFloat("##h",&h,1.f,-180.f,180.f,"H %.0f°")){c.values[0]=h/360.f;changed=true;}
+              if(ImGui::SliderFloat("S",&c.values[1],0.f,2.5f,"%.2f"))changed=true;
+              if(ImGui::SliderFloat("V",&c.values[2],0.f,2.5f,"%.2f"))changed=true;
+            }else if(c.kind==MO::Color){
+              if(ImGui::ColorEdit4("##col",c.values.data(),ImGuiColorEditFlags_Float|ImGuiColorEditFlags_HDR))changed=true;
+            }else{
+              if(ImGui::DragFloat4("##vec",c.values.data(),0.01f))changed=true;
+            }
+          }else{
+            char buf[260]={};
+            strncpy_s(buf,c.texturePath.c_str(),sizeof(buf)-1);
+            ImGui::SetNextItemWidth(-1);
+            if(ImGui::InputText("##tex",buf,sizeof(buf))){c.texturePath=buf;changed=true;}
+          }
+          ImGui::Separator();
+          ImGui::PopID();
+        }
+        if(removeIdx>=0){
+          workProf.custom.erase(workProf.custom.begin()+removeIdx);
+          changed=true;
+        }
+        ImGui::EndTabItem();
+      }
+      ImGui::EndTabBar();
+    }
+    if(profChanged){
+      if(selectedMatTarget.empty())matCfg.global=std::move(workProf);
+      else if(workProf.HasAnyActive()||!workProf.custom.empty())matCfg.perChar[selectedMatTarget]=std::move(workProf);
+      else matCfg.perChar.erase(selectedMatTarget);
+    }
+    if(topChanged||profChanged)CommitGlobalMaterials();
+  }
   void Draw() {
 #ifdef EIEM_PANEL_TEST
     testItems.clear();
@@ -659,15 +1005,30 @@ class Window {
     ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({float(width),float(height)});
     ImGui::SetNextWindowBgAlpha(1.f);
     ImGui::Begin("EFF controls",nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings);
+    const auto matButton=showGlobalMaterials?Localized(u8"返回 / Back###gmat","Back###gmat"):
+      Localized(u8"角色材质 / Materials###gmat","Materials###gmat");
     const auto settingsButton=showSettings?Localized(u8"返回 / Back###settings","Back###settings"):
       Localized(u8"设置 / Settings###settings","Settings###settings");
+    const float matWidth=ImGui::CalcTextSize(matButton,nullptr,true).x+2*ImGui::GetStyle().FramePadding.x;
     const float buttonWidth=ImGui::CalcTextSize(settingsButton,nullptr,true).x+2*ImGui::GetStyle().FramePadding.x;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,ImGui::GetContentRegionAvail().x-buttonWidth));
-    if(ImGui::Button(settingsButton)){showSettings=!showSettings;saveLayoutAt=GetTickCount64()+500;}
+    const float spacing=ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,ImGui::GetContentRegionAvail().x-matWidth-buttonWidth-spacing));
+    if(ImGui::Button(matButton)){
+      showGlobalMaterials=!showGlobalMaterials;
+      if(showGlobalMaterials){showSettings=false;store.globalMaterials.RequestScan();}
+      saveLayoutAt=GetTickCount64()+500;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(settingsButton)){
+      showSettings=!showSettings;
+      if(showSettings)showGlobalMaterials=false;
+      saveLayoutAt=GetTickCount64()+500;
+    }
     Item(Action::BrowseCharacter,"settings");
     if(store.modsHidden.load())ImGui::TextUnformatted(Localized(u8"所有 Mod 已临时隐藏","All Mods are temporarily hidden"));
     std::pair<std::string,std::string> nextHold;
     if(showSettings)Settings();
+    else if(showGlobalMaterials)GlobalMaterialsView();
     else if(view&&view->characters&&!view->characters->empty()){
       const auto& groups=*view->characters;
       const auto& character=view->character;
@@ -896,6 +1257,7 @@ public:
     if(!visible){
       store.editingText=false;
       if((shown&&layoutsDrawn)||saveLayoutAt)SaveGuiSettings();
+      if(saveMatAt){store.globalMaterials.SaveNow();saveMatAt=0;}
       Visible(false);return;
     }
     if(firstFrame)store.Report("stage=first-frame-begin");
@@ -921,6 +1283,7 @@ public:
     layoutsDrawn=true;
     store.editingText=ImGui::GetIO().WantTextInput;
     if(ImGui::GetIO().WantSaveIniSettings||(saveLayoutAt&&GetTickCount64()>=saveLayoutAt))SaveGuiSettings();
+    if(saveMatAt&&GetTickCount64()>=saveMatAt){store.globalMaterials.SaveNow();saveMatAt=0;}
     ApplyAuthorRegion();
     const float clear[4]={0,0,0,0};auto rt=target.Get();context->OMSetRenderTargets(1,&rt,nullptr);context->ClearRenderTargetView(rt,clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());

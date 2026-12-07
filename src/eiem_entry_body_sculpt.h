@@ -12,11 +12,11 @@ using EiemAuthorBoneAnimation::TransformSample;
 // - Discovers all live character skeletons (open world, preview UI, standalone clones, timeline).
 // - Resolves semantic bone groups (bust, glute, waist, head, thighs, calves, pelvis, clavicles, root)
 //   AND arbitrary custom bone selectors (exact path or **/suffix).
-// - Applies TRS overrides AFTER Animator + IK + BeyondBoneCloth in TailGameLoop.LateUpdate,
-//   and temporarily restores localPosition offsets before ClothUpdate so physics never drifts!
+// - Applies TRS overrides AFTER Animator + IK + BeyondBoneCloth:
+//     * BeforeCloth() temporarily restores localPosition offsets before ClothUpdate so physics never drifts.
+//     * AfterCloth() immediately re-applies our sculpted TRS after ClothUpdate / MagicaCloth!
+//     * Frame() applies in TailGameLoop.LateUpdate (covering frames/preview where ClothUpdate ran earlier).
 // - Snapshots native baselines per Transform* and restores cleanly on disable, reset, or F11.
-
-struct Vec3 { float x = 0.f, y = 0.f, z = 0.f; };
 
 struct BoneDelta {
   std::array<float, 3> scaleMul{1.f, 1.f, 1.f};
@@ -66,21 +66,27 @@ struct CachedRig {
   std::unordered_map<std::string, std::vector<size_t>> byLowerName;
   std::unordered_map<std::string, size_t> byRelPath;
   // Semantic bone indices for fast per-frame evaluation
-  size_t rootScaleIdx = size_t(-1);
+  size_t rootScaleIdx = size_t(-1); // Prefer "Root" (parent of Bip001, at ground y=0, never animated!)
+  size_t bipRootIdx = size_t(-1);   // Bip001
   size_t pelvisIdx = size_t(-1);
   size_t spineIdx = size_t(-1);
   size_t spine1Idx = size_t(-1);
   size_t spine2Idx = size_t(-1);
+  size_t neckIdx = size_t(-1);
   size_t headIdx = size_t(-1);
   size_t clavicleL = size_t(-1), clavicleR = size_t(-1);
+  size_t upperArmL = size_t(-1), upperArmR = size_t(-1);
   size_t thighL = size_t(-1), thighR = size_t(-1);
   size_t thighTwistL = size_t(-1), thighTwistR = size_t(-1);
+  size_t thighTwist1L = size_t(-1), thighTwist1R = size_t(-1);
   size_t calfL = size_t(-1), calfR = size_t(-1);
   size_t footL = size_t(-1), footR = size_t(-1);
   std::vector<size_t> bustL, bustR;
   std::vector<size_t> gluteL, gluteR;
-  // Computed longitudinal axis index (0=X,1=Y,2=Z) for anatomical girth/length scaling
-  int spineAxis = 0, pelvisAxis = 0, thighAxis = 0, calfAxis = 0;
+  // Computed longitudinal axis index (0=X,1=Y,2=Z) per bone
+  int spineAxis = 0, spine1Axis = 0, spine2Axis = 0;
+  int pelvisAxis = 0, thighAxis = 0, calfAxis = 0, clavAxisL = 0, clavAxisR = 0;
+  float legBaseHeight = 0.80f;
   // Pre-resolved active plan for current config revision
   uint64_t planRevision = 0;
   std::vector<std::pair<size_t, BoneDelta>> plan;
@@ -94,7 +100,9 @@ uint64_t lastIniRev = 0;
 uint64_t lastOwnerRev = ~uint64_t(0);
 uint64_t lastCloneRev = ~uint64_t(0);
 uint64_t combinedPlanRev = 1;
+uint64_t lastLoggedPlanRev = 0;
 bool lastHidden = false;
+bool anyActivePlan = false;
 bool methodsReady = false;
 EiemBodySculpt::Config cachedConfig;
 
@@ -157,42 +165,57 @@ inline std::array<float, 3> RootDeltaToParentLocal(void* rootT, void* parentT,
     };
     const auto worldDir = mulDir(r2w, rootDelta);
     const auto localDir = mulDir(w2p, worldDir);
-    for (float c : localDir) if (!std::isfinite(c) || std::fabs(c) > 2.f) return rootDelta;
+    for (float c : localDir) if (!std::isfinite(c) || std::fabs(c) > 20.f) return rootDelta;
     return localDir;
   } catch (...) {
     return rootDelta;
   }
 }
 
-inline int DetectLongAxis(const CachedRig& rig, size_t boneIdx, size_t childIdx) {
-  if (boneIdx >= rig.nodes.size() || childIdx >= rig.nodes.size()) return 0;
+inline int DetectLongAxis(const CachedRig& rig, size_t boneIdx, size_t childIdx, int fallbackAxis = 0) {
+  if (boneIdx >= rig.nodes.size() || childIdx >= rig.nodes.size()) return fallbackAxis;
   try {
     auto childT = rig.nodes[childIdx].transform.Get();
-    if (!Alive(childT)) return 0;
+    if (!Alive(childT)) return fallbackAxis;
     const auto p = Scalar<std::array<float, 3>>(api.getPos, childT);
     const float ax = std::fabs(p[0]), ay = std::fabs(p[1]), az = std::fabs(p[2]);
+    const float mx = std::max({ax, ay, az});
+    if (mx < 1e-4f) return fallbackAxis; // Zero offset (e.g. Spine at Pelvis origin): never return wrong axis!
+    if (ax >= ay && ax >= az) return 0;
     if (ay >= ax && ay >= az) return 1;
-    if (az >= ax && az >= ay) return 2;
-    return 0;
+    return 2;
   } catch (...) {
-    return 0;
+    return fallbackAxis;
+  }
+}
+
+inline float BoneSpanLength(const CachedRig& rig, size_t childIdx, float fallback) {
+  if (childIdx >= rig.nodes.size()) return fallback;
+  try {
+    auto childT = rig.nodes[childIdx].transform.Get();
+    if (!Alive(childT)) return fallback;
+    const auto p = Scalar<std::array<float, 3>>(api.getPos, childT);
+    const float len = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+    return (std::isfinite(len) && len > 0.05f && len < 2.0f) ? len : fallback;
+  } catch (...) {
+    return fallback;
   }
 }
 
 inline bool IsSideLeft(const std::string& low) {
   return low.find("_l_") != std::string::npos || low.rfind("l_", 0) == 0 ||
-         low.find("_l") == low.size() - 2 || low.find("left") != std::string::npos ||
-         low.find("lthigh") != std::string::npos;
+         (low.size() >= 2 && low.compare(low.size() - 2, 2, "_l") == 0) ||
+         low.find("left") != std::string::npos || low.find("lthigh") != std::string::npos;
 }
 
 inline bool IsSideRight(const std::string& low) {
   return low.find("_r_") != std::string::npos || low.rfind("r_", 0) == 0 ||
-         low.find("_r") == low.size() - 2 || low.find("right") != std::string::npos ||
-         low.find("rthigh") != std::string::npos;
+         (low.size() >= 2 && low.compare(low.size() - 2, 2, "_r") == 0) ||
+         low.find("right") != std::string::npos || low.find("rthigh") != std::string::npos;
 }
 
 inline std::string ClassifySemanticBone(const std::string& lowName, const std::string& lowParent) {
-  // Known Endfield breast bone patterns (verified against EFF-Functions/mod.ini)
+  // Known Endfield breast bone patterns (verified against EFF-Functions/mod.ini & live dumps)
   const bool isBust =
       (lowName.find("xiong_") != std::string::npos) ||
       (lowName.find("breast") != std::string::npos) ||
@@ -200,7 +223,6 @@ inline std::string ClassifySemanticBone(const std::string& lowName, const std::s
       (lowName.find("chest_l") != std::string::npos) ||
       (lowName.find("chest_r") != std::string::npos);
   if (isBust) {
-    // Only pick root/base breast joints (direct children of Spine2 or _01_ / _0_) to avoid double-scaling child chains!
     const bool isRootBreast =
         lowParent == "bip001_spine2" || lowParent == "bip001_spine1" ||
         lowName.find("_0_skin") != std::string::npos ||
@@ -211,34 +233,63 @@ inline std::string ClassifySemanticBone(const std::string& lowName, const std::s
       if (IsSideRight(lowName)) return "bust_R";
     }
   }
-  // Known Endfield glute bone patterns (verified against EFF-Functions/mod.ini)
+  // Known Endfield glute bone patterns — STRICTLY under Thigh / ThighTwist / Pelvis!
+  // Never match Calf_ty_minus / Foot_ty_minus / UpperArm_ty_minus / Forearm_ty_minus / Hand_ty_minus!
+  const bool parentIsHipOrThigh =
+      lowParent == "bip001_l_thigh" || lowParent == "bip001_r_thigh" ||
+      lowParent == "bip001_lthightwist" || lowParent == "bip001_rthightwist" ||
+      lowParent == "bip001_l_thightwist" || lowParent == "bip001_r_thightwist" ||
+      lowParent == "bip001_pelvis";
   const bool isGlute =
-      (lowName.find("ty_minus") != std::string::npos) ||
+      (parentIsHipOrThigh && (lowName.find("ty_minus") != std::string::npos ||
+                              lowName.find("corrective_hip") != std::string::npos)) ||
       (lowName.find("butt") != std::string::npos) ||
       (lowName.find("glute") != std::string::npos) ||
-      (lowName.find("corrective_hip") != std::string::npos) ||
       (lowName.find("tun_") != std::string::npos);
   if (isGlute) {
-    if (IsSideLeft(lowName)) return "glute_L";
-    if (IsSideRight(lowName)) return "glute_R";
+    if (IsSideLeft(lowName) || lowParent == "bip001_l_thigh" || lowParent == "bip001_lthightwist") return "glute_L";
+    if (IsSideRight(lowName) || lowParent == "bip001_r_thigh" || lowParent == "bip001_rthightwist") return "glute_R";
   }
+  if (lowName == "root") return "root_container";
   if (lowName == "bip001") return "root";
   if (lowName == "bip001_pelvis") return "pelvis";
   if (lowName == "bip001_spine") return "spine";
   if (lowName == "bip001_spine1") return "spine1";
   if (lowName == "bip001_spine2") return "spine2";
+  if (lowName == "bip001_neck") return "neck";
   if (lowName == "bip001_head") return "head";
   if (lowName == "bip001_l_clavicle") return "clavicle_L";
   if (lowName == "bip001_r_clavicle") return "clavicle_R";
+  if (lowName == "bip001_l_upperarm") return "upperArm_L";
+  if (lowName == "bip001_r_upperarm") return "upperArm_R";
   if (lowName == "bip001_l_thigh") return "thigh_L";
   if (lowName == "bip001_r_thigh") return "thigh_R";
-  if (lowName == "bip001_lthightwist" || lowName == "bip001_l_thightwist") return "thighTwist_L";
-  if (lowName == "bip001_rthightwist" || lowName == "bip001_r_thightwist") return "thighTwist_R";
+  if (lowName == "bip001_lthightwist" || lowName == "bip001_l_thightwist" || lowName == "bip001_l_thigh_sp_twist_0") return "thighTwist_L";
+  if (lowName == "bip001_rthightwist" || lowName == "bip001_r_thightwist" || lowName == "bip001_r_thigh_sp_twist_0") return "thighTwist_R";
+  if (lowName == "bip001_lthightwist1" || lowName == "bip001_l_thightwist1") return "thighTwist1_L";
+  if (lowName == "bip001_rthightwist1" || lowName == "bip001_r_thightwist1") return "thighTwist1_R";
   if (lowName == "bip001_l_calf") return "calf_L";
   if (lowName == "bip001_r_calf") return "calf_R";
   if (lowName == "bip001_l_foot") return "foot_L";
   if (lowName == "bip001_r_foot") return "foot_R";
   return {};
+}
+
+bool IsRigVisibleOnScreen(void* root) {
+  if (!Alive(root)) return false;
+  try {
+    if (RuntimeShapes::api.activeInHierarchy && !Scalar<unsigned char>(RuntimeShapes::api.activeInHierarchy, root))
+      return false;
+    if (RuntimeGameBones::api.skinType.Get()) {
+      unsigned char inactive = 0;
+      void* args[] = {RuntimeGameBones::api.skinType.Get(), &inactive};
+      auto skins = Ref::Make(Call(FullResourceReload::api.components, root, args), false);
+      for (auto skin : FullResourceReload::ReferenceArray(skins.Get())) {
+        if (Alive(skin) && RuntimeShapes::ActualEnabled(skin) && RuntimeShapes::RendererRendered(skin)) return true;
+      }
+    }
+  } catch (...) {}
+  return false;
 }
 
 CachedRig BuildRig(void* root, const std::string& character, bool isPreview) {
@@ -251,7 +302,6 @@ CachedRig BuildRig(void* root, const std::string& character, bool isPreview) {
   if (!Alive(rootT)) return rig;
   rig.rootTransform = Ref::Make(rootT, true);
 
-  // Collect skinned bone pointers so we know which nodes are real skinning joints
   std::set<void*> skinnedSet;
   try {
     if (RuntimeGameBones::api.skinType.Get()) {
@@ -269,7 +319,6 @@ CachedRig BuildRig(void* root, const std::string& character, bool isPreview) {
     }
   } catch (...) {}
 
-  // BFS walk Transform hierarchy (bounded to 2048 nodes for safety)
   struct StackItem { void* t; void* parent; std::string parentName; std::string relPath; };
   std::vector<StackItem> queue;
   queue.reserve(256);
@@ -304,18 +353,24 @@ CachedRig BuildRig(void* root, const std::string& character, bool isPreview) {
     rig.nodes.push_back(std::move(node));
 
     const auto sem = ClassifySemanticBone(low, lowParent);
-    if (sem == "root" && rig.rootScaleIdx == size_t(-1)) rig.rootScaleIdx = idx;
+    if (sem == "root_container" && rig.rootScaleIdx == size_t(-1)) rig.rootScaleIdx = idx;
+    else if (sem == "root" && rig.bipRootIdx == size_t(-1)) rig.bipRootIdx = idx;
     else if (sem == "pelvis" && rig.pelvisIdx == size_t(-1)) rig.pelvisIdx = idx;
     else if (sem == "spine" && rig.spineIdx == size_t(-1)) rig.spineIdx = idx;
     else if (sem == "spine1" && rig.spine1Idx == size_t(-1)) rig.spine1Idx = idx;
     else if (sem == "spine2" && rig.spine2Idx == size_t(-1)) rig.spine2Idx = idx;
+    else if (sem == "neck" && rig.neckIdx == size_t(-1)) rig.neckIdx = idx;
     else if (sem == "head" && rig.headIdx == size_t(-1)) rig.headIdx = idx;
     else if (sem == "clavicle_L" && rig.clavicleL == size_t(-1)) rig.clavicleL = idx;
     else if (sem == "clavicle_R" && rig.clavicleR == size_t(-1)) rig.clavicleR = idx;
+    else if (sem == "upperArm_L" && rig.upperArmL == size_t(-1)) rig.upperArmL = idx;
+    else if (sem == "upperArm_R" && rig.upperArmR == size_t(-1)) rig.upperArmR = idx;
     else if (sem == "thigh_L" && rig.thighL == size_t(-1)) rig.thighL = idx;
     else if (sem == "thigh_R" && rig.thighR == size_t(-1)) rig.thighR = idx;
     else if (sem == "thighTwist_L" && rig.thighTwistL == size_t(-1)) rig.thighTwistL = idx;
     else if (sem == "thighTwist_R" && rig.thighTwistR == size_t(-1)) rig.thighTwistR = idx;
+    else if (sem == "thighTwist1_L" && rig.thighTwist1L == size_t(-1)) rig.thighTwist1L = idx;
+    else if (sem == "thighTwist1_R" && rig.thighTwist1R == size_t(-1)) rig.thighTwist1R = idx;
     else if (sem == "calf_L" && rig.calfL == size_t(-1)) rig.calfL = idx;
     else if (sem == "calf_R" && rig.calfR == size_t(-1)) rig.calfR = idx;
     else if (sem == "foot_L" && rig.footL == size_t(-1)) rig.footL = idx;
@@ -335,17 +390,27 @@ CachedRig BuildRig(void* root, const std::string& character, bool isPreview) {
     }
   }
 
-  // Fallback rootScaleIdx: parent of Pelvis if Bip001 wasn't named literally "Bip001"
+  // Prefer the static "Root" transform (parent of Bip001, anchored at y=0, never animated!)
+  if (rig.rootScaleIdx == size_t(-1) && rig.bipRootIdx != size_t(-1)) {
+    auto pit = rig.ptrToIndex.find(rig.nodes[rig.bipRootIdx].parentPtr);
+    if (pit != rig.ptrToIndex.end()) rig.rootScaleIdx = pit->second;
+    else rig.rootScaleIdx = rig.bipRootIdx;
+  }
   if (rig.rootScaleIdx == size_t(-1) && rig.pelvisIdx != size_t(-1)) {
     auto pit = rig.ptrToIndex.find(rig.nodes[rig.pelvisIdx].parentPtr);
     if (pit != rig.ptrToIndex.end()) rig.rootScaleIdx = pit->second;
   }
 
-  // Detect exact bone longitudinal axes dynamically from child offsets!
-  rig.spineAxis = DetectLongAxis(rig, rig.spineIdx, rig.spine1Idx);
-  rig.pelvisAxis = DetectLongAxis(rig, rig.pelvisIdx, rig.spineIdx);
-  rig.thighAxis = DetectLongAxis(rig, rig.thighL, rig.calfL);
-  rig.calfAxis = DetectLongAxis(rig, rig.calfL, rig.footL);
+  // Detect exact longitudinal axis per bone individually (fallback 0 = Bip001 X-axis)
+  rig.spineAxis = DetectLongAxis(rig, rig.spineIdx, rig.spine1Idx, 0);
+  rig.spine1Axis = DetectLongAxis(rig, rig.spine1Idx, rig.spine2Idx, rig.spineAxis);
+  rig.spine2Axis = DetectLongAxis(rig, rig.spine2Idx, rig.neckIdx, rig.spine1Axis);
+  rig.pelvisAxis = DetectLongAxis(rig, rig.pelvisIdx, rig.spineIdx, rig.spineAxis);
+  rig.thighAxis = DetectLongAxis(rig, rig.thighL, rig.calfL, 0);
+  rig.calfAxis = DetectLongAxis(rig, rig.calfL, rig.footL, rig.thighAxis);
+  rig.clavAxisL = DetectLongAxis(rig, rig.clavicleL, rig.upperArmL, 0);
+  rig.clavAxisR = DetectLongAxis(rig, rig.clavicleR, rig.upperArmR, 0);
+  rig.legBaseHeight = BoneSpanLength(rig, rig.calfL, 0.42f) + BoneSpanLength(rig, rig.footL, 0.40f);
   return rig;
 }
 
@@ -358,9 +423,7 @@ std::vector<size_t> MatchSelector(const CachedRig& rig, const std::string& selec
     const auto leafLow = EiemGlobalMaterials::LowerAscii(slash == tail.npos ? tail : tail.substr(slash + 1));
     auto it = rig.byLowerName.find(leafLow);
     if (it == rig.byLowerName.end()) return out;
-    if (slash == tail.npos) {
-      return it->second;
-    }
+    if (slash == tail.npos) return it->second;
     const auto suffixLow = "/" + EiemGlobalMaterials::LowerAscii(tail);
     const auto tailLow = EiemGlobalMaterials::LowerAscii(tail);
     for (size_t idx : it->second) {
@@ -377,7 +440,6 @@ std::vector<size_t> MatchSelector(const CachedRig& rig, const std::string& selec
     out.push_back(exact->second);
     return out;
   }
-  // Fallback: case-insensitive leaf match if user typed a bare bone name
   if (selector.find('/') == std::string::npos) {
     auto it = rig.byLowerName.find(EiemGlobalMaterials::LowerAscii(selector));
     if (it != rig.byLowerName.end()) return it->second;
@@ -443,7 +505,7 @@ void CompileRigPlan(CachedRig& rig) {
     if (prof) {
       const auto& q = prof->quick;
       if (q.enabled) {
-        // Height (uniform on Bip001 root)
+        // Height (uniform on static Root container so feet stay anchored at y=0 and Animator never fights it!)
         if (!Nearly(q.heightScale, 1.f) && rig.rootScaleIdx != size_t(-1)) {
           addScale(rig.rootScaleIdx, q.heightScale, q.heightScale, q.heightScale, false);
         }
@@ -451,13 +513,21 @@ void CompileRigPlan(CachedRig& rig) {
         if (!Nearly(q.headScale, 1.f) && rig.headIdx != size_t(-1)) {
           addScale(rig.headIdx, q.headScale, q.headScale, q.headScale, false);
         }
-        // Shoulder width (Unity LH: +X is character Right, -X is character Left)
+        // Shoulder width: scale Clavicle length + counter-scale UpperArm so shoulders visibly widen/narrow!
         if (!Nearly(q.shoulderWidth, 1.f)) {
-          const float delta = (q.shoulderWidth - 1.f) * 0.08f;
-          if (rig.clavicleL != size_t(-1)) addRootPos(rig.clavicleL, {-delta, 0.f, 0.f});
-          if (rig.clavicleR != size_t(-1)) addRootPos(rig.clavicleR, {delta, 0.f, 0.f});
+          const float invSh = 1.f / std::max(0.4f, q.shoulderWidth);
+          if (rig.clavicleL != size_t(-1)) {
+            addGirthScale(rig.clavicleL, rig.clavAxisL, 1.f, q.shoulderWidth, false);
+            if (q.counterScaleChildren && rig.upperArmL != size_t(-1))
+              addGirthScale(rig.upperArmL, rig.clavAxisL, 1.f, invSh, false);
+          }
+          if (rig.clavicleR != size_t(-1)) {
+            addGirthScale(rig.clavicleR, rig.clavAxisR, 1.f, q.shoulderWidth, false);
+            if (q.counterScaleChildren && rig.upperArmR != size_t(-1))
+              addGirthScale(rig.upperArmR, rig.clavAxisR, 1.f, invSh, false);
+          }
         }
-        // Bust scale + position (axis-agnostic via root -> parent local projection!)
+        // Bust scale + position (Unity LH: +X is character Right, -X is character Left, +Y Up, +Z Forward)
         if (!Nearly(q.bustScale, 1.f) || !Nearly(q.bustDepth, 0.f) ||
             !Nearly(q.bustSpacing, 0.f) || !Nearly(q.bustHeight, 0.f)) {
           for (size_t idx : rig.bustL) {
@@ -469,28 +539,40 @@ void CompileRigPlan(CachedRig& rig) {
             addRootPos(idx, {q.bustSpacing, q.bustHeight, q.bustDepth});
           }
         }
-        // Waist slimming (counter-scale Spine2 so upper torso/arms/head stay 100% undistorted!)
+        // Waist slimming: apply full waistScale on Spine (inheriting cleanly across Spine+Spine1),
+        // and counter-scale Spine2 so chest, shoulders, arms and head remain 100% undistorted!
         if (!Nearly(q.waistScale, 1.f)) {
-          const float w0 = std::sqrt(std::max(0.25f, q.waistScale));
-          if (rig.spineIdx != size_t(-1)) addGirthScale(rig.spineIdx, rig.spineAxis, w0, 1.f, false);
-          if (rig.spine1Idx != size_t(-1)) addGirthScale(rig.spine1Idx, rig.spineAxis, w0, 1.f, false);
+          if (rig.spineIdx != size_t(-1)) {
+            addGirthScale(rig.spineIdx, rig.spineAxis, q.waistScale, 1.f, false);
+          } else if (rig.spine1Idx != size_t(-1)) {
+            addGirthScale(rig.spine1Idx, rig.spine1Axis, q.waistScale, 1.f, false);
+          }
           if (q.counterScaleChildren && rig.spine2Idx != size_t(-1)) {
             const float inv = 1.f / std::max(0.25f, q.waistScale);
-            addGirthScale(rig.spine2Idx, rig.spineAxis, inv, 1.f, false);
+            addGirthScale(rig.spine2Idx, rig.spine2Axis, inv, 1.f, false);
           }
         }
-        // Hip width (Pelvis cross-section, counter-scale Spine + Thighs if requested)
+        // Hip width: scale Pelvis cross-section, counter-scale ONLY Spine (keep upper torso normal)
+        // and gently compensate Calf so hips & upper thighs widen naturally instead of canceling out!
         if (!Nearly(q.hipWidth, 1.f) && rig.pelvisIdx != size_t(-1)) {
           addGirthScale(rig.pelvisIdx, rig.pelvisAxis, q.hipWidth, 1.f, false);
           if (q.counterScaleChildren) {
             const float inv = 1.f / std::max(0.25f, q.hipWidth);
-            if (rig.spineIdx != size_t(-1)) addGirthScale(rig.spineIdx, rig.pelvisAxis, inv, 1.f, false);
-            if (rig.thighL != size_t(-1)) addGirthScale(rig.thighL, rig.pelvisAxis, inv, 1.f, false);
-            if (rig.thighR != size_t(-1)) addGirthScale(rig.thighR, rig.pelvisAxis, inv, 1.f, false);
+            if (rig.spineIdx != size_t(-1)) addGirthScale(rig.spineIdx, rig.spineAxis, inv, 1.f, false);
+            // Keep upper thighs partially widened for smooth hip silhouette, restore knees/calves to 1.0x
+            const float thighKeep = std::sqrt(std::max(0.25f, q.hipWidth));
+            const float invThigh = thighKeep / std::max(0.25f, q.hipWidth);
+            const float invCalf = 1.f / thighKeep;
+            if (rig.thighL != size_t(-1)) addGirthScale(rig.thighL, rig.thighAxis, invThigh, 1.f, false);
+            if (rig.thighR != size_t(-1)) addGirthScale(rig.thighR, rig.thighAxis, invThigh, 1.f, false);
+            if (rig.calfL != size_t(-1)) addGirthScale(rig.calfL, rig.calfAxis, invCalf, 1.f, false);
+            if (rig.calfR != size_t(-1)) addGirthScale(rig.calfR, rig.calfAxis, invCalf, 1.f, false);
           }
         }
-        // Glutes
+        // Glutes: drive dedicated Thigh_ty_minus corrective butt bones if present, PLUS
+        // automatic Pelvis + upper ThighTwist buttock sculpting when character (like endminf) has no ty_minus!
         if (!Nearly(q.gluteScale, 1.f) || !Nearly(q.gluteDepth, 0.f)) {
+          const bool hasDedicatedGlutes = !rig.gluteL.empty() || !rig.gluteR.empty();
           for (size_t idx : rig.gluteL) {
             if (!Nearly(q.gluteScale, 1.f)) addScale(idx, q.gluteScale, q.gluteScale, q.gluteScale, false);
             addRootPos(idx, {0.f, 0.f, -q.gluteDepth});
@@ -498,6 +580,35 @@ void CompileRigPlan(CachedRig& rig) {
           for (size_t idx : rig.gluteR) {
             if (!Nearly(q.gluteScale, 1.f)) addScale(idx, q.gluteScale, q.gluteScale, q.gluteScale, false);
             addRootPos(idx, {0.f, 0.f, -q.gluteDepth});
+          }
+          // Subtle boost on characters with ty_minus, strong direct fallback on characters without ty_minus (e.g. endminf)
+          if (!Nearly(q.gluteScale, 1.f)) {
+            const float blend = hasDedicatedGlutes ? 0.28f : 0.72f;
+            const float pelvMul = 1.f + (q.gluteScale - 1.f) * blend;
+            const float twistMul = 1.f + (q.gluteScale - 1.f) * (hasDedicatedGlutes ? 0.18f : 0.45f);
+            if (rig.pelvisIdx != size_t(-1)) {
+              addGirthScale(rig.pelvisIdx, rig.pelvisAxis, pelvMul, 1.f, false);
+              if (q.counterScaleChildren) {
+                const float invP = 1.f / std::max(0.25f, pelvMul);
+                if (rig.spineIdx != size_t(-1)) addGirthScale(rig.spineIdx, rig.spineAxis, invP, 1.f, false);
+                if (rig.thighL != size_t(-1)) addGirthScale(rig.thighL, rig.thighAxis, invP, 1.f, false);
+                if (rig.thighR != size_t(-1)) addGirthScale(rig.thighR, rig.thighAxis, invP, 1.f, false);
+              }
+            }
+            if (rig.thighTwistL != size_t(-1)) {
+              addGirthScale(rig.thighTwistL, rig.thighAxis, twistMul, 1.f, false);
+              if (q.counterScaleChildren && rig.thighTwist1L != size_t(-1))
+                addGirthScale(rig.thighTwist1L, rig.thighAxis, 1.f / std::max(0.25f, twistMul), 1.f, false);
+            }
+            if (rig.thighTwistR != size_t(-1)) {
+              addGirthScale(rig.thighTwistR, rig.thighAxis, twistMul, 1.f, false);
+              if (q.counterScaleChildren && rig.thighTwist1R != size_t(-1))
+                addGirthScale(rig.thighTwist1R, rig.thighAxis, 1.f / std::max(0.25f, twistMul), 1.f, false);
+            }
+          }
+          if (!hasDedicatedGlutes && !Nearly(q.gluteDepth, 0.f)) {
+            if (rig.thighTwistL != size_t(-1)) addRootPos(rig.thighTwistL, {0.f, 0.f, -q.gluteDepth * 0.6f});
+            if (rig.thighTwistR != size_t(-1)) addRootPos(rig.thighTwistR, {0.f, 0.f, -q.gluteDepth * 0.6f});
           }
         }
         // Thigh girth & leg length
@@ -508,11 +619,11 @@ void CompileRigPlan(CachedRig& rig) {
           if (rig.thighR != size_t(-1)) addGirthScale(rig.thighR, rig.thighAxis, q.thighGirth, thighLen, false);
           if (q.counterScaleChildren && !Nearly(q.thighGirth, 1.f)) {
             const float invT = 1.f / std::max(0.25f, q.thighGirth);
-            if (rig.calfL != size_t(-1)) addGirthScale(rig.calfL, rig.thighAxis, invT, 1.f, false);
-            if (rig.calfR != size_t(-1)) addGirthScale(rig.calfR, rig.thighAxis, invT, 1.f, false);
+            if (rig.calfL != size_t(-1)) addGirthScale(rig.calfL, rig.calfAxis, invT, 1.f, false);
+            if (rig.calfR != size_t(-1)) addGirthScale(rig.calfR, rig.calfAxis, invT, 1.f, false);
           }
         }
-        // Calf girth & leg length
+        // Calf girth & leg length + lift Pelvis upward so longer legs don't sink feet into the ground!
         if (!Nearly(q.calfGirth, 1.f) || !Nearly(q.legLength, 1.f)) {
           if (rig.calfL != size_t(-1)) addGirthScale(rig.calfL, rig.calfAxis, q.calfGirth, calfLen, false);
           if (rig.calfR != size_t(-1)) addGirthScale(rig.calfR, rig.calfAxis, q.calfGirth, calfLen, false);
@@ -521,6 +632,10 @@ void CompileRigPlan(CachedRig& rig) {
             const float invL = 1.f / std::max(0.25f, q.legLength);
             if (rig.footL != size_t(-1)) addGirthScale(rig.footL, rig.calfAxis, invC, invL, false);
             if (rig.footR != size_t(-1)) addGirthScale(rig.footR, rig.calfAxis, invC, invL, false);
+          }
+          if (!Nearly(q.legLength, 1.f) && rig.pelvisIdx != size_t(-1)) {
+            const float liftY = (q.legLength - 1.f) * rig.legBaseHeight;
+            addRootPos(rig.pelvisIdx, {0.f, liftY, 0.f});
           }
         }
       }
@@ -610,185 +725,26 @@ void RestoreAll() noexcept {
   tracked.clear();
 }
 
-// Called right before BeyondBoneCloth::ClothUpdate so cloth solvers never accumulate
-// our localPosition offsets on bones lacking per-frame Animator position curves.
-void BeforeCloth() noexcept {
-  if (!methodsReady || tracked.empty() || !RuntimeShapes::enabled) return;
-  if (!RuntimeGameBones::OnMainThread()) return;
-  for (auto& [ptr, tb] : tracked) {
-    if (!tb.wrotePos) continue;
-    if (tb.transform.Get() == ptr) RestoreBone(ptr, tb, true);
-  }
-}
-
-void RefreshLiveRigs() {
-  namespace R = FullResourceReload;
-  struct OwnerMeta { Ref root; std::string character; bool isPreview = false; };
-  std::unordered_map<void*, OwnerMeta> live;
-
-  const auto add = [&](const Ref& ref, const std::string& path, bool preview) {
-    auto root = ref.Get();
-    if (!Alive(root)) return;
-    std::string ch = !path.empty() ? EiemCharacterMods::Character(R::NormalizeAssetPath(path)) : std::string();
-    if (ch.empty()) {
-      try { ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, root))); } catch (...) {}
-    }
-    if (ch.empty()) return;
-    auto it = live.find(root);
-    if (it == live.end()) live.emplace(root, OwnerMeta{ref, std::move(ch), preview});
-    else it->second.isPreview = it->second.isPreview || preview;
-  };
-  for (const auto& [k, part] : R::liveParts) if (part.part.Get()) add(part.root, part.path, false);
-  for (const auto& [k, model] : R::liveUIModels) if (model.loader.Get()) add(model.root, model.path, true);
-  for (const auto& [k, clone] : R::liveControlledClones) add(clone.root, clone.path, false);
-  for (const auto& [k, clone] : R::liveMaterialClones) add(clone.root, clone.path, false);
-  for (const auto& [k, perf] : RuntimeGlobalCloth::performance) add(perf.root, perf.path, false);
-  for (const auto& [k, model] : R::liveHelperModels) if (model.helper.Get()) add(model.root, {}, false);
-
-  for (auto it = rigs.begin(); it != rigs.end();) {
-    if (!live.count(it->first) || it->second.root.Get() != it->first || !Alive(it->first)) {
-      it = rigs.erase(it);
-    } else {
-      ++it;
-    }
-  }
-  for (const auto& [rootPtr, meta] : live) {
-    auto it = rigs.find(rootPtr);
-    if (it == rigs.end() || it->second.character != meta.character) {
-      rigs.insert_or_assign(rootPtr, BuildRig(rootPtr, meta.character, meta.isPreview));
-    }
-  }
-}
-
-void ScanLiveBones() noexcept {
-  if (!EnsureApi()) return;
+void ApplyActivePlans() noexcept {
+  if (!methodsReady || !anyActivePlan || lastHidden || rigs.empty()) return;
   try {
-    RefreshLiveRigs();
-    auto catalog = std::make_shared<EiemBodySculpt::BoneCatalog>();
-    catalog->generation = ++catalogGeneration;
-    std::set<std::string> charSet;
-    std::set<std::string> dumpedChars;
-
-    for (const auto& [rootPtr, rig] : rigs) {
-      if (!Alive(rootPtr) || rig.nodes.empty()) continue;
-      charSet.insert(rig.character);
-      EiemBodySculpt::CharacterBones cb;
-      cb.character = rig.character;
-      cb.rootName = Alive(rig.rootTransform.Get()) ? String(Call(RuntimeShapes::api.name, rig.rootTransform.Get())) : std::string();
-      cb.isPreview = rig.isPreview;
-      cb.totalBones = rig.nodes.size();
-      cb.bustBones = rig.bustL.size() + rig.bustR.size();
-      cb.gluteBones = rig.gluteL.size() + rig.gluteR.size();
-      cb.bones.reserve(rig.nodes.size());
-      for (const auto& n : rig.nodes) {
-        auto t = n.transform.Get();
-        if (!Alive(t)) continue;
-        EiemBodySculpt::ProbedBone pb;
-        pb.name = n.name;
-        pb.relPath = n.relPath;
-        pb.parentName = n.parentName;
-        pb.semanticTag = ClassifySemanticBone(n.lowerName, EiemGlobalMaterials::LowerAscii(n.parentName));
-        pb.skinned = n.skinned;
-        try {
-          pb.localPos = Scalar<std::array<float, 3>>(api.getPos, t);
-          pb.localScale = Scalar<std::array<float, 3>>(api.getScale, t);
-        } catch (...) {}
-        cb.bones.push_back(std::move(pb));
-      }
-      catalog->characters.push_back(std::move(cb));
-    }
-    catalog->detectedCharacters.assign(charSet.begin(), charSet.end());
-
-    // Dump live character bone trees for inspection
-    const auto cfgPath = RuntimeControls::panel.bodySculpt.configPath;
-    if (!cfgPath.empty()) {
-      try {
-        std::ofstream dump(cfgPath.parent_path() / "eff_bones_dump.txt", std::ios::binary | std::ios::trunc);
-        if (dump) {
-          for (const auto& c : catalog->characters) {
-            if (!dumpedChars.insert(c.character + (c.isPreview ? "@ui" : "@world")).second) continue;
-            dump << "=== " << c.character << (c.isPreview ? " [Preview]" : " [World]")
-                 << " root=" << c.rootName << " bones=" << c.totalBones
-                 << " bust=" << c.bustBones << " glute=" << c.gluteBones << " ===\n";
-            for (const auto& b : c.bones) {
-              if (!b.skinned && b.semanticTag.empty()) continue;
-              dump << "  " << (b.semanticTag.empty() ? "" : "[" + b.semanticTag + "] ")
-                   << b.relPath << "  scale=(" << b.localScale[0] << "," << b.localScale[1] << "," << b.localScale[2] << ")\n";
-            }
-          }
-        }
-      } catch (...) {}
-    }
-
-    Log("[BODY-SCULPT-SCAN] rigs=%zu chars=%zu", catalog->characters.size(), catalog->detectedCharacters.size());
-    RuntimeControls::panel.bodySculpt.PublishCatalog(std::move(catalog));
-  } catch (const std::exception& e) {
-    Log("[BODY-SCULPT-SCAN-GAP] reason=%s", e.what());
-  }
-}
-
-void Frame() noexcept {
-  if (!RuntimeShapes::enabled || !RuntimeShapes::Main()) return;
-  if (!EnsureApi()) return;
-  try {
-    if (RuntimeControls::panel.bodySculpt.scanRequested.exchange(false, std::memory_order_acq_rel)) {
-      ScanLiveBones();
-    }
-
-    const bool hidden = !active.load(std::memory_order_relaxed) ||
-                        RuntimeControls::panel.modsHidden.load() ||
-                        RuntimeControls::panel.stopping.load();
-    const uint64_t studioRev = RuntimeControls::panel.bodySculpt.revision.load(std::memory_order_acquire);
-    const bool configChanged = (studioRev != lastStudioRev) || (RuntimeControls::boneSculptRuleRevision != lastIniRev) || (hidden != lastHidden);
-    if (configChanged) {
-      lastStudioRev = studioRev;
-      lastIniRev = RuntimeControls::boneSculptRuleRevision;
-      lastHidden = hidden;
-      cachedConfig = RuntimeControls::panel.bodySculpt.ReadConfig();
-      ++combinedPlanRev;
-    }
-
-    bool anyConfigured = !hidden && !RuntimeControls::boneSculptRules.empty();
-    if (!hidden && !anyConfigured && cachedConfig.masterEnabled) {
-      anyConfigured = cachedConfig.global.HasAnyActive();
-      if (!anyConfigured) {
-        for (const auto& [cid, prof] : cachedConfig.perChar) {
-          if (prof.HasAnyActive()) { anyConfigured = true; break; }
-        }
-      }
-    }
-
-    if (!anyConfigured) {
-      if (!tracked.empty()) {
-        RestoreAll();
-        Log("[BODY-SCULPT-RESTORE] all=1");
-      }
-      return;
-    }
-
-    namespace R = FullResourceReload;
-    const bool ownersChanged = lastOwnerRev != R::ownerRevision || lastCloneRev != R::materialCloneRevision;
-    if (ownersChanged || rigs.empty()) {
-      lastOwnerRev = R::ownerRevision;
-      lastCloneRev = R::materialCloneRevision;
-      RefreshLiveRigs();
-    }
-
+    using EiemGlobalMaterials::Nearly;
     for (auto& [ptr, tb] : tracked) tb.activeThisPass = false;
 
-    using EiemGlobalMaterials::Nearly;
+    size_t appliedRigs = 0, appliedBones = 0;
     for (auto& [rootPtr, rig] : rigs) {
       if (!Alive(rootPtr) || rig.nodes.empty()) continue;
       if (rig.planRevision != combinedPlanRev) CompileRigPlan(rig);
+      if (rig.plan.empty()) continue;
+      ++appliedRigs;
       for (const auto& [nodeIdx, delta] : rig.plan) {
         if (nodeIdx >= rig.nodes.size()) continue;
         void* t = rig.nodes[nodeIdx].transform.Get();
         if (!Alive(t)) continue;
+        ++appliedBones;
         auto [it, inserted] = tracked.try_emplace(t, TrackedBone{Ref::Make(t, true)});
         auto& tb = it->second;
-        if (tb.transform.Get() != t) {
-          tb = TrackedBone{Ref::Make(t, true)};
-        }
+        if (tb.transform.Get() != t) tb = TrackedBone{Ref::Make(t, true)};
         tb.activeThisPass = true;
 
         // 1. Scale (multiplicative over native/animated baseline)
@@ -868,7 +824,6 @@ void Frame() noexcept {
       }
     }
 
-    // Restore any bone no longer in active plan
     for (auto it = tracked.begin(); it != tracked.end();) {
       if (!it->second.activeThisPass) {
         if (it->second.transform.Get() == it->first) RestoreBone(it->first, it->second, false);
@@ -877,6 +832,208 @@ void Frame() noexcept {
         ++it;
       }
     }
+
+    if (lastLoggedPlanRev != combinedPlanRev) {
+      lastLoggedPlanRev = combinedPlanRev;
+      Log("[BODY-SCULPT-APPLY] rigs=%zu bones=%zu tracked=%zu", appliedRigs, appliedBones, tracked.size());
+    }
+  } catch (const std::exception& e) {
+    static unsigned failures = 0;
+    if (failures++ < 5) Log("[BODY-SCULPT-GAP] apply=%s", e.what());
+  }
+}
+
+// Called right BEFORE ClothUpdate so cloth solvers never accumulate our localPosition offsets
+void BeforeCloth() noexcept {
+  if (!methodsReady || tracked.empty() || !RuntimeShapes::enabled) return;
+  if (!RuntimeGameBones::OnMainThread()) return;
+  for (auto& [ptr, tb] : tracked) {
+    if (!tb.wrotePos) continue;
+    if (tb.transform.Get() == ptr) RestoreBone(ptr, tb, true);
+  }
+}
+
+// Called right AFTER ClothUpdate / MagicaCloth so sculpted position/scale/rot ALWAYS survive cloth writes!
+void AfterCloth() noexcept {
+  if (!methodsReady || !anyActivePlan || lastHidden || !RuntimeShapes::enabled) return;
+  if (!RuntimeGameBones::OnMainThread()) return;
+  ApplyActivePlans();
+}
+
+void RefreshLiveRigs() {
+  namespace R = FullResourceReload;
+  struct OwnerMeta { Ref root; std::string character; bool isPreview = false; };
+  std::unordered_map<void*, OwnerMeta> live;
+
+  const auto add = [&](const Ref& ref, const std::string& path, bool preview) {
+    auto root = ref.Get();
+    if (!Alive(root)) return;
+    std::string ch = !path.empty() ? EiemCharacterMods::Character(R::NormalizeAssetPath(path)) : std::string();
+    if (ch.empty()) {
+      try { ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, root))); } catch (...) {}
+    }
+    if (ch.empty()) return;
+    auto it = live.find(root);
+    if (it == live.end()) live.emplace(root, OwnerMeta{ref, std::move(ch), preview});
+    else it->second.isPreview = it->second.isPreview || preview;
+  };
+  for (const auto& [k, part] : R::liveParts) if (part.part.Get()) add(part.root, part.path, false);
+  for (const auto& [k, model] : R::liveUIModels) if (model.loader.Get()) add(model.root, model.path, true);
+  for (const auto& [k, clone] : R::liveControlledClones) add(clone.root, clone.path, false);
+  for (const auto& [k, clone] : R::liveMaterialClones) add(clone.root, clone.path, false);
+  for (const auto& [k, perf] : RuntimeGlobalCloth::performance) add(perf.root, perf.path, false);
+  for (const auto& [k, model] : R::liveHelperModels) if (model.helper.Get()) add(model.root, {}, false);
+
+  for (auto it = rigs.begin(); it != rigs.end();) {
+    if (!live.count(it->first) || it->second.root.Get() != it->first || !Alive(it->first)) {
+      it = rigs.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  for (const auto& [rootPtr, meta] : live) {
+    auto it = rigs.find(rootPtr);
+    if (it == rigs.end() || it->second.character != meta.character) {
+      rigs.insert_or_assign(rootPtr, BuildRig(rootPtr, meta.character, meta.isPreview));
+    }
+  }
+}
+
+void ScanLiveBones() noexcept {
+  if (!EnsureApi()) return;
+  try {
+    RefreshLiveRigs();
+    auto catalog = std::make_shared<EiemBodySculpt::BoneCatalog>();
+    catalog->generation = ++catalogGeneration;
+    std::set<std::string> dumpedChars;
+
+    for (const auto& [rootPtr, rig] : rigs) {
+      if (!Alive(rootPtr) || rig.nodes.empty()) continue;
+      EiemBodySculpt::CharacterBones cb;
+      cb.character = rig.character;
+      cb.rootName = Alive(rig.rootTransform.Get()) ? String(Call(RuntimeShapes::api.name, rig.rootTransform.Get())) : std::string();
+      cb.isPreview = rig.isPreview;
+      cb.isVisible = IsRigVisibleOnScreen(rootPtr);
+      cb.totalBones = rig.nodes.size();
+      cb.bustBones = rig.bustL.size() + rig.bustR.size();
+      cb.gluteBones = rig.gluteL.size() + rig.gluteR.size();
+      cb.hasWaist = (rig.spineIdx != size_t(-1) || rig.spine1Idx != size_t(-1));
+      cb.hasLegs = (rig.thighL != size_t(-1) && rig.calfL != size_t(-1));
+      cb.spineAxis = rig.spineAxis;
+      cb.thighAxis = rig.thighAxis;
+      cb.calfAxis = rig.calfAxis;
+      cb.bones.reserve(rig.nodes.size());
+      for (const auto& n : rig.nodes) {
+        auto t = n.transform.Get();
+        if (!Alive(t)) continue;
+        EiemBodySculpt::ProbedBone pb;
+        pb.name = n.name;
+        pb.relPath = n.relPath;
+        pb.parentName = n.parentName;
+        pb.semanticTag = ClassifySemanticBone(n.lowerName, EiemGlobalMaterials::LowerAscii(n.parentName));
+        pb.skinned = n.skinned;
+        try {
+          pb.localPos = Scalar<std::array<float, 3>>(api.getPos, t);
+          pb.localScale = Scalar<std::array<float, 3>>(api.getScale, t);
+        } catch (...) {}
+        cb.bones.push_back(std::move(pb));
+      }
+      catalog->characters.push_back(std::move(cb));
+    }
+
+    // Sort rigs so the currently visible / preview character with bust/glute bones appears FIRST!
+    std::stable_sort(catalog->characters.begin(), catalog->characters.end(),
+      [](const EiemBodySculpt::CharacterBones& a, const EiemBodySculpt::CharacterBones& b) {
+        if (a.isPreview != b.isPreview) return a.isPreview;
+        if (a.isVisible != b.isVisible) return a.isVisible;
+        if ((a.bustBones > 0) != (b.bustBones > 0)) return a.bustBones > 0;
+        return a.character < b.character;
+      });
+    std::set<std::string> seenChar;
+    for (const auto& c : catalog->characters) {
+      if (seenChar.insert(c.character).second) catalog->detectedCharacters.push_back(c.character);
+    }
+
+    const auto cfgPath = RuntimeControls::panel.bodySculpt.configPath;
+    if (!cfgPath.empty()) {
+      try {
+        std::ofstream dump(cfgPath.parent_path() / "eff_bones_dump.txt", std::ios::binary | std::ios::trunc);
+        if (dump) {
+          for (const auto& c : catalog->characters) {
+            if (!dumpedChars.insert(c.character + (c.isPreview ? "@ui" : "@world")).second) continue;
+            dump << "=== " << c.character << (c.isPreview ? " [Preview]" : " [World]")
+                 << (c.isVisible ? " [Visible]" : "")
+                 << " root=" << c.rootName << " bones=" << c.totalBones
+                 << " bust=" << c.bustBones << " glute=" << c.gluteBones
+                 << " axes(S/T/C)=" << c.spineAxis << "/" << c.thighAxis << "/" << c.calfAxis << " ===\n";
+            for (const auto& b : c.bones) {
+              if (!b.skinned && b.semanticTag.empty()) continue;
+              dump << "  " << (b.semanticTag.empty() ? "" : "[" + b.semanticTag + "] ")
+                   << b.relPath
+                   << "  pos=(" << b.localPos[0] << "," << b.localPos[1] << "," << b.localPos[2] << ")"
+                   << "  scale=(" << b.localScale[0] << "," << b.localScale[1] << "," << b.localScale[2] << ")\n";
+            }
+          }
+        }
+      } catch (...) {}
+    }
+
+    Log("[BODY-SCULPT-SCAN] rigs=%zu chars=%zu first=%s", catalog->characters.size(), catalog->detectedCharacters.size(),
+        catalog->detectedCharacters.empty() ? "<none>" : catalog->detectedCharacters.front().c_str());
+    RuntimeControls::panel.bodySculpt.PublishCatalog(std::move(catalog));
+  } catch (const std::exception& e) {
+    Log("[BODY-SCULPT-SCAN-GAP] reason=%s", e.what());
+  }
+}
+
+void Frame() noexcept {
+  if (!RuntimeShapes::enabled || !RuntimeShapes::Main()) return;
+  if (!EnsureApi()) return;
+  try {
+    if (RuntimeControls::panel.bodySculpt.scanRequested.exchange(false, std::memory_order_acq_rel)) {
+      ScanLiveBones();
+    }
+
+    const bool hidden = !active.load(std::memory_order_relaxed) ||
+                        RuntimeControls::panel.modsHidden.load() ||
+                        RuntimeControls::panel.stopping.load();
+    const uint64_t studioRev = RuntimeControls::panel.bodySculpt.revision.load(std::memory_order_acquire);
+    const bool configChanged = (studioRev != lastStudioRev) || (RuntimeControls::boneSculptRuleRevision != lastIniRev) || (hidden != lastHidden);
+    if (configChanged) {
+      lastStudioRev = studioRev;
+      lastIniRev = RuntimeControls::boneSculptRuleRevision;
+      lastHidden = hidden;
+      cachedConfig = RuntimeControls::panel.bodySculpt.ReadConfig();
+      ++combinedPlanRev;
+    }
+
+    anyActivePlan = !hidden && !RuntimeControls::boneSculptRules.empty();
+    if (!hidden && !anyActivePlan && cachedConfig.masterEnabled) {
+      anyActivePlan = cachedConfig.global.HasAnyActive();
+      if (!anyActivePlan) {
+        for (const auto& [cid, prof] : cachedConfig.perChar) {
+          if (prof.HasAnyActive()) { anyActivePlan = true; break; }
+        }
+      }
+    }
+
+    if (!anyActivePlan) {
+      if (!tracked.empty()) {
+        RestoreAll();
+        Log("[BODY-SCULPT-RESTORE] all=1");
+      }
+      return;
+    }
+
+    namespace R = FullResourceReload;
+    const bool ownersChanged = lastOwnerRev != R::ownerRevision || lastCloneRev != R::materialCloneRevision;
+    if (ownersChanged || rigs.empty()) {
+      lastOwnerRev = R::ownerRevision;
+      lastCloneRev = R::materialCloneRevision;
+      RefreshLiveRigs();
+    }
+
+    ApplyActivePlans();
   } catch (const std::exception& e) {
     static unsigned failures = 0;
     if (failures++ < 5) Log("[BODY-SCULPT-GAP] frame=%s", e.what());

@@ -123,9 +123,13 @@ struct CharacterBones {
   std::string character;
   std::string rootName;
   bool isPreview = false;
+  bool isVisible = false;
   size_t totalBones = 0;
   size_t bustBones = 0;
   size_t gluteBones = 0;
+  bool hasWaist = false;
+  bool hasLegs = false;
+  int spineAxis = 0, thighAxis = 0, calfAxis = 0;
   std::vector<ProbedBone> bones;
 };
 

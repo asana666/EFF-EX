@@ -1039,10 +1039,12 @@ class Window {
       selectedBodyTarget=catalog->detectedCharacters.front();
       bodyTargetAutoPicked=true;
     }
-    std::set<std::string> charSet;
-    if(catalog)charSet.insert(catalog->detectedCharacters.begin(),catalog->detectedCharacters.end());
-    for(const auto& [cid,prof]:bodyCfg.perChar)if(!cid.empty())charSet.insert(cid);
-    if(!selectedBodyTarget.empty())charSet.insert(selectedBodyTarget);
+    // Preserve visible-first ordering from catalog so on-screen character is listed first!
+    std::vector<std::string> charList;
+    std::set<std::string> charSeen;
+    if(catalog)for(const auto& cid:catalog->detectedCharacters)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
+    for(const auto& [cid,prof]:bodyCfg.perChar)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
+    if(!selectedBodyTarget.empty()&&charSeen.insert(selectedBodyTarget).second)charList.push_back(selectedBodyTarget);
 
     bool topChanged=false,profChanged=false;
     if(ImGui::Checkbox(Localized(u8"启用身材覆写","Enable Body Sculpt"),&bodyCfg.masterEnabled))topChanged=true;
@@ -1076,12 +1078,12 @@ class Window {
     ImGui::SameLine();
     ImGui::SetNextItemWidth(210);
     if(ImGui::BeginCombo("##body-target",targetLabel(selectedBodyTarget).c_str())){
-      for(const auto& cid:charSet){
+      for(const auto& cid:charList){
         if(ImGui::Selectable(targetLabel(cid).c_str(),selectedBodyTarget==cid)){
           selectedBodyTarget=cid;bodyTargetAutoPicked=true;
         }
       }
-      if(!charSet.empty())ImGui::Separator();
+      if(!charList.empty())ImGui::Separator();
       if(ImGui::Selectable(targetLabel("").c_str(),selectedBodyTarget.empty())){
         selectedBodyTarget.clear();bodyTargetAutoPicked=true;
       }
@@ -1116,8 +1118,24 @@ class Window {
     }
 
     if(catalog){
-      ImGui::TextDisabled(Localized(u8"已发现 %zu 个角色 · %zu 副骨架（含大世界与预览页）","Detected %zu chars · %zu live rigs"),
-        catalog->detectedCharacters.size(),catalog->characters.size());
+      const EiemBodySculpt::CharacterBones* selRig=nullptr;
+      if(!selectedBodyTarget.empty()){
+        for(const auto& c:catalog->characters)if(c.character==selectedBodyTarget){selRig=&c;break;}
+      }
+      if(selRig){
+        ImGui::TextDisabled(Localized(u8"当前目标 %s：胸骨=%zu · 臀骨=%zu（无则自动臀胯回退）· 腰=%s · 腿=%s",
+          "Target %s: bust=%zu · glute=%zu (auto fallback) · waist=%s · legs=%s"),
+          selRig->character.c_str(),selRig->bustBones,selRig->gluteBones,
+          selRig->hasWaist?"OK":"-",selRig->hasLegs?"OK":"-");
+        if(selRig->bustBones==0){
+          ImGui::TextColored({1.f,0.78f,0.35f,1.f},"%s",
+            Localized(u8"提示：该角色骨架不含胸骨（如男性/无胸骨角色），胸部滑杆对该角色不生效；切换目标或点「套用至全局」即可编辑其他角色。",
+                      "Note: This rig has no breast bones; switch target or click Apply Global for other characters."));
+        }
+      }else{
+        ImGui::TextDisabled(Localized(u8"全局模式 · 已发现 %zu 个角色 · %zu 副骨架（含大世界与预览页）","Global mode · Detected %zu chars · %zu live rigs"),
+          catalog->detectedCharacters.size(),catalog->characters.size());
+      }
     }else{
       ImGui::TextDisabled("%s",Localized(u8"正在等待游戏主线程扫描角色骨骼…","Waiting for game thread to scan live bones..."));
     }
@@ -1166,15 +1184,15 @@ class Window {
         };
         if(ImGui::CollapsingHeader(Localized(u8"胸部：丰胸 / 胸深 / 胸距 / 胸高###bust","Bust: Size / Depth / Spacing / Height###bust"),ImGuiTreeNodeFlags_DefaultOpen)){
           sliderF(Localized(u8"丰胸倍率","Bust Size"),q.bustScale,0.50f,2.20f,"%.2fx");
-          sliderF(Localized(u8"胸前挺偏移","Bust Forward"),q.bustDepth,-0.05f,0.08f,"%.3f");
-          sliderF(Localized(u8"胸距调整 (-聚拢/+外扩)","Bust Spacing"),q.bustSpacing,-0.05f,0.05f,"%.3f");
-          sliderF(Localized(u8"胸高调整","Bust Height"),q.bustHeight,-0.05f,0.05f,"%.3f");
+          sliderF(Localized(u8"胸前挺偏移","Bust Forward"),q.bustDepth,-0.12f,0.15f,"%.3f");
+          sliderF(Localized(u8"胸距调整 (-聚拢/+外扩)","Bust Spacing"),q.bustSpacing,-0.12f,0.12f,"%.3f");
+          sliderF(Localized(u8"胸高调整","Bust Height"),q.bustHeight,-0.12f,0.12f,"%.3f");
         }
         if(ImGui::CollapsingHeader(Localized(u8"腰臀：腰细 / 丰臀 / 臀翘 / 胯宽###waist-glute","Waist & Glutes###waist-glute"),ImGuiTreeNodeFlags_DefaultOpen)){
-          sliderF(Localized(u8"腰细倍率","Waist Girth"),q.waistScale,0.60f,1.40f,"%.2fx");
+          sliderF(Localized(u8"腰细倍率","Waist Girth"),q.waistScale,0.55f,1.45f,"%.2fx");
           sliderF(Localized(u8"丰臀倍率","Glute Size"),q.gluteScale,0.50f,2.20f,"%.2fx");
-          sliderF(Localized(u8"臀部后翘","Glute Depth"),q.gluteDepth,-0.05f,0.08f,"%.3f");
-          sliderF(Localized(u8"胯宽倍率","Hip Width"),q.hipWidth,0.75f,1.35f,"%.2fx");
+          sliderF(Localized(u8"臀部后翘","Glute Depth"),q.gluteDepth,-0.12f,0.15f,"%.3f");
+          sliderF(Localized(u8"胯宽倍率","Hip Width"),q.hipWidth,0.70f,1.45f,"%.2fx");
         }
         if(ImGui::CollapsingHeader(Localized(u8"腿部与头身比：身高 / 头大小 / 腿粗 / 腿长 / 肩宽###legs-prop","Legs & Proportions###legs-prop"),ImGuiTreeNodeFlags_DefaultOpen)){
           sliderF(Localized(u8"整体身高","Height"),q.heightScale,0.70f,1.30f,"%.2fx");
@@ -1290,10 +1308,11 @@ class Window {
       selectedFaceTarget=catalog->detectedCharacters.front();
       faceTargetAutoPicked=true;
     }
-    std::set<std::string> charSet;
-    if(catalog)charSet.insert(catalog->detectedCharacters.begin(),catalog->detectedCharacters.end());
-    for(const auto& [cid,prof]:faceCfg.perChar)if(!cid.empty())charSet.insert(cid);
-    if(!selectedFaceTarget.empty())charSet.insert(selectedFaceTarget);
+    std::vector<std::string> charList;
+    std::set<std::string> charSeen;
+    if(catalog)for(const auto& cid:catalog->detectedCharacters)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
+    for(const auto& [cid,prof]:faceCfg.perChar)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
+    if(!selectedFaceTarget.empty()&&charSeen.insert(selectedFaceTarget).second)charList.push_back(selectedFaceTarget);
 
     bool topChanged=false,profChanged=false;
     if(ImGui::Checkbox(Localized(u8"启用表情覆写","Enable Expression Studio"),&faceCfg.masterEnabled))topChanged=true;
@@ -1320,12 +1339,12 @@ class Window {
     ImGui::SameLine();
     ImGui::SetNextItemWidth(210);
     if(ImGui::BeginCombo("##face-target",targetLabel(selectedFaceTarget).c_str())){
-      for(const auto& cid:charSet){
+      for(const auto& cid:charList){
         if(ImGui::Selectable(targetLabel(cid).c_str(),selectedFaceTarget==cid)){
           selectedFaceTarget=cid;faceTargetAutoPicked=true;
         }
       }
-      if(!charSet.empty())ImGui::Separator();
+      if(!charList.empty())ImGui::Separator();
       if(ImGui::Selectable(targetLabel("").c_str(),selectedFaceTarget.empty())){
         selectedFaceTarget.clear();faceTargetAutoPicked=true;
       }

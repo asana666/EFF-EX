@@ -148,41 +148,71 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
     return matched > 0;
   };
 
+  // Exact Endfield SkeletalMorphCore control helper (verified against live eff_face_dump.txt)
+  auto setExactMorph = [&](const char* name, float weight) -> bool {
+    if (!info) return false;
+    for (const auto& c : info->morphControls) {
+      if (c == name) { prof.morphWeights[c] = weight; return true; }
+    }
+    return false;
+  };
+  auto setExactPair = [&](const char* lName, const char* rName, float weight) -> bool {
+    bool a = setExactMorph(lName, weight);
+    bool b = setExactMorph(rName, weight);
+    return a || b;
+  };
+
   switch (preset) {
     case Preset::Blush:
       prof.emotionMapEnabled = true;
       prof.emotionIndex = 1.f;
       prof.emotionBlend = 1.f;
-      matchMorph({"brow_"}, {"sad", "shy", "worry", "trouble"}, 0.55f, 2);
-      matchMorph({"mouth_"}, {"smile", "happy", "shy"}, 0.45f, 1);
+      if (!setExactPair("eye_shy_a_L_ctrl", "eye_shy_a_R_ctrl", 0.75f))
+        matchMorph({"eye_"}, {"shy", "favour"}, 0.75f, 2);
+      if (!setExactPair("brow_shy_a_L_ctrl", "brow_shy_a_R_ctrl", 0.75f))
+        matchMorph({"brow_"}, {"shy", "sad", "worried"}, 0.75f, 2);
+      if (!setExactMorph("mouth_shy_a_ctrl", 0.70f))
+        matchMorph({"mouth_"}, {"shy", "favour", "happy_s"}, 0.70f, 1);
       matchShape({"blush", "cheek", "shy"}, 100.f, 2);
       break;
 
     case Preset::Smile:
-      matchMorph({"mouth_"}, {"smile", "happy", "laugh", "joy"}, 0.90f, 2);
-      matchMorph({"eye_"}, {"smile", "happy"}, 0.45f, 2);
+      if (!setExactMorph("mouth_happy_l_ctrl", 0.95f))
+        matchMorph({"mouth_"}, {"happy_l", "happy_m", "smile", "laugh"}, 0.95f, 1);
+      if (!setExactPair("eye_happy_m_L_ctrl", "eye_happy_m_R_ctrl", 0.75f))
+        matchMorph({"eye_"}, {"happy_m", "happy_s", "smile"}, 0.75f, 2);
+      if (!setExactPair("brow_happy_m_L_ctrl", "brow_happy_m_R_ctrl", 0.65f))
+        matchMorph({"brow_"}, {"happy_m", "happy_s"}, 0.65f, 2);
       matchShape({"smile", "happy", "joy"}, 85.f, 2);
       break;
 
     case Preset::Squint:
-      matchMorph({"eye_"}, {"smile", "happy", "close", "squint"}, 1.0f, 2);
-      matchMorph({"mouth_"}, {"smile", "happy", "laugh"}, 0.85f, 1);
+      if (!setExactPair("eye_happysquint_a_L_ctrl", "eye_happysquint_a_R_ctrl", 1.0f))
+        matchMorph({"eye_"}, {"happysquint", "laugh", "happy_l"}, 1.0f, 2);
+      if (!setExactMorph("mouth_laugh_a_ctrl", 0.90f))
+        matchMorph({"mouth_"}, {"laugh", "happysquint", "happy_l"}, 0.90f, 1);
+      if (!setExactPair("brow_happysquint_a_L_ctrl", "brow_happysquint_a_R_ctrl", 0.80f))
+        matchMorph({"brow_"}, {"happysquint", "laugh", "happy_l"}, 0.80f, 2);
       matchShape({"smile", "wink", "close", "squint"}, 95.f, 3);
       break;
 
     case Preset::OpenMouth:
-      if (!matchMorph({"mouth_"}, {"surprise", "shock", "open", "_a_"}, 1.0f, 1)) {
-        matchMorph({"mouth_"}, {"_o_", "_aa", "ah"}, 1.0f, 1);
-      }
-      matchMorph({"brow_"}, {"surprise", "up", "raise"}, 0.75f, 2);
+      if (!setExactMorph("mouth_surprised_l_a_ctrl", 1.0f))
+        matchMorph({"mouth_"}, {"surprised_l", "a_surprised", "a_normal", "open"}, 1.0f, 1);
+      if (!setExactPair("eye_surprised_l_L_ctrl", "eye_surprised_l_R_ctrl", 0.85f))
+        matchMorph({"eye_"}, {"surprised_l", "surprised_s"}, 0.85f, 2);
+      if (!setExactPair("brow_surprised_l_L_ctrl", "brow_surprised_l_R_ctrl", 0.90f))
+        matchMorph({"brow_"}, {"surprised_l", "surprised_s"}, 0.90f, 2);
       matchShape({"open", "surprise", "ah", "mouth_a"}, 90.f, 2);
       break;
 
     case Preset::Wink:
-      if (!matchMorph({"eye_", "_l_"}, {"wink", "smile", "close", "blink"}, 1.0f, 1)) {
-        matchMorph({"eye_"}, {"close", "blink"}, 1.0f, 1);
-      }
-      matchMorph({"mouth_"}, {"smile", "happy"}, 0.65f, 1);
+      if (!setExactMorph("eye_happysquint_a_L_ctrl", 1.0f))
+        if (!setExactMorph("eye_thinkcloseeyes_a_L_ctrl", 1.0f))
+          matchMorph({"eye_", "_l_"}, {"squint", "close", "laugh"}, 1.0f, 1);
+      setExactMorph("eye_happy_m_R_ctrl", 0.70f);
+      if (!setExactMorph("mouth_happy_m_ctrl", 0.80f))
+        matchMorph({"mouth_"}, {"happy_m", "favour", "smile"}, 0.80f, 1);
       matchShape({"wink_l", "wink", "blink_l"}, 100.f, 1);
       break;
 
@@ -193,7 +223,12 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
       prof.eyeHighlightOverride = true;
       prof.eyeHighlightEnable = 1.f;
       prof.eyeHighlightBoost = 1.8f;
-      matchMorph({"mouth_"}, {"smile", "happy", "_a_"}, 0.75f, 1);
+      if (!setExactPair("eye_favour_a_L_ctrl", "eye_favour_a_R_ctrl", 0.90f))
+        matchMorph({"eye_"}, {"favour", "happy_l"}, 0.90f, 2);
+      if (!setExactPair("brow_favour_a_L_ctrl", "brow_favour_a_R_ctrl", 0.80f))
+        matchMorph({"brow_"}, {"favour", "shy"}, 0.80f, 2);
+      if (!setExactMorph("mouth_favour_a_ctrl", 0.85f))
+        matchMorph({"mouth_"}, {"favour", "happy_l", "a_happy"}, 0.85f, 1);
       matchShape({"heart", "star", "blush"}, 100.f, 2);
       break;
 
@@ -204,11 +239,16 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
       prof.eyeHighlightOverride = true;
       prof.eyeHighlightEnable = 0.f;
       prof.eyeHighlightBoost = 0.25f;
-      matchMorph({"eye_"}, {"close", "sleep", "half", "daze", "thinkclose"}, 0.55f, 2);
-      matchMorph({"brow_"}, {"sad", "worry", "trouble", "up"}, 0.80f, 2);
-      if (!matchMorph({"mouth_"}, {"_a_", "open", "pant", "surprise"}, 1.15f, 1)) {
-        matchMorph({"mouth_"}, {"_o_", "ah"}, 1.10f, 1);
-      }
+      // Roll pupils up + half-closed dazed lids + worried/pain brows + wide open mouth!
+      setExactPair("eye_offset_u_L_ctrl", "eye_offset_u_R_ctrl", 1.15f);
+      setExactPair("eye_lowereyelid_a_L_ctrl", "eye_lowereyelid_a_R_ctrl", 0.75f);
+      if (!setExactPair("eye_pain_a_L_ctrl", "eye_pain_a_R_ctrl", 0.55f))
+        matchMorph({"eye_"}, {"vertigo", "thinkclose", "pain", "sad"}, 0.55f, 2);
+      if (!setExactPair("brow_pain_a_L_ctrl", "brow_pain_a_R_ctrl", 0.95f))
+        matchMorph({"brow_"}, {"pain", "worried", "sad_l", "shy"}, 0.95f, 2);
+      if (!setExactMorph("mouth_a_surprised_ctrl", 1.15f))
+        if (!setExactMorph("mouth_a_normal_ctrl", 1.15f))
+          matchMorph({"mouth_"}, {"_a_", "surprised", "pain", "open"}, 1.15f, 1);
       matchShape({"ahegao", "tongue", "blush", "open", "ah"}, 100.f, 4);
       break;
 

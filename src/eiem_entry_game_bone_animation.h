@@ -5,7 +5,7 @@ namespace RuntimeGlobalCloth {
 void UpdateNative(void* self,void* info,void (*update)(void*,void*));
 bool PreservesProjectedTwist(void* bone,void* animator,void* component);
 }
-namespace RuntimeBodySculpt { void BeforeCloth() noexcept; }
+namespace RuntimeBodySculpt { void BeforeCloth() noexcept; void AfterCloth() noexcept; }
 namespace RuntimeFaceStudio { void OnFaceUpdated(void* core) noexcept; }
 
 #if defined(EIEM_GAME_ANIMATION_ORDER_PROBE)
@@ -2081,12 +2081,19 @@ void UpdateMagicaCloth(void* self,void* info) {
   next.magicaManager=self;
   std::optional<bool> project;
   const auto frame=PrepareClothFrame(next,project);
-  if(next.inputs.empty())return originalMagicaCloth(self,info);
+  if(next.inputs.empty()){
+    RuntimeBodySculpt::BeforeCloth();
+    originalMagicaCloth(self,info);
+    RuntimeBodySculpt::AfterCloth();
+    return;
+  }
   struct Scope {
     explicit Scope(Projection& next){magicaProjection=&next;}
     ~Scope(){magicaProjection=nullptr;}
   } scope(next);
+  RuntimeBodySculpt::BeforeCloth();
   originalMagicaCloth(self,info);
+  RuntimeBodySculpt::AfterCloth();
   PublishClothFrame(next,frame);
 }
 
@@ -2107,6 +2114,7 @@ void UpdateCloth(void* self,void* info) {
     } scope(next);
     RuntimeGlobalCloth::UpdateNative(self,info,originalCloth);
   }
+  RuntimeBodySculpt::AfterCloth();
   PublishClothFrame(next,frame);
   if(frame>=0&&settings.DetailedDiagnostics())for(auto& [animator,group]:rigs){
     auto rig=group.active;

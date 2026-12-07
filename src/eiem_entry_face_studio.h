@@ -367,8 +367,16 @@ void ScanLiveFaces() noexcept {
     }
 
     for (auto& [cid, info] : byChar) {
-      catalog->detectedCharacters.push_back(cid);
       catalog->characters.push_back(std::move(info));
+    }
+    std::stable_sort(catalog->characters.begin(), catalog->characters.end(),
+      [](const EiemFaceStudio::CharacterFaceInfo& a, const EiemFaceStudio::CharacterFaceInfo& b) {
+        if ((a.morphControls.size() > 0) != (b.morphControls.size() > 0)) return a.morphControls.size() > 0;
+        if ((a.blendShapes.size() > 0) != (b.blendShapes.size() > 0)) return a.blendShapes.size() > 0;
+        return a.character < b.character;
+      });
+    for (const auto& c : catalog->characters) {
+      catalog->detectedCharacters.push_back(c.character);
     }
 
     // Dump face controls & blendshapes to plugin/eff_face_dump.txt

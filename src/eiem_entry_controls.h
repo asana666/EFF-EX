@@ -68,6 +68,14 @@ struct GlobalMaterialRoute {
   const Package* owner;
   const EiemControlRenderRules::GlobalMaterialRule* rule;
 };
+struct BoneSculptRoute {
+  const Package* owner;
+  const EiemControlProgram::GlobalBoneSculpt* rule;
+};
+struct BoneAttachRoute {
+  const Package* owner;
+  const EiemControlProgram::GlobalBoneAttach* rule;
+};
 struct ClothRoute {
   const Package* owner;
   const EiemControlProgram::GlobalCloth* rule;
@@ -82,6 +90,10 @@ struct RenderRules {
   std::set<std::string> conditionalDissolveOwners;
   std::vector<GlobalMaterialRoute> globalMaterials;
   std::set<std::string> globalMaterialOwners;
+  std::vector<BoneSculptRoute> boneSculpts;
+  std::set<std::string> boneSculptOwners;
+  std::vector<BoneAttachRoute> boneAttachments;
+  std::set<std::string> boneAttachOwners;
   std::shared_ptr<const DissolveProfiles> keyboardDissolves,uiDissolves;
 };
 RenderRules renderRules;
@@ -91,10 +103,17 @@ std::atomic<uint32_t> characterSurface{0};
 bool surfaceDirty=true;
 bool materialRulesDirty=true;
 uint64_t lastStudioMaterialRevision=0;
+uint64_t lastStudioFaceMaterialRevision=0;
 uint64_t lastStudioCatalogGeneration=0;
 bool lastMaterialHidden=false;
 std::vector<EiemControlRenderRules::MaterialOverride> materialOverrides;
 uint64_t materialOverrideRevision=0;
+bool boneRulesDirty=true;
+bool lastBoneRulesHidden=false;
+std::vector<EiemBodySculpt::IniBoneRule> boneSculptRules;
+uint64_t boneSculptRuleRevision=0;
+std::vector<EiemGlobalAttachments::IniAttachRule> boneAttachRules;
+uint64_t boneAttachRuleRevision=0;
 struct MaterialTween {
   double start,target,seconds,elapsed=0;
   double Value()const{return start+(target-start)*std::min(elapsed/seconds,1.0);}
@@ -218,6 +237,14 @@ void PreparePanel(State& state) {
         state.renderRules.globalMaterials.push_back({&p,&rule});
         state.renderRules.globalMaterialOwners.insert(p.id);
       }
+      for(const auto& rule:p.program->globalBoneSculpts){
+        state.renderRules.boneSculpts.push_back({&p,&rule});
+        state.renderRules.boneSculptOwners.insert(p.id);
+      }
+      for(const auto& rule:p.program->globalBoneAttachments){
+        state.renderRules.boneAttachments.push_back({&p,&rule});
+        state.renderRules.boneAttachOwners.insert(p.id);
+      }
       for(const auto& rule:p.program->globalCloths)state.globalCloths.push_back({&p,&rule});
       if(!p.program->globalCloths.empty())state.globalClothOwners.insert(p.id);
     }
@@ -235,6 +262,10 @@ void PreparePanel(State& state) {
   std::stable_sort(state.renderRules.surfaces.begin(),state.renderRules.surfaces.end(),
     [](const auto& a,const auto& b){return a.rule->priority>b.rule->priority;});
   std::stable_sort(state.renderRules.globalMaterials.begin(),state.renderRules.globalMaterials.end(),
+    [](const auto& a,const auto& b){return a.rule->priority>b.rule->priority;});
+  std::stable_sort(state.renderRules.boneSculpts.begin(),state.renderRules.boneSculpts.end(),
+    [](const auto& a,const auto& b){return a.rule->priority>b.rule->priority;});
+  std::stable_sort(state.renderRules.boneAttachments.begin(),state.renderRules.boneAttachments.end(),
     [](const auto& a,const auto& b){return a.rule->priority>b.rule->priority;});
   std::stable_sort(state.globalCloths.begin(),state.globalCloths.end(),
     [](const auto& a,const auto& b){return a.rule->priority>b.rule->priority;});
@@ -362,8 +393,11 @@ void Swap(State& state) noexcept {
   surfaceDirty=true;
   dissolveRulesDirty=true;
   materialRulesDirty=true;
+  boneRulesDirty=true;
   partTransitions.clear();
   materialTweens.clear();materialOverrides.clear();++materialOverrideRevision;
+  boneSculptRules.clear();++boneSculptRuleRevision;
+  boneAttachRules.clear();++boneAttachRuleRevision;
   continuousChannels.swap(state.continuousChannels);
   selectedCharacter.swap(state.character);
   keySwitchEnabled.swap(state.keySwitchEnabled);customGuiEnabled.swap(state.customGuiEnabled);
@@ -436,6 +470,7 @@ void Changed(const std::string& package){
   if(!surfaceDirty&&renderRules.surfaceOwners.count(package))surfaceDirty=true;
   if(!dissolveRulesDirty&&renderRules.conditionalDissolveOwners.count(package))dissolveRulesDirty=true;
   if(!materialRulesDirty&&renderRules.globalMaterialOwners.count(package))materialRulesDirty=true;
+  if(!boneRulesDirty&&(renderRules.boneSculptOwners.count(package)||renderRules.boneAttachOwners.count(package)))boneRulesDirty=true;
 }
 using PlaybackCommand=std::pair<EiemControlProgram::Instruction::Op,std::string>;
 struct QueuedParameterEvent {
@@ -653,11 +688,13 @@ void RefreshCharacterSurface(){
 void RefreshMaterialOverrides(){
   const bool hidden=panel.modsHidden.load()||panel.stopping.load();
   const auto studioRev=panel.globalMaterials.revision.load(std::memory_order_acquire);
+  const auto faceRev=panel.faceStudio.revision.load(std::memory_order_acquire);
   const auto catalog=panel.globalMaterials.ReadCatalog();
   const uint64_t catGen=catalog?catalog->generation:0;
-  if(!materialRulesDirty&&studioRev==lastStudioMaterialRevision&&catGen==lastStudioCatalogGeneration&&hidden==lastMaterialHidden)return;
+  if(!materialRulesDirty&&studioRev==lastStudioMaterialRevision&&faceRev==lastStudioFaceMaterialRevision&&catGen==lastStudioCatalogGeneration&&hidden==lastMaterialHidden)return;
   materialRulesDirty=false;
   lastStudioMaterialRevision=studioRev;
+  lastStudioFaceMaterialRevision=faceRev;
   lastStudioCatalogGeneration=catGen;
   lastMaterialHidden=hidden;
   std::vector<EiemControlRenderRules::MaterialOverride> next;
@@ -712,11 +749,58 @@ void RefreshMaterialOverrides(){
       }
       next.push_back(std::move(mo));
     }
+    EiemFaceStudio::CompileMaterialOverrides(panel.faceStudio.ReadConfig(),next);
   }
   if(next!=materialOverrides){
     materialOverrides=std::move(next);
     ++materialOverrideRevision;
   }
+}
+void RefreshBoneRules(){
+  const bool hidden=panel.modsHidden.load()||panel.stopping.load();
+  if(!boneRulesDirty&&hidden==lastBoneRulesHidden)return;
+  boneRulesDirty=false;
+  lastBoneRulesHidden=hidden;
+  std::vector<EiemBodySculpt::IniBoneRule> nextSculpt;
+  std::vector<EiemGlobalAttachments::IniAttachRule> nextAttach;
+  if(!hidden){
+    for(const auto& route:renderRules.boneSculpts){
+      try{
+        const auto& values=EffectiveValues(route.owner->id);
+        if(route.rule->enabled&&!route.rule->enabled->Evaluate(values))continue;
+        EiemBodySculpt::IniBoneRule r;
+        r.id=route.rule->id;
+        r.character=route.rule->character;
+        r.paths=route.rule->paths;
+        r.counterScaleChildren=route.rule->counterScaleChildren;
+        if(route.rule->hasScale)for(size_t a=0;a<3;++a)r.scale[a]=float(route.rule->scale[a]->Evaluate(values));
+        if(route.rule->hasPosition)for(size_t a=0;a<3;++a)r.posOffset[a]=float(route.rule->position[a]->Evaluate(values));
+        if(route.rule->hasRotation)for(size_t a=0;a<3;++a)r.rotEuler[a]=float(route.rule->rotation[a]->Evaluate(values));
+        nextSculpt.push_back(std::move(r));
+      }catch(const std::exception& error){
+        Log("[CONTROL-BONE-GAP] mod=%s rule=%s reason=%s",route.owner->id.c_str(),route.rule->id.c_str(),error.what());
+      }
+    }
+    for(const auto& route:renderRules.boneAttachments){
+      try{
+        const auto& values=EffectiveValues(route.owner->id);
+        if(route.rule->enabled&&!route.rule->enabled->Evaluate(values))continue;
+        EiemGlobalAttachments::IniAttachRule r;
+        r.id=route.rule->id;
+        r.character=route.rule->character;
+        r.bonePaths=route.rule->paths;
+        r.source=route.rule->source;
+        r.position=route.rule->position;
+        r.rotation=route.rule->rotation;
+        r.scale=route.rule->scale;
+        nextAttach.push_back(std::move(r));
+      }catch(const std::exception& error){
+        Log("[CONTROL-ATTACH-GAP] mod=%s rule=%s reason=%s",route.owner->id.c_str(),route.rule->id.c_str(),error.what());
+      }
+    }
+  }
+  if(nextSculpt!=boneSculptRules){boneSculptRules=std::move(nextSculpt);++boneSculptRuleRevision;}
+  if(nextAttach!=boneAttachRules){boneAttachRules=std::move(nextAttach);++boneAttachRuleRevision;}
 }
 void RefreshDissolveRules(){
   if(!dissolveRulesDirty)return;

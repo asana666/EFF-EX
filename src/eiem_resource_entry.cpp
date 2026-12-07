@@ -1354,6 +1354,9 @@ void CompleteRuleInput(void* request,void* bundle){NativeBundle::CompleteMemory(
 #include "eiem_entry_game_face_animation.h"
 #include "eiem_entry_game_bone_animation.h"
 #include "eiem_entry_global_cloth.h"
+#include "eiem_entry_body_sculpt.h"
+#include "eiem_entry_face_studio.h"
+#include "eiem_entry_global_attachments.h"
 #include "eiem_entry_story.h"
 #include "eiem_entry_character_surface.h"
 #include "eiem_entry_animation_frame.h"
@@ -1801,6 +1804,9 @@ DWORD StartImpl() {
   if(!RuntimeControls::panel.Read()) RuntimeControls::PublishPanel();
   RuntimeControls::panel.guiSettingsPath=gameDirectory/"plugin"/"eff_ui.ini";
   RuntimeControls::panel.globalMaterials.Init(gameDirectory/"plugin"/"eff_global_materials.ini");
+  RuntimeControls::panel.bodySculpt.Init(gameDirectory/"plugin"/"eff_body_sculpt.ini");
+  RuntimeControls::panel.faceStudio.Init(gameDirectory/"plugin"/"eff_face_studio.ini");
+  RuntimeControls::panel.globalAttachments.Init(gameDirectory/"plugin"/"eff_attachments.ini");
   RuntimeControls::panel.logDirectory=logPath.parent_path().u8string();
   RuntimeControls::panel.requestAppearance=DemandGenerationReload::RequestAppearance;
   RuntimeControls::panel.diagnostic=[](const std::string& message){Log("[CONTROL-PANEL-GRAPHICS] %s",message.c_str());};

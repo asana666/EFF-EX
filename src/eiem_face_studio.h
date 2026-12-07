@@ -1,0 +1,450 @@
+#pragma once
+#include "eiem_global_materials.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace EiemFaceStudio {
+
+enum class Preset : int {
+  None = 0,
+  Blush = 1,
+  Smile = 2,
+  Squint = 3,
+  OpenMouth = 4,
+  Wink = 5,
+  HeartEye = 6,
+  Ahegao = 7
+};
+
+struct Profile {
+  bool enabled = false;
+  int preset = 0;
+
+  // Shader EmotionMap (HGRP/CharacterNPR_Skin)
+  bool emotionMapEnabled = false;
+  float emotionIndex = 1.f;
+  float emotionBlend = 1.f;
+
+  // Eye highlight override (HGRP/CharacterNPR_Eye)
+  bool eyeHighlightOverride = false;
+  float eyeHighlightEnable = 1.f; // 0 = dim/dull eyes, 1 = normal/bright
+  float eyeHighlightBoost = 1.f;  // multiplies _EyeHighLightColor
+
+  // SkeletalMorphCore facial rig weights (0.0 .. 1.5)
+  std::map<std::string, float> morphWeights;
+  // SkinnedMeshRenderer BlendShape weights (0.0 .. 100.0)
+  std::map<std::string, float> blendShapes;
+
+  bool HasAnyActive() const {
+    if (!enabled) return false;
+    if (emotionMapEnabled || eyeHighlightOverride) return true;
+    for (const auto& [k, v] : morphWeights) if (std::fabs(v) > 1e-4f) return true;
+    for (const auto& [k, v] : blendShapes) if (std::fabs(v) > 1e-3f) return true;
+    return false;
+  }
+
+  bool HasShaderActive() const {
+    return enabled && (emotionMapEnabled || eyeHighlightOverride);
+  }
+
+  bool operator==(const Profile& o) const {
+    return enabled == o.enabled && preset == o.preset &&
+           emotionMapEnabled == o.emotionMapEnabled &&
+           emotionIndex == o.emotionIndex && emotionBlend == o.emotionBlend &&
+           eyeHighlightOverride == o.eyeHighlightOverride &&
+           eyeHighlightEnable == o.eyeHighlightEnable &&
+           eyeHighlightBoost == o.eyeHighlightBoost &&
+           morphWeights == o.morphWeights && blendShapes == o.blendShapes;
+  }
+};
+
+struct Config {
+  bool masterEnabled = true;
+  Profile global;
+  std::map<std::string, Profile> perChar;
+};
+
+struct CharacterFaceInfo {
+  std::string character;
+  bool hasSkeletalMorph = false;
+  bool hasEmotionShader = false;
+  std::vector<std::string> morphControls;
+  std::vector<std::string> blendShapes;
+};
+
+struct FaceCatalog {
+  uint64_t generation = 0;
+  std::vector<std::string> detectedCharacters;
+  std::vector<CharacterFaceInfo> characters;
+};
+
+inline bool ContainsAny(const std::string& low, const std::vector<const char*>& needles) {
+  for (const char* n : needles) {
+    if (low.find(n) != std::string::npos) return true;
+  }
+  return false;
+}
+
+inline bool ContainsAll(const std::string& low, const std::vector<const char*>& needles) {
+  for (const char* n : needles) {
+    if (low.find(n) == std::string::npos) return false;
+  }
+  return true;
+}
+
+// Auto-maps high-level expression presets onto a character's real discovered
+// SkeletalMorphCore controls, BlendShapes, and EmotionMap shader channels.
+inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* info) {
+  using EiemGlobalMaterials::LowerAscii;
+  prof.preset = int(preset);
+  prof.morphWeights.clear();
+  prof.blendShapes.clear();
+  prof.emotionMapEnabled = false;
+  prof.eyeHighlightOverride = false;
+  prof.eyeHighlightEnable = 1.f;
+  prof.eyeHighlightBoost = 1.f;
+
+  if (preset == Preset::None) {
+    prof.enabled = false;
+    return;
+  }
+  prof.enabled = true;
+
+  auto matchMorph = [&](const std::vector<const char*>& mustAll,
+                        const std::vector<const char*>& anyOf,
+                        float weight, size_t maxMatches = 2) {
+    if (!info) return false;
+    size_t matched = 0;
+    for (const auto& name : info->morphControls) {
+      const auto low = LowerAscii(name);
+      if (!mustAll.empty() && !ContainsAll(low, mustAll)) continue;
+      if (!anyOf.empty() && !ContainsAny(low, anyOf)) continue;
+      prof.morphWeights[name] = weight;
+      if (++matched >= maxMatches) break;
+    }
+    return matched > 0;
+  };
+  auto matchShape = [&](const std::vector<const char*>& anyOf, float weight, size_t maxMatches = 2) {
+    if (!info) return false;
+    size_t matched = 0;
+    for (const auto& name : info->blendShapes) {
+      const auto low = LowerAscii(name);
+      if (!ContainsAny(low, anyOf)) continue;
+      prof.blendShapes[name] = weight;
+      if (++matched >= maxMatches) break;
+    }
+    return matched > 0;
+  };
+
+  switch (preset) {
+    case Preset::Blush:
+      prof.emotionMapEnabled = true;
+      prof.emotionIndex = 1.f;
+      prof.emotionBlend = 1.f;
+      matchMorph({"brow_"}, {"sad", "shy", "worry", "trouble"}, 0.55f, 2);
+      matchMorph({"mouth_"}, {"smile", "happy", "shy"}, 0.45f, 1);
+      matchShape({"blush", "cheek", "shy"}, 100.f, 2);
+      break;
+
+    case Preset::Smile:
+      matchMorph({"mouth_"}, {"smile", "happy", "laugh", "joy"}, 0.90f, 2);
+      matchMorph({"eye_"}, {"smile", "happy"}, 0.45f, 2);
+      matchShape({"smile", "happy", "joy"}, 85.f, 2);
+      break;
+
+    case Preset::Squint:
+      matchMorph({"eye_"}, {"smile", "happy", "close", "squint"}, 1.0f, 2);
+      matchMorph({"mouth_"}, {"smile", "happy", "laugh"}, 0.85f, 1);
+      matchShape({"smile", "wink", "close", "squint"}, 95.f, 3);
+      break;
+
+    case Preset::OpenMouth:
+      if (!matchMorph({"mouth_"}, {"surprise", "shock", "open", "_a_"}, 1.0f, 1)) {
+        matchMorph({"mouth_"}, {"_o_", "_aa", "ah"}, 1.0f, 1);
+      }
+      matchMorph({"brow_"}, {"surprise", "up", "raise"}, 0.75f, 2);
+      matchShape({"open", "surprise", "ah", "mouth_a"}, 90.f, 2);
+      break;
+
+    case Preset::Wink:
+      if (!matchMorph({"eye_", "_l_"}, {"wink", "smile", "close", "blink"}, 1.0f, 1)) {
+        matchMorph({"eye_"}, {"close", "blink"}, 1.0f, 1);
+      }
+      matchMorph({"mouth_"}, {"smile", "happy"}, 0.65f, 1);
+      matchShape({"wink_l", "wink", "blink_l"}, 100.f, 1);
+      break;
+
+    case Preset::HeartEye:
+      prof.emotionMapEnabled = true;
+      prof.emotionIndex = 2.f;
+      prof.emotionBlend = 1.f;
+      prof.eyeHighlightOverride = true;
+      prof.eyeHighlightEnable = 1.f;
+      prof.eyeHighlightBoost = 1.8f;
+      matchMorph({"mouth_"}, {"smile", "happy", "_a_"}, 0.75f, 1);
+      matchShape({"heart", "star", "blush"}, 100.f, 2);
+      break;
+
+    case Preset::Ahegao:
+      prof.emotionMapEnabled = true;
+      prof.emotionIndex = 1.f;
+      prof.emotionBlend = 1.f;
+      prof.eyeHighlightOverride = true;
+      prof.eyeHighlightEnable = 0.f;
+      prof.eyeHighlightBoost = 0.25f;
+      matchMorph({"eye_"}, {"close", "sleep", "half", "daze", "thinkclose"}, 0.55f, 2);
+      matchMorph({"brow_"}, {"sad", "worry", "trouble", "up"}, 0.80f, 2);
+      if (!matchMorph({"mouth_"}, {"_a_", "open", "pant", "surprise"}, 1.15f, 1)) {
+        matchMorph({"mouth_"}, {"_o_", "ah"}, 1.10f, 1);
+      }
+      matchShape({"ahegao", "tongue", "blush", "open", "ah"}, 100.f, 4);
+      break;
+
+    default:
+      break;
+  }
+}
+
+// Compile shader-level facial overrides into T1's lossless MaterialOverride pipeline
+inline void CompileMaterialOverrides(const Config& cfg,
+                                     std::vector<EiemControlRenderRules::MaterialOverride>& out) {
+  using MO = EiemControlRenderRules::MaterialOverride;
+  if (!cfg.masterEnabled) return;
+  auto emitProfile = [&](const std::string& charId, const Profile& prof) {
+    if (!prof.HasShaderActive()) return;
+    if (prof.emotionMapEnabled) {
+      MO use;
+      use.shader = "HGRP/CharacterNPR_Skin";
+      use.property = "_UseEmotionMap";
+      use.character = charId;
+      use.kind = MO::Float;
+      use.op = MO::Set;
+      use.values = {1.f, 0.f, 0.f, 0.f};
+      use.characterOnly = true;
+      out.push_back(std::move(use));
+
+      MO idx;
+      idx.shader = "HGRP/CharacterNPR_Skin";
+      idx.property = "_EmotionIndex";
+      idx.character = charId;
+      idx.kind = MO::Float;
+      idx.op = MO::Set;
+      idx.values = {prof.emotionIndex, 0.f, 0.f, 0.f};
+      idx.characterOnly = true;
+      out.push_back(std::move(idx));
+
+      MO blend;
+      blend.shader = "HGRP/CharacterNPR_Skin";
+      blend.property = "_EmotionBlend";
+      blend.character = charId;
+      blend.kind = MO::Float;
+      blend.op = MO::Set;
+      blend.values = {std::clamp(prof.emotionBlend, 0.f, 1.f), 0.f, 0.f, 0.f};
+      blend.characterOnly = true;
+      out.push_back(std::move(blend));
+    }
+    if (prof.eyeHighlightOverride) {
+      MO en;
+      en.shader = "HGRP/CharacterNPR_Eye";
+      en.property = "_EyeHighLight";
+      en.character = charId;
+      en.kind = MO::Float;
+      en.op = MO::Set;
+      en.values = {prof.eyeHighlightEnable, 0.f, 0.f, 0.f};
+      en.characterOnly = true;
+      out.push_back(std::move(en));
+
+      if (!EiemGlobalMaterials::Nearly(prof.eyeHighlightBoost, 1.f)) {
+        MO col;
+        col.shader = "HGRP/CharacterNPR_Eye";
+        col.property = "_EyeHighLightColor";
+        col.character = charId;
+        col.kind = MO::Color;
+        col.op = MO::Multiply;
+        col.values = {prof.eyeHighlightBoost, prof.eyeHighlightBoost, prof.eyeHighlightBoost, 1.f};
+        col.characterOnly = true;
+        out.push_back(std::move(col));
+      }
+    }
+  };
+  emitProfile("", cfg.global);
+  for (const auto& [cid, prof] : cfg.perChar) {
+    if (!cid.empty()) emitProfile(cid, prof);
+  }
+}
+
+inline Config LoadConfigFile(const std::filesystem::path& path) {
+  using EiemGlobalMaterials::LowerAscii;
+  using EiemGlobalMaterials::ParseBool;
+  using EiemGlobalMaterials::ParseFloat;
+  using EiemGlobalMaterials::TrimLine;
+  Config cfg;
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return cfg;
+  std::string line, section, sub;
+  Profile* curProf = nullptr;
+  while (std::getline(in, line)) {
+    line = TrimLine(line);
+    if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+    if (line.front() == '[' && line.back() == ']') {
+      section = TrimLine(line.substr(1, line.size() - 2));
+      curProf = nullptr;
+      sub.clear();
+      if (section == "Global") continue;
+      if (section.rfind("Char.", 0) == 0) {
+        auto dot2 = section.find('.', 5);
+        if (dot2 != section.npos && dot2 > 5) {
+          auto charId = LowerAscii(section.substr(5, dot2 - 5));
+          sub = section.substr(dot2 + 1);
+          curProf = &cfg.perChar[charId];
+        }
+      } else {
+        sub = section;
+        curProf = &cfg.global;
+      }
+      continue;
+    }
+    auto eq = line.find('=');
+    if (eq == line.npos) continue;
+    const auto key = TrimLine(line.substr(0, eq));
+    const auto val = TrimLine(line.substr(eq + 1));
+    if (section == "Global") {
+      if (key == "enabled") cfg.masterEnabled = ParseBool(val, cfg.masterEnabled);
+    } else if (curProf) {
+      if (sub == "Face") {
+        if (key == "enabled") curProf->enabled = ParseBool(val, curProf->enabled);
+        else if (key == "preset") curProf->preset = int(ParseFloat(val, float(curProf->preset)));
+        else if (key == "emotion_enabled") curProf->emotionMapEnabled = ParseBool(val, curProf->emotionMapEnabled);
+        else if (key == "emotion_index") curProf->emotionIndex = ParseFloat(val, curProf->emotionIndex);
+        else if (key == "emotion_blend") curProf->emotionBlend = ParseFloat(val, curProf->emotionBlend);
+        else if (key == "eye_highlight_override") curProf->eyeHighlightOverride = ParseBool(val, curProf->eyeHighlightOverride);
+        else if (key == "eye_highlight_enable") curProf->eyeHighlightEnable = ParseFloat(val, curProf->eyeHighlightEnable);
+        else if (key == "eye_highlight_boost") curProf->eyeHighlightBoost = ParseFloat(val, curProf->eyeHighlightBoost);
+      } else if (sub == "Morphs") {
+        const float w = ParseFloat(val, 0.f);
+        if (std::fabs(w) > 1e-4f) curProf->morphWeights[key] = w;
+      } else if (sub == "BlendShapes") {
+        const float w = ParseFloat(val, 0.f);
+        if (std::fabs(w) > 1e-3f) curProf->blendShapes[key] = w;
+      }
+    }
+  }
+  return cfg;
+}
+
+inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, const Profile& prof) {
+  ss << "[" << prefix << "Face]\n";
+  ss << "enabled=" << (prof.enabled ? "true" : "false") << "\n";
+  ss << "preset=" << prof.preset << "\n";
+  ss << "emotion_enabled=" << (prof.emotionMapEnabled ? "true" : "false") << "\n";
+  ss << "emotion_index=" << prof.emotionIndex << "\n";
+  ss << "emotion_blend=" << prof.emotionBlend << "\n";
+  ss << "eye_highlight_override=" << (prof.eyeHighlightOverride ? "true" : "false") << "\n";
+  ss << "eye_highlight_enable=" << prof.eyeHighlightEnable << "\n";
+  ss << "eye_highlight_boost=" << prof.eyeHighlightBoost << "\n\n";
+  if (!prof.morphWeights.empty()) {
+    ss << "[" << prefix << "Morphs]\n";
+    for (const auto& [k, v] : prof.morphWeights) {
+      if (std::fabs(v) > 1e-4f) ss << k << "=" << v << "\n";
+    }
+    ss << "\n";
+  }
+  if (!prof.blendShapes.empty()) {
+    ss << "[" << prefix << "BlendShapes]\n";
+    for (const auto& [k, v] : prof.blendShapes) {
+      if (std::fabs(v) > 1e-3f) ss << k << "=" << v << "\n";
+    }
+    ss << "\n";
+  }
+}
+
+inline bool SaveConfigFile(const std::filesystem::path& path, const Config& cfg) {
+  if (path.empty()) return false;
+  std::ostringstream ss;
+  ss << std::fixed << std::setprecision(4);
+  ss << "[Global]\n";
+  ss << "enabled=" << (cfg.masterEnabled ? "true" : "false") << "\n\n";
+  WriteProfileIni(ss, "", cfg.global);
+  for (const auto& [cid, prof] : cfg.perChar) {
+    if (cid.empty() || !prof.HasAnyActive()) continue;
+    WriteProfileIni(ss, "Char." + cid + ".", prof);
+  }
+  const auto text = ss.str();
+  auto tmp = path;
+  tmp += ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write(text.data(), std::streamsize(text.size()));
+    if (!out) return false;
+  }
+  std::error_code ec;
+  std::filesystem::rename(tmp, path, ec);
+  if (ec) {
+    std::filesystem::remove(path, ec);
+    ec.clear();
+    std::filesystem::rename(tmp, path, ec);
+  }
+  return !ec;
+}
+
+class Store {
+  mutable std::mutex mutex;
+  Config config;
+  std::shared_ptr<const FaceCatalog> catalog;
+public:
+  std::filesystem::path configPath;
+  std::atomic<uint64_t> revision{1};
+  std::atomic<bool> scanRequested{false};
+
+  void Init(const std::filesystem::path& path) {
+    std::lock_guard<std::mutex> lock(mutex);
+    configPath = path;
+    config = LoadConfigFile(path);
+    revision.fetch_add(1, std::memory_order_release);
+  }
+  Config ReadConfig() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return config;
+  }
+  void WriteConfig(Config next) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      config = std::move(next);
+    }
+    revision.fetch_add(1, std::memory_order_release);
+  }
+  bool SaveNow() const {
+    Config snap;
+    std::filesystem::path path;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      snap = config;
+      path = configPath;
+    }
+    return SaveConfigFile(path, snap);
+  }
+  void PublishCatalog(std::shared_ptr<const FaceCatalog> next) noexcept {
+    std::atomic_store(&catalog, std::move(next));
+  }
+  std::shared_ptr<const FaceCatalog> ReadCatalog() const noexcept {
+    return std::atomic_load(&catalog);
+  }
+  void RequestScan() noexcept {
+    scanRequested.store(true, std::memory_order_release);
+  }
+};
+
+} // namespace EiemFaceStudio

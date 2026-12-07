@@ -5,6 +5,8 @@ namespace RuntimeGlobalCloth {
 void UpdateNative(void* self,void* info,void (*update)(void*,void*));
 bool PreservesProjectedTwist(void* bone,void* animator,void* component);
 }
+namespace RuntimeBodySculpt { void BeforeCloth() noexcept; }
+namespace RuntimeFaceStudio { void OnFaceUpdated(void* core) noexcept; }
 
 #if defined(EIEM_GAME_ANIMATION_ORDER_PROBE)
 namespace GameAnimationOrderProbe {
@@ -1893,6 +1895,7 @@ void FaceUpdated(void* core,float delta,void* info) {
     direct->Restore(core);
     Log("[GAME-FACE-GAP] apply direct pose=%s",error.what());
   }
+  if(!direct)RuntimeFaceStudio::OnFaceUpdated(core);
   if(sample){
     sample->Sample(core,"after",true);
     sample->tailPending=true;
@@ -2092,6 +2095,7 @@ void UpdateCloth(void* self,void* info) {
   GameAnimationOrderProbe::ClothBeginning();
 #endif
   using namespace GameAnimationCloth;
+  RuntimeBodySculpt::BeforeCloth();
   Projection next;
   std::optional<bool> project;
   const auto frame=PrepareClothFrame(next,project);

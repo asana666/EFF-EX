@@ -58,7 +58,10 @@ class Window {
   UINT width=604,height=640;
   std::exception_ptr pendingError;
   bool layoutsDrawn=false,regionApplied=false;
-  bool english=false,showSettings=false,showGlobalMaterials=false;
+  bool english=false,showSettings=false;
+  enum class StudioPage { Mods = 0, Materials = 1, Body = 2, Face = 3, Attach = 4, Settings = 5 };
+  StudioPage studioPage=StudioPage::Mods;
+  // T1 Materials state
   EiemGlobalMaterials::Config matCfg;
   bool matCfgLoaded=false,matTargetAutoPicked=false;
   std::string selectedMatTarget; // "" = global, else character code e.g. "endminf"
@@ -66,6 +69,31 @@ class Window {
   std::string matNotice;
   int inspectorShaderIdx=0;
   char propFilter[64]={};
+  // T2 Body Sculpt state
+  EiemBodySculpt::Config bodyCfg;
+  bool bodyCfgLoaded=false,bodyTargetAutoPicked=false;
+  std::string selectedBodyTarget;
+  ULONGLONG saveBodyAt=0,bodyNoticeUntil=0;
+  std::string bodyNotice;
+  int boneRigIdx=0;
+  bool boneSkinnedOnly=true;
+  char boneFilter[64]={};
+  // T2 Face Studio state
+  EiemFaceStudio::Config faceCfg;
+  bool faceCfgLoaded=false,faceTargetAutoPicked=false;
+  std::string selectedFaceTarget;
+  ULONGLONG saveFaceAt=0,faceNoticeUntil=0;
+  std::string faceNotice;
+  char morphFilter[64]={},shapeFilter[64]={};
+  bool morphActiveOnly=false,shapeActiveOnly=false;
+  // T2 Global Attachments state
+  EiemGlobalAttachments::Config attachCfg;
+  bool attachCfgLoaded=false,attachTargetAutoPicked=false;
+  std::string selectedAttachTarget;
+  ULONGLONG saveAttachAt=0,attachNoticeUntil=0;
+  std::string attachNotice;
+  int quickAttachBoneIdx=0,quickAttachModIdx=0;
+  char newGamePrefabPath[256]="game:assets/beyond/";
   std::string savedCharacter,selectedTab="appearance";
   std::string parameterPackage;
   bool restoreCharacter=false,restoreTab=false;
@@ -114,8 +142,8 @@ class Window {
           panel.selectedTab=tab=="author"?"parameters":tab;panel.restoreTab=true;
         }
       }
-      if(strcmp(line,"Settings=1")==0)panel.showSettings=true;
-      if(strcmp(line,"Settings=0")==0)panel.showSettings=false;
+      if(strcmp(line,"Settings=1")==0){panel.showSettings=true;panel.studioPage=StudioPage::Settings;}
+      if(strcmp(line,"Settings=0")==0){panel.showSettings=false;if(panel.studioPage==StudioPage::Settings)panel.studioPage=StudioPage::Mods;}
     };
     handler.WriteAllFn=[](ImGuiContext*,ImGuiSettingsHandler* settings,ImGuiTextBuffer* output){
       const auto& panel=*static_cast<Window*>(settings->UserData);
@@ -998,6 +1026,657 @@ class Window {
     }
     if(topChanged||profChanged)CommitGlobalMaterials();
   }
+  void CommitBodySculpt(bool immediateSave=false){
+    store.bodySculpt.WriteConfig(bodyCfg);
+    if(immediateSave){store.bodySculpt.SaveNow();saveBodyAt=0;}
+    else saveBodyAt=GetTickCount64()+500;
+  }
+  void BodySculptView(){
+    if(!bodyCfgLoaded){bodyCfg=store.bodySculpt.ReadConfig();bodyCfgLoaded=true;}
+    auto catalog=store.bodySculpt.ReadCatalog();
+    if(!catalog)store.bodySculpt.RequestScan();
+    if(!bodyTargetAutoPicked&&catalog&&!catalog->detectedCharacters.empty()){
+      selectedBodyTarget=catalog->detectedCharacters.front();
+      bodyTargetAutoPicked=true;
+    }
+    std::set<std::string> charSet;
+    if(catalog)charSet.insert(catalog->detectedCharacters.begin(),catalog->detectedCharacters.end());
+    for(const auto& [cid,prof]:bodyCfg.perChar)if(!cid.empty())charSet.insert(cid);
+    if(!selectedBodyTarget.empty())charSet.insert(selectedBodyTarget);
+
+    bool topChanged=false,profChanged=false;
+    if(ImGui::Checkbox(Localized(u8"启用身材覆写","Enable Body Sculpt"),&bodyCfg.masterEnabled))topChanged=true;
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"扫描角色骨骼","Scan Bones"))){
+      store.bodySculpt.RequestScan();
+      bodyNotice=Localized(u8"已触发骨骼树扫描（同步导出 eff_bones_dump.txt）","Bone scan requested (eff_bones_dump.txt updated)");
+      bodyNoticeUntil=GetTickCount64()+2500;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"复制 INI 规则","Copy INI"))){
+      auto ini=EiemBodySculpt::ExportIniRules(bodyCfg);
+      ImGui::SetClipboardText(ini.c_str());
+      bodyNotice=Localized(u8"已复制身材 INI 规则到剪贴板","Copied body sculpt INI rules");
+      bodyNoticeUntil=GetTickCount64()+2500;
+    }
+
+    auto targetLabel=[&](const std::string& id)->std::string{
+      if(id.empty()){
+        std::string s=Localized(u8"全局默认 (所有角色)","Global Default (All Characters)");
+        if(bodyCfg.global.HasAnyActive())s+=" [*]";
+        return s;
+      }
+      std::string s=std::string(Localized(u8"角色: ","Character: "))+id;
+      auto it=bodyCfg.perChar.find(id);
+      if(it!=bodyCfg.perChar.end()&&it->second.HasAnyActive())s+=" [*]";
+      return s;
+    };
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(Localized(u8"编辑目标","Target"));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(210);
+    if(ImGui::BeginCombo("##body-target",targetLabel(selectedBodyTarget).c_str())){
+      for(const auto& cid:charSet){
+        if(ImGui::Selectable(targetLabel(cid).c_str(),selectedBodyTarget==cid)){
+          selectedBodyTarget=cid;bodyTargetAutoPicked=true;
+        }
+      }
+      if(!charSet.empty())ImGui::Separator();
+      if(ImGui::Selectable(targetLabel("").c_str(),selectedBodyTarget.empty())){
+        selectedBodyTarget.clear();bodyTargetAutoPicked=true;
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"套用至全局","Apply Global"))){
+      if(!selectedBodyTarget.empty()){
+        auto it=bodyCfg.perChar.find(selectedBodyTarget);
+        bodyCfg.global=(it!=bodyCfg.perChar.end())?it->second:EiemBodySculpt::Profile{};
+        bodyCfg.perChar.clear();
+        selectedBodyTarget.clear();
+      }else bodyCfg.perChar.clear();
+      topChanged=true;
+      bodyNotice=Localized(u8"已套用至全局（全角色立即生效）","Applied to Global");
+      bodyNoticeUntil=GetTickCount64()+2500;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"重置当前","Reset"))){
+      if(selectedBodyTarget.empty())bodyCfg.global=EiemBodySculpt::Profile{};
+      else bodyCfg.perChar.erase(selectedBodyTarget);
+      topChanged=true;
+      bodyNotice=Localized(u8"已恢复当前目标原生比例","Current target restored");
+      bodyNoticeUntil=GetTickCount64()+2500;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"全部重置","Reset All"))){
+      bodyCfg=EiemBodySculpt::Config{};
+      topChanged=true;
+      bodyNotice=Localized(u8"已恢复全部角色原生身材","All targets restored");
+      bodyNoticeUntil=GetTickCount64()+2500;
+    }
+
+    if(catalog){
+      ImGui::TextDisabled(Localized(u8"已发现 %zu 个角色 · %zu 副骨架（含大世界与预览页）","Detected %zu chars · %zu live rigs"),
+        catalog->detectedCharacters.size(),catalog->characters.size());
+    }else{
+      ImGui::TextDisabled("%s",Localized(u8"正在等待游戏主线程扫描角色骨骼…","Waiting for game thread to scan live bones..."));
+    }
+    if(!bodyNotice.empty()&&GetTickCount64()<bodyNoticeUntil){
+      ImGui::TextColored({0.45f,0.92f,0.62f,1.f},"%s",bodyNotice.c_str());
+    }
+    ImGui::Separator();
+
+    EiemBodySculpt::Profile workProf;
+    if(selectedBodyTarget.empty())workProf=bodyCfg.global;
+    else if(auto it=bodyCfg.perChar.find(selectedBodyTarget);it!=bodyCfg.perChar.end())workProf=it->second;
+    bool& changed=profChanged;
+
+    if(ImGui::BeginTabBar("##body-sculpt-tabs")){
+      if(ImGui::BeginTabItem(Localized(u8"快捷身材调参###body-quick","Quick Body Sculpt###body-quick"))){
+        auto& q=workProf.quick;
+        if(ImGui::Checkbox(Localized(u8"启用快捷身材","Enable Quick Sculpt"),&q.enabled))changed=true;
+        ImGui::SameLine();
+        if(ImGui::Checkbox(Localized(u8"防子骨连带缩放","Counter-Scale Children"),&q.counterScaleChildren))changed=true;
+
+        // One-click presets
+        if(ImGui::Button(Localized(u8"原版","Default"))){q=EiemBodySculpt::QuickBody{};changed=true;}
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"丰满御姐","Curvy"))){
+          q=EiemBodySculpt::QuickBody{};q.enabled=true;q.bustScale=1.28f;q.bustDepth=0.012f;
+          q.waistScale=0.88f;q.gluteScale=1.25f;q.gluteDepth=0.010f;q.thighGirth=1.10f;changed=true;
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"极致沙漏","Hourglass"))){
+          q=EiemBodySculpt::QuickBody{};q.enabled=true;q.bustScale=1.45f;q.bustDepth=0.020f;
+          q.waistScale=0.78f;q.gluteScale=1.40f;q.gluteDepth=0.018f;q.hipWidth=1.08f;q.thighGirth=1.15f;changed=true;
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"修长超模","Tall Model"))){
+          q=EiemBodySculpt::QuickBody{};q.enabled=true;q.heightScale=1.06f;q.headScale=0.92f;
+          q.waistScale=0.88f;q.legLength=1.06f;changed=true;
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"娇小可爱","Petite"))){
+          q=EiemBodySculpt::QuickBody{};q.enabled=true;q.heightScale=0.90f;q.headScale=1.08f;
+          q.bustScale=0.90f;q.waistScale=0.95f;changed=true;
+        }
+
+        auto sliderF=[&](const char* lbl,float& v,float lo,float hi,const char* fmt="%.3f"){
+          if(ImGui::SliderFloat(lbl,&v,lo,hi,fmt)){q.enabled=true;changed=true;}
+        };
+        if(ImGui::CollapsingHeader(Localized(u8"胸部：丰胸 / 胸深 / 胸距 / 胸高###bust","Bust: Size / Depth / Spacing / Height###bust"),ImGuiTreeNodeFlags_DefaultOpen)){
+          sliderF(Localized(u8"丰胸倍率","Bust Size"),q.bustScale,0.50f,2.20f,"%.2fx");
+          sliderF(Localized(u8"胸前挺偏移","Bust Forward"),q.bustDepth,-0.05f,0.08f,"%.3f");
+          sliderF(Localized(u8"胸距调整 (-聚拢/+外扩)","Bust Spacing"),q.bustSpacing,-0.05f,0.05f,"%.3f");
+          sliderF(Localized(u8"胸高调整","Bust Height"),q.bustHeight,-0.05f,0.05f,"%.3f");
+        }
+        if(ImGui::CollapsingHeader(Localized(u8"腰臀：腰细 / 丰臀 / 臀翘 / 胯宽###waist-glute","Waist & Glutes###waist-glute"),ImGuiTreeNodeFlags_DefaultOpen)){
+          sliderF(Localized(u8"腰细倍率","Waist Girth"),q.waistScale,0.60f,1.40f,"%.2fx");
+          sliderF(Localized(u8"丰臀倍率","Glute Size"),q.gluteScale,0.50f,2.20f,"%.2fx");
+          sliderF(Localized(u8"臀部后翘","Glute Depth"),q.gluteDepth,-0.05f,0.08f,"%.3f");
+          sliderF(Localized(u8"胯宽倍率","Hip Width"),q.hipWidth,0.75f,1.35f,"%.2fx");
+        }
+        if(ImGui::CollapsingHeader(Localized(u8"腿部与头身比：身高 / 头大小 / 腿粗 / 腿长 / 肩宽###legs-prop","Legs & Proportions###legs-prop"),ImGuiTreeNodeFlags_DefaultOpen)){
+          sliderF(Localized(u8"整体身高","Height"),q.heightScale,0.70f,1.30f,"%.2fx");
+          sliderF(Localized(u8"头身比 / 头大小","Head Scale"),q.headScale,0.65f,1.40f,"%.2fx");
+          sliderF(Localized(u8"大腿粗细","Thigh Girth"),q.thighGirth,0.65f,1.50f,"%.2fx");
+          sliderF(Localized(u8"小腿粗细","Calf Girth"),q.calfGirth,0.65f,1.50f,"%.2fx");
+          sliderF(Localized(u8"双腿修长","Leg Length"),q.legLength,0.85f,1.25f,"%.2fx");
+          sliderF(Localized(u8"肩宽调整","Shoulder Width"),q.shoulderWidth,0.75f,1.30f,"%.2fx");
+        }
+        ImGui::EndTabItem();
+      }
+      if(ImGui::BeginTabItem(Localized(u8"实时骨骼探针 / 自定义骨骼###bone-probe","Live Bone Probe & Custom###bone-probe"))){
+        if(catalog&&!catalog->characters.empty()){
+          if(boneRigIdx<0||boneRigIdx>=int(catalog->characters.size()))boneRigIdx=0;
+          const auto& rig=catalog->characters[size_t(boneRigIdx)];
+          auto rigLabel=[](const EiemBodySculpt::CharacterBones& c){
+            return c.character+(c.isPreview?" [UI]":" [World]")+" ("+std::to_string(c.totalBones)+
+                   " bones, bust="+std::to_string(c.bustBones)+", glute="+std::to_string(c.gluteBones)+")";
+          };
+          ImGui::SetNextItemWidth(-1);
+          if(ImGui::BeginCombo("##bone-rig",rigLabel(rig).c_str())){
+            for(int i=0;i<int(catalog->characters.size());++i){
+              if(ImGui::Selectable(rigLabel(catalog->characters[size_t(i)]).c_str(),i==boneRigIdx))boneRigIdx=i;
+            }
+            ImGui::EndCombo();
+          }
+          ImGui::InputTextWithHint("##bone-filter",Localized(u8"筛选骨名 (如 xiong / breast / thigh / head / spine)","Filter bone name..."),boneFilter,sizeof(boneFilter));
+          ImGui::Checkbox(Localized(u8"仅显示蒙皮/语义骨骼","Skinned / Semantic Bones Only"),&boneSkinnedOnly);
+          const auto filterLow=EiemGlobalMaterials::LowerAscii(boneFilter);
+          if(ImGui::BeginChild("##bone-list",ImVec2(0,175),true)){
+            for(size_t bi=0;bi<rig.bones.size();++bi){
+              const auto& b=rig.bones[bi];
+              if(boneSkinnedOnly&&!b.skinned&&b.semanticTag.empty())continue;
+              if(!filterLow.empty()&&EiemGlobalMaterials::LowerAscii(b.relPath).find(filterLow)==std::string::npos&&
+                 EiemGlobalMaterials::LowerAscii(b.semanticTag).find(filterLow)==std::string::npos)continue;
+              ImGui::PushID(int(bi));
+              if(ImGui::SmallButton("+")){
+                EiemBodySculpt::CustomBoneRule rule;
+                rule.enabled=true;
+                rule.bonePath=b.parentName.empty()?"**/"+b.name:"**/"+b.parentName+"/"+b.name;
+                workProf.custom.push_back(std::move(rule));
+                changed=true;
+              }
+              ImGui::SameLine();
+              if(!b.semanticTag.empty())ImGui::TextColored({0.45f,0.90f,1.f,1.f},"[%s] %s",b.semanticTag.c_str(),b.name.c_str());
+              else ImGui::Text("%s  (%s)",b.name.c_str(),b.parentName.c_str());
+              if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",b.relPath.c_str());
+              ImGui::PopID();
+            }
+          }
+          ImGui::EndChild();
+        }else{
+          ImGui::TextDisabled("%s",Localized(u8"点击上方「扫描角色骨骼」查看当前角色的完整骨骼树。","Click 'Scan Bones' above to inspect live bones."));
+        }
+        ImGui::SeparatorText(Localized(u8"已添加的自定义骨骼覆写","Custom Bone TRS Overrides"));
+        if(ImGui::SmallButton(Localized(u8"+ 手动添加规则","+ Add Rule"))){
+          EiemBodySculpt::CustomBoneRule rule;
+          rule.bonePath="**/Bip001_Head";
+          workProf.custom.push_back(std::move(rule));
+          changed=true;
+        }
+        int removeIdx=-1;
+        for(int i=0;i<int(workProf.custom.size());++i){
+          auto& c=workProf.custom[size_t(i)];
+          ImGui::PushID(i);
+          if(ImGui::Checkbox("##en",&c.enabled))changed=true;
+          ImGui::SameLine();
+          char pathBuf[192]={};
+          strncpy_s(pathBuf,c.bonePath.c_str(),sizeof(pathBuf)-1);
+          ImGui::SetNextItemWidth(-40);
+          if(ImGui::InputText("##bpath",pathBuf,sizeof(pathBuf))){c.bonePath=pathBuf;changed=true;}
+          ImGui::SameLine();
+          if(ImGui::SmallButton("X"))removeIdx=i;
+          if(ImGui::Checkbox(Localized(u8"等比缩放","Uniform"),&c.uniformScale))changed=true;
+          ImGui::SameLine();
+          if(ImGui::Checkbox(Localized(u8"防子骨连带","Counter-Child"),&c.counterScaleChildren))changed=true;
+          if(c.uniformScale){
+            float sc=c.scale[0];
+            if(ImGui::SliderFloat(Localized(u8"缩放","Scale"),&sc,0.2f,3.0f,"%.2fx")){
+              c.scale={sc,sc,sc};changed=true;
+            }
+          }else{
+            if(ImGui::DragFloat3(Localized(u8"缩放 XYZ","Scale XYZ"),c.scale.data(),0.01f,0.1f,4.0f,"%.2f"))changed=true;
+          }
+          if(ImGui::DragFloat3(Localized(u8"位移偏移","Pos Offset"),c.posOffset.data(),0.002f,-0.5f,0.5f,"%.3f"))changed=true;
+          if(ImGui::DragFloat3(Localized(u8"旋转偏移 (°)","Rot Offset (°)"),c.rotEuler.data(),0.5f,-180.f,180.f,"%.1f"))changed=true;
+          ImGui::Separator();
+          ImGui::PopID();
+        }
+        if(removeIdx>=0){workProf.custom.erase(workProf.custom.begin()+removeIdx);changed=true;}
+        ImGui::EndTabItem();
+      }
+      ImGui::EndTabBar();
+    }
+    if(profChanged){
+      if(selectedBodyTarget.empty())bodyCfg.global=std::move(workProf);
+      else if(workProf.HasAnyActive()||!workProf.custom.empty())bodyCfg.perChar[selectedBodyTarget]=std::move(workProf);
+      else bodyCfg.perChar.erase(selectedBodyTarget);
+    }
+    if(topChanged||profChanged)CommitBodySculpt();
+  }
+
+  void CommitFaceStudio(bool immediateSave=false){
+    store.faceStudio.WriteConfig(faceCfg);
+    if(immediateSave){store.faceStudio.SaveNow();saveFaceAt=0;}
+    else saveFaceAt=GetTickCount64()+500;
+  }
+  void FaceStudioView(){
+    if(!faceCfgLoaded){faceCfg=store.faceStudio.ReadConfig();faceCfgLoaded=true;}
+    auto catalog=store.faceStudio.ReadCatalog();
+    if(!catalog)store.faceStudio.RequestScan();
+    if(!faceTargetAutoPicked&&catalog&&!catalog->detectedCharacters.empty()){
+      selectedFaceTarget=catalog->detectedCharacters.front();
+      faceTargetAutoPicked=true;
+    }
+    std::set<std::string> charSet;
+    if(catalog)charSet.insert(catalog->detectedCharacters.begin(),catalog->detectedCharacters.end());
+    for(const auto& [cid,prof]:faceCfg.perChar)if(!cid.empty())charSet.insert(cid);
+    if(!selectedFaceTarget.empty())charSet.insert(selectedFaceTarget);
+
+    bool topChanged=false,profChanged=false;
+    if(ImGui::Checkbox(Localized(u8"启用表情覆写","Enable Expression Studio"),&faceCfg.masterEnabled))topChanged=true;
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"扫描角色表情","Scan Live Faces"))){
+      store.faceStudio.RequestScan();
+      faceNotice=Localized(u8"已触发面捕骨 & BlendShape 扫描（导出 eff_face_dump.txt）","Face scan requested (eff_face_dump.txt updated)");
+      faceNoticeUntil=GetTickCount64()+2500;
+    }
+
+    auto targetLabel=[&](const std::string& id)->std::string{
+      if(id.empty()){
+        std::string s=Localized(u8"全局默认 (所有角色)","Global Default (All Characters)");
+        if(faceCfg.global.HasAnyActive())s+=" [*]";
+        return s;
+      }
+      std::string s=std::string(Localized(u8"角色: ","Character: "))+id;
+      auto it=faceCfg.perChar.find(id);
+      if(it!=faceCfg.perChar.end()&&it->second.HasAnyActive())s+=" [*]";
+      return s;
+    };
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(Localized(u8"编辑目标","Target"));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(210);
+    if(ImGui::BeginCombo("##face-target",targetLabel(selectedFaceTarget).c_str())){
+      for(const auto& cid:charSet){
+        if(ImGui::Selectable(targetLabel(cid).c_str(),selectedFaceTarget==cid)){
+          selectedFaceTarget=cid;faceTargetAutoPicked=true;
+        }
+      }
+      if(!charSet.empty())ImGui::Separator();
+      if(ImGui::Selectable(targetLabel("").c_str(),selectedFaceTarget.empty())){
+        selectedFaceTarget.clear();faceTargetAutoPicked=true;
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"套用至全局","Apply Global"))){
+      if(!selectedFaceTarget.empty()){
+        auto it=faceCfg.perChar.find(selectedFaceTarget);
+        faceCfg.global=(it!=faceCfg.perChar.end())?it->second:EiemFaceStudio::Profile{};
+        faceCfg.perChar.clear();
+        selectedFaceTarget.clear();
+      }else faceCfg.perChar.clear();
+      topChanged=true;
+      faceNotice=Localized(u8"已套用至全局","Applied to Global");
+      faceNoticeUntil=GetTickCount64()+2500;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"重置当前","Reset"))){
+      if(selectedFaceTarget.empty())faceCfg.global=EiemFaceStudio::Profile{};
+      else faceCfg.perChar.erase(selectedFaceTarget);
+      topChanged=true;
+      faceNotice=Localized(u8"已恢复当前角色原生表情","Current target restored");
+      faceNoticeUntil=GetTickCount64()+2500;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"全部重置","Reset All"))){
+      faceCfg=EiemFaceStudio::Config{};
+      topChanged=true;
+      faceNotice=Localized(u8"已恢复全部角色原生表情","All targets restored");
+      faceNoticeUntil=GetTickCount64()+2500;
+    }
+
+    const EiemFaceStudio::CharacterFaceInfo* activeInfo=nullptr;
+    if(catalog&&!catalog->characters.empty()){
+      if(!selectedFaceTarget.empty()){
+        for(const auto& c:catalog->characters)if(c.character==selectedFaceTarget){activeInfo=&c;break;}
+      }
+      if(!activeInfo)activeInfo=&catalog->characters.front();
+      ImGui::TextDisabled(Localized(u8"已发现 %zu 个角色 · 当前角色面捕控制=%zu · BlendShape=%zu",
+        "Detected %zu chars · Morphs=%zu · BlendShapes=%zu"),
+        catalog->characters.size(),activeInfo->morphControls.size(),activeInfo->blendShapes.size());
+    }else{
+      ImGui::TextDisabled("%s",Localized(u8"点击上方「扫描角色表情」捕获当前角色面捕通道与形态键…","Click 'Scan Live Faces' to discover facial controls..."));
+    }
+    if(!faceNotice.empty()&&GetTickCount64()<faceNoticeUntil){
+      ImGui::TextColored({0.45f,0.92f,0.62f,1.f},"%s",faceNotice.c_str());
+    }
+    ImGui::Separator();
+
+    EiemFaceStudio::Profile workProf;
+    if(selectedFaceTarget.empty())workProf=faceCfg.global;
+    else if(auto it=faceCfg.perChar.find(selectedFaceTarget);it!=faceCfg.perChar.end())workProf=it->second;
+    bool& changed=profChanged;
+
+    if(ImGui::Checkbox(Localized(u8"启用当前目标表情覆写","Enable Override for Target"),&workProf.enabled))changed=true;
+    // One-click Expression Presets (auto-mapped to real live controls)
+    using P=EiemFaceStudio::Preset;
+    auto presetBtn=[&](const char* lbl,P p,bool sameLine){
+      if(sameLine)ImGui::SameLine();
+      if(ImGui::Button(lbl)){
+        EiemFaceStudio::ApplyPreset(workProf,p,activeInfo);
+        changed=true;
+      }
+    };
+    presetBtn(Localized(u8"还原原版","Neutral"),P::None,false);
+    presetBtn(Localized(u8"脸红害羞","Blush"),P::Blush,true);
+    presetBtn(Localized(u8"微笑","Smile"),P::Smile,true);
+    presetBtn(Localized(u8"眯眼笑","Squint"),P::Squint,true);
+    presetBtn(Localized(u8"张嘴惊讶","Open"),P::OpenMouth,false);
+    presetBtn(Localized(u8"Wink 眨眼","Wink"),P::Wink,true);
+    presetBtn(Localized(u8"心动/爱心眼","Heart"),P::HeartEye,true);
+    presetBtn(Localized(u8"迷离/阿嘿颜","Ahegao"),P::Ahegao,true);
+
+    if(ImGui::BeginTabBar("##face-studio-tabs")){
+      if(ImGui::BeginTabItem(Localized(u8"表情贴图 & 瞳光 (Shader)###face-shader","EmotionMap & Eyes###face-shader"))){
+        if(ImGui::Checkbox(Localized(u8"启用脸部表情贴图 (_UseEmotionMap)","Enable _UseEmotionMap"),&workProf.emotionMapEnabled)){
+          if(workProf.emotionMapEnabled)workProf.enabled=true;
+          changed=true;
+        }
+        if(workProf.emotionMapEnabled){
+          if(ImGui::SliderFloat(Localized(u8"表情通道索引 (_EmotionIndex)","Emotion Index (_EmotionIndex)"),&workProf.emotionIndex,0.f,16.f,"%.1f")){
+            workProf.enabled=true;changed=true;
+          }
+          if(ImGui::SmallButton("-1")){workProf.emotionIndex=std::max(0.f,std::floor(workProf.emotionIndex-1.f));workProf.enabled=true;changed=true;}
+          ImGui::SameLine();
+          if(ImGui::SmallButton("+1")){workProf.emotionIndex=std::min(16.f,std::floor(workProf.emotionIndex+1.f));workProf.enabled=true;changed=true;}
+          if(ImGui::SliderFloat(Localized(u8"贴图混合强度 (_EmotionBlend)","Emotion Blend (_EmotionBlend)"),&workProf.emotionBlend,0.f,1.f,"%.2f")){
+            workProf.enabled=true;changed=true;
+          }
+        }
+        ImGui::Separator();
+        if(ImGui::Checkbox(Localized(u8"覆写瞳孔高光 (_EyeHighLight)","Override Eye Highlight"),&workProf.eyeHighlightOverride)){
+          if(workProf.eyeHighlightOverride)workProf.enabled=true;
+          changed=true;
+        }
+        if(workProf.eyeHighlightOverride){
+          if(ImGui::SliderFloat(Localized(u8"瞳光开关 (0=失神 / 1=开启)","Eye Highlight (0=Off / 1=On)"),&workProf.eyeHighlightEnable,0.f,1.f,"%.2f")){
+            workProf.enabled=true;changed=true;
+          }
+          if(ImGui::SliderFloat(Localized(u8"瞳光亮度倍率","Highlight Boost"),&workProf.eyeHighlightBoost,0.f,3.f,"%.2fx")){
+            workProf.enabled=true;changed=true;
+          }
+        }
+        ImGui::EndTabItem();
+      }
+      if(ImGui::BeginTabItem(Localized(u8"原生面捕骨 (SkeletalMorph)###face-morph","SkeletalMorph Controls###face-morph"))){
+        ImGui::InputTextWithHint("##morph-filter",Localized(u8"筛选通道 (eye / brow / mouth / smile / close)","Filter morph control..."),morphFilter,sizeof(morphFilter));
+        ImGui::Checkbox(Localized(u8"仅显示已激活通道","Active Only"),&morphActiveOnly);
+        ImGui::SameLine();
+        if(ImGui::SmallButton(Localized(u8"清空面捕权重","Clear Morphs"))){workProf.morphWeights.clear();changed=true;}
+        const auto filterLow=EiemGlobalMaterials::LowerAscii(morphFilter);
+        std::vector<std::string> list;
+        std::set<std::string> seen;
+        if(activeInfo)for(const auto& n:activeInfo->morphControls)if(seen.insert(n).second)list.push_back(n);
+        for(const auto& [n,v]:workProf.morphWeights)if(seen.insert(n).second)list.push_back(n);
+        if(list.empty()){
+          ImGui::TextDisabled("%s",Localized(u8"暂未捕获到 SkeletalMorphCore 通道（请进入大世界或角色预览后点击扫描）。","No SkeletalMorphCore controls discovered yet."));
+        }else if(ImGui::BeginChild("##morph-scroll",ImVec2(0,250),true)){
+          for(size_t i=0;i<list.size();++i){
+            const auto& name=list[i];
+            if(!filterLow.empty()&&EiemGlobalMaterials::LowerAscii(name).find(filterLow)==std::string::npos)continue;
+            float val=0.f;
+            if(auto it=workProf.morphWeights.find(name);it!=workProf.morphWeights.end())val=it->second;
+            if(morphActiveOnly&&std::fabs(val)<=1e-4f)continue;
+            ImGui::PushID(int(i));
+            if(ImGui::SliderFloat(name.c_str(),&val,0.f,1.5f,"%.2f")){
+              workProf.enabled=true;
+              if(std::fabs(val)<=1e-4f)workProf.morphWeights.erase(name);
+              else workProf.morphWeights[name]=val;
+              changed=true;
+            }
+            ImGui::PopID();
+          }
+          ImGui::EndChild();
+        }
+        ImGui::EndTabItem();
+      }
+      if(ImGui::BeginTabItem(Localized(u8"形态键 (BlendShapes)###face-bs","BlendShapes###face-bs"))){
+        ImGui::InputTextWithHint("##bs-filter",Localized(u8"筛选 BlendShape 名称","Filter BlendShape..."),shapeFilter,sizeof(shapeFilter));
+        ImGui::Checkbox(Localized(u8"仅显示已激活","Active Only"),&shapeActiveOnly);
+        ImGui::SameLine();
+        if(ImGui::SmallButton(Localized(u8"清空形态键","Clear Shapes"))){workProf.blendShapes.clear();changed=true;}
+        const auto filterLow=EiemGlobalMaterials::LowerAscii(shapeFilter);
+        std::vector<std::string> list;
+        std::set<std::string> seen;
+        if(activeInfo)for(const auto& n:activeInfo->blendShapes)if(seen.insert(n).second)list.push_back(n);
+        for(const auto& [n,v]:workProf.blendShapes)if(seen.insert(n).second)list.push_back(n);
+        if(list.empty()){
+          ImGui::TextDisabled("%s",Localized(u8"当前角色网格未包含原生 BlendShape（终末地原版脸主要使用 SkeletalMorph 面捕骨；含形态键的 Mod 脸会在此显示）。","No BlendShapes found on live character meshes."));
+        }else if(ImGui::BeginChild("##bs-scroll",ImVec2(0,250),true)){
+          for(size_t i=0;i<list.size();++i){
+            const auto& name=list[i];
+            if(!filterLow.empty()&&EiemGlobalMaterials::LowerAscii(name).find(filterLow)==std::string::npos)continue;
+            float val=0.f;
+            if(auto it=workProf.blendShapes.find(name);it!=workProf.blendShapes.end())val=it->second;
+            if(shapeActiveOnly&&std::fabs(val)<=1e-3f)continue;
+            ImGui::PushID(int(i));
+            if(ImGui::SliderFloat(name.c_str(),&val,0.f,100.f,"%.1f")){
+              workProf.enabled=true;
+              if(std::fabs(val)<=1e-3f)workProf.blendShapes.erase(name);
+              else workProf.blendShapes[name]=val;
+              changed=true;
+            }
+            ImGui::PopID();
+          }
+          ImGui::EndChild();
+        }
+        ImGui::EndTabItem();
+      }
+      ImGui::EndTabBar();
+    }
+    if(profChanged){
+      if(selectedFaceTarget.empty())faceCfg.global=std::move(workProf);
+      else if(workProf.HasAnyActive())faceCfg.perChar[selectedFaceTarget]=std::move(workProf);
+      else faceCfg.perChar.erase(selectedFaceTarget);
+    }
+    if(topChanged||profChanged)CommitFaceStudio();
+  }
+
+  void CommitGlobalAttachments(bool immediateSave=false){
+    store.globalAttachments.WriteConfig(attachCfg);
+    if(immediateSave){store.globalAttachments.SaveNow();saveAttachAt=0;}
+    else saveAttachAt=GetTickCount64()+500;
+  }
+  void GlobalAttachmentsView(){
+    if(!attachCfgLoaded){attachCfg=store.globalAttachments.ReadConfig();attachCfgLoaded=true;}
+    auto catalog=store.globalAttachments.ReadCatalog();
+    if(!catalog)store.globalAttachments.RequestScan();
+    if(!attachTargetAutoPicked&&catalog&&!catalog->detectedCharacters.empty()){
+      selectedAttachTarget=catalog->detectedCharacters.front();
+      attachTargetAutoPicked=true;
+    }
+    std::set<std::string> charSet;
+    if(catalog)charSet.insert(catalog->detectedCharacters.begin(),catalog->detectedCharacters.end());
+    for(const auto& [cid,prof]:attachCfg.perChar)if(!cid.empty())charSet.insert(cid);
+    if(!selectedAttachTarget.empty())charSet.insert(selectedAttachTarget);
+
+    bool topChanged=false,profChanged=false;
+    if(ImGui::Checkbox(Localized(u8"启用跨角色挂饰","Enable Global Attachments"),&attachCfg.masterEnabled))topChanged=true;
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"刷新可用挂饰","Refresh Sources"))){
+      store.globalAttachments.RequestScan();
+      attachNotice=Localized(u8"已刷新已安装 Mod 特效与角色列表","Refreshed mod effects and characters");
+      attachNoticeUntil=GetTickCount64()+2000;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"复制 INI 规则","Copy INI"))){
+      auto ini=EiemGlobalAttachments::ExportIniRules(attachCfg);
+      ImGui::SetClipboardText(ini.c_str());
+      attachNotice=Localized(u8"已复制挂饰 INI 规则到剪贴板","Copied attachment INI rules");
+      attachNoticeUntil=GetTickCount64()+2500;
+    }
+
+    auto targetLabel=[&](const std::string& id)->std::string{
+      if(id.empty()){
+        std::string s=Localized(u8"全局默认 (所有角色)","Global Default (All Characters)");
+        if(attachCfg.global.HasAnyActive())s+=" [*]";
+        return s;
+      }
+      std::string s=std::string(Localized(u8"角色: ","Character: "))+id;
+      auto it=attachCfg.perChar.find(id);
+      if(it!=attachCfg.perChar.end()&&it->second.HasAnyActive())s+=" [*]";
+      return s;
+    };
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(Localized(u8"编辑目标","Target"));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(210);
+    if(ImGui::BeginCombo("##attach-target",targetLabel(selectedAttachTarget).c_str())){
+      for(const auto& cid:charSet){
+        if(ImGui::Selectable(targetLabel(cid).c_str(),selectedAttachTarget==cid)){
+          selectedAttachTarget=cid;attachTargetAutoPicked=true;
+        }
+      }
+      if(!charSet.empty())ImGui::Separator();
+      if(ImGui::Selectable(targetLabel("").c_str(),selectedAttachTarget.empty())){
+        selectedAttachTarget.clear();attachTargetAutoPicked=true;
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"套用至全局","Apply Global"))){
+      if(!selectedAttachTarget.empty()){
+        auto it=attachCfg.perChar.find(selectedAttachTarget);
+        attachCfg.global=(it!=attachCfg.perChar.end())?it->second:EiemGlobalAttachments::Profile{};
+        attachCfg.perChar.clear();
+        selectedAttachTarget.clear();
+      }else attachCfg.perChar.clear();
+      topChanged=true;
+      attachNotice=Localized(u8"已套用至全局","Applied to Global");
+      attachNoticeUntil=GetTickCount64()+2500;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"清空当前","Clear"))){
+      if(selectedAttachTarget.empty())attachCfg.global=EiemGlobalAttachments::Profile{};
+      else attachCfg.perChar.erase(selectedAttachTarget);
+      topChanged=true;
+    }
+    if(catalog){
+      ImGui::TextDisabled(Localized(u8"可用 Mod 特效/挂饰=%zu · 当前已挂载实例=%zu",
+        "Available Mod Prefabs=%zu · Live Mounted=%zu"),
+        catalog->modEffects.size(),catalog->activeMounted);
+    }
+    if(!attachNotice.empty()&&GetTickCount64()<attachNoticeUntil){
+      ImGui::TextColored({0.45f,0.92f,0.62f,1.f},"%s",attachNotice.c_str());
+    }
+    ImGui::Separator();
+
+    EiemGlobalAttachments::Profile workProf;
+    if(selectedAttachTarget.empty())workProf=attachCfg.global;
+    else if(auto it=attachCfg.perChar.find(selectedAttachTarget);it!=attachCfg.perChar.end())workProf=it->second;
+    bool& changed=profChanged;
+
+    // Quick add section
+    static const char* kCommonBones[]={
+      "**/Bip001_Head","**/Bip001_Spine2","**/Bip001_Pelvis","**/Bip001_Neck",
+      "**/Bip001_L_Hand","**/Bip001_R_Hand","**/Bip001"
+    };
+    ImGui::SetNextItemWidth(200);
+    ImGui::Combo(Localized(u8"挂点骨骼","Mount Bone"),&quickAttachBoneIdx,kCommonBones,IM_ARRAYSIZE(kCommonBones));
+    if(catalog&&!catalog->modEffects.empty()){
+      if(quickAttachModIdx<0||quickAttachModIdx>=int(catalog->modEffects.size()))quickAttachModIdx=0;
+      ImGui::SetNextItemWidth(-120);
+      if(ImGui::BeginCombo("##mod-eff-pick",catalog->modEffects[size_t(quickAttachModIdx)].display.c_str())){
+        for(int i=0;i<int(catalog->modEffects.size());++i){
+          if(ImGui::Selectable(catalog->modEffects[size_t(i)].display.c_str(),i==quickAttachModIdx))quickAttachModIdx=i;
+        }
+        ImGui::EndCombo();
+      }
+      ImGui::SameLine();
+      if(ImGui::Button(Localized(u8"+ 挂载 Mod 特效","+ Mount Mod"))){
+        EiemGlobalAttachments::AttachRule r;
+        r.enabled=true;
+        r.label=catalog->modEffects[size_t(quickAttachModIdx)].display;
+        r.bonePath=kCommonBones[quickAttachBoneIdx];
+        r.source=catalog->modEffects[size_t(quickAttachModIdx)].sourceKey;
+        workProf.rules.push_back(std::move(r));
+        changed=true;
+      }
+    }
+    ImGui::SetNextItemWidth(-120);
+    ImGui::InputTextWithHint("##game-prefab-add",Localized(u8"game:assets/.../*.prefab","game:assets/.../*.prefab"),newGamePrefabPath,sizeof(newGamePrefabPath));
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"+ 挂载原版预设","+ Mount Game"))){
+      EiemGlobalAttachments::AttachRule r;
+      r.enabled=true;
+      r.bonePath=kCommonBones[quickAttachBoneIdx];
+      r.source=newGamePrefabPath;
+      workProf.rules.push_back(std::move(r));
+      changed=true;
+    }
+
+    ImGui::SeparatorText(Localized(u8"已配置的骨骼挂饰","Configured Bone Attachments"));
+    int removeIdx=-1;
+    for(int i=0;i<int(workProf.rules.size());++i){
+      auto& r=workProf.rules[size_t(i)];
+      ImGui::PushID(i);
+      if(ImGui::Checkbox("##en",&r.enabled))changed=true;
+      ImGui::SameLine();
+      ImGui::Text("%s",r.label.empty()?r.source.c_str():r.label.c_str());
+      ImGui::SameLine();
+      if(ImGui::SmallButton("X"))removeIdx=i;
+      char bBuf[192]={},sBuf[256]={};
+      strncpy_s(bBuf,r.bonePath.c_str(),sizeof(bBuf)-1);
+      strncpy_s(sBuf,r.source.c_str(),sizeof(sBuf)-1);
+      if(ImGui::InputText(Localized(u8"骨骼","Bone"),bBuf,sizeof(bBuf))){r.bonePath=bBuf;changed=true;}
+      if(ImGui::InputText(Localized(u8"来源","Source"),sBuf,sizeof(sBuf))){r.source=sBuf;changed=true;}
+      if(ImGui::DragFloat3(Localized(u8"位置 XYZ","Pos XYZ"),r.position.data(),0.005f,-5.f,5.f,"%.3f"))changed=true;
+      if(ImGui::DragFloat3(Localized(u8"旋转 XYZ (°)","Rot XYZ (°)"),r.rotation.data(),0.5f,-180.f,180.f,"%.1f"))changed=true;
+      if(ImGui::Checkbox(Localized(u8"等比缩放","Uniform"),&r.uniformScale))changed=true;
+      ImGui::SameLine();
+      if(r.uniformScale){
+        float sc=r.scale[0];
+        ImGui::SetNextItemWidth(-1);
+        if(ImGui::DragFloat("##usc",&sc,0.01f,0.05f,10.f,"%.2fx")){r.scale={sc,sc,sc};changed=true;}
+      }else{
+        ImGui::SetNextItemWidth(-1);
+        if(ImGui::DragFloat3("##sc",r.scale.data(),0.01f,0.05f,10.f,"%.2f"))changed=true;
+      }
+      ImGui::Separator();
+      ImGui::PopID();
+    }
+    if(removeIdx>=0){workProf.rules.erase(workProf.rules.begin()+removeIdx);changed=true;}
+    if(profChanged){
+      if(selectedAttachTarget.empty())attachCfg.global=std::move(workProf);
+      else if(!workProf.rules.empty())attachCfg.perChar[selectedAttachTarget]=std::move(workProf);
+      else attachCfg.perChar.erase(selectedAttachTarget);
+    }
+    if(topChanged||profChanged)CommitGlobalAttachments();
+  }
   void Draw() {
 #ifdef EIEM_PANEL_TEST
     testItems.clear();
@@ -1005,30 +1684,45 @@ class Window {
     ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({float(width),float(height)});
     ImGui::SetNextWindowBgAlpha(1.f);
     ImGui::Begin("EFF controls",nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings);
-    const auto matButton=showGlobalMaterials?Localized(u8"返回 / Back###gmat","Back###gmat"):
-      Localized(u8"角色材质 / Materials###gmat","Materials###gmat");
-    const auto settingsButton=showSettings?Localized(u8"返回 / Back###settings","Back###settings"):
-      Localized(u8"设置 / Settings###settings","Settings###settings");
-    const float matWidth=ImGui::CalcTextSize(matButton,nullptr,true).x+2*ImGui::GetStyle().FramePadding.x;
-    const float buttonWidth=ImGui::CalcTextSize(settingsButton,nullptr,true).x+2*ImGui::GetStyle().FramePadding.x;
-    const float spacing=ImGui::GetStyle().ItemSpacing.x;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,ImGui::GetContentRegionAvail().x-matWidth-buttonWidth-spacing));
-    if(ImGui::Button(matButton)){
-      showGlobalMaterials=!showGlobalMaterials;
-      if(showGlobalMaterials){showSettings=false;store.globalMaterials.RequestScan();}
-      saveLayoutAt=GetTickCount64()+500;
-    }
+    // Top studio mode bar (Mods / Materials / Body / Face / Attach / Settings)
+    auto navBtn=[&](const char* label,StudioPage target,bool requestScanOnEnter){
+      const bool activePage=(studioPage==target);
+      if(activePage){
+        ImGui::PushStyleColor(ImGuiCol_Button,{0.25f,0.52f,0.82f,1.f});
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{0.30f,0.60f,0.92f,1.f});
+      }
+      if(ImGui::Button(label)){
+        studioPage=(activePage&&target!=StudioPage::Mods)?StudioPage::Mods:target;
+        showSettings=(studioPage==StudioPage::Settings);
+        if(requestScanOnEnter){
+          if(studioPage==StudioPage::Materials)store.globalMaterials.RequestScan();
+          else if(studioPage==StudioPage::Body)store.bodySculpt.RequestScan();
+          else if(studioPage==StudioPage::Face)store.faceStudio.RequestScan();
+          else if(studioPage==StudioPage::Attach)store.globalAttachments.RequestScan();
+        }
+        saveLayoutAt=GetTickCount64()+500;
+      }
+      if(activePage)ImGui::PopStyleColor(2);
+    };
+    navBtn(Localized(u8"Mod###nav-mods","Mods###nav-mods"),StudioPage::Mods,false);
     ImGui::SameLine();
-    if(ImGui::Button(settingsButton)){
-      showSettings=!showSettings;
-      if(showSettings)showGlobalMaterials=false;
-      saveLayoutAt=GetTickCount64()+500;
-    }
+    navBtn(Localized(u8"材质###nav-mat","Mat###nav-mat"),StudioPage::Materials,true);
+    ImGui::SameLine();
+    navBtn(Localized(u8"身材###nav-body","Body###nav-body"),StudioPage::Body,true);
+    ImGui::SameLine();
+    navBtn(Localized(u8"表情###nav-face","Face###nav-face"),StudioPage::Face,true);
+    ImGui::SameLine();
+    navBtn(Localized(u8"挂饰###nav-att","Attach###nav-att"),StudioPage::Attach,true);
+    ImGui::SameLine();
+    navBtn(Localized(u8"设置###settings","Settings###settings"),StudioPage::Settings,false);
     Item(Action::BrowseCharacter,"settings");
     if(store.modsHidden.load())ImGui::TextUnformatted(Localized(u8"所有 Mod 已临时隐藏","All Mods are temporarily hidden"));
     std::pair<std::string,std::string> nextHold;
-    if(showSettings)Settings();
-    else if(showGlobalMaterials)GlobalMaterialsView();
+    if(studioPage==StudioPage::Settings)Settings();
+    else if(studioPage==StudioPage::Materials)GlobalMaterialsView();
+    else if(studioPage==StudioPage::Body)BodySculptView();
+    else if(studioPage==StudioPage::Face)FaceStudioView();
+    else if(studioPage==StudioPage::Attach)GlobalAttachmentsView();
     else if(view&&view->characters&&!view->characters->empty()){
       const auto& groups=*view->characters;
       const auto& character=view->character;
@@ -1258,6 +1952,9 @@ public:
       store.editingText=false;
       if((shown&&layoutsDrawn)||saveLayoutAt)SaveGuiSettings();
       if(saveMatAt){store.globalMaterials.SaveNow();saveMatAt=0;}
+      if(saveBodyAt){store.bodySculpt.SaveNow();saveBodyAt=0;}
+      if(saveFaceAt){store.faceStudio.SaveNow();saveFaceAt=0;}
+      if(saveAttachAt){store.globalAttachments.SaveNow();saveAttachAt=0;}
       Visible(false);return;
     }
     if(firstFrame)store.Report("stage=first-frame-begin");
@@ -1284,6 +1981,9 @@ public:
     store.editingText=ImGui::GetIO().WantTextInput;
     if(ImGui::GetIO().WantSaveIniSettings||(saveLayoutAt&&GetTickCount64()>=saveLayoutAt))SaveGuiSettings();
     if(saveMatAt&&GetTickCount64()>=saveMatAt){store.globalMaterials.SaveNow();saveMatAt=0;}
+    if(saveBodyAt&&GetTickCount64()>=saveBodyAt){store.bodySculpt.SaveNow();saveBodyAt=0;}
+    if(saveFaceAt&&GetTickCount64()>=saveFaceAt){store.faceStudio.SaveNow();saveFaceAt=0;}
+    if(saveAttachAt&&GetTickCount64()>=saveAttachAt){store.globalAttachments.SaveNow();saveAttachAt=0;}
     ApplyAuthorRegion();
     const float clear[4]={0,0,0,0};auto rt=target.Get();context->OMSetRenderTargets(1,&rt,nullptr);context->ClearRenderTargetView(rt,clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());

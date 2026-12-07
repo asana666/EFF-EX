@@ -90,7 +90,8 @@ inline Groups Build(const std::vector<Package>& packages) {
         member(effect.targetPrefab).additive=true;
       for(const auto& lod:effect.lodTargets)member(lod.path).additive=true;
     }
-    if(p.program&&(!p.program->dissolves.empty()||!p.program->surfaces.empty()||!p.program->globalCloths.empty()||!p.program->globalMaterials.empty()))
+    if(p.program&&(!p.program->dissolves.empty()||!p.program->surfaces.empty()||!p.program->globalCloths.empty()||
+                   !p.program->globalMaterials.empty()||!p.program->globalBoneSculpts.empty()||!p.program->globalBoneAttachments.empty()))
       memberships.emplace(GlobalRules,Member{i});
     if(memberships.empty())memberships.emplace("",Member{i});
     for(const auto& [id,entry]:memberships)groups.try_emplace(id,Group{id}).first->second.members.push_back(entry);

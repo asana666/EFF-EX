@@ -118,6 +118,25 @@ struct GlobalCloth {
   int priority;
   std::string id;
 };
+struct GlobalBoneSculpt {
+  std::string character;
+  std::vector<std::string> paths;
+  Expr enabled;
+  std::array<Expr,3> scale,position,rotation;
+  bool hasScale=false,hasPosition=false,hasRotation=false;
+  bool counterScaleChildren=false;
+  int priority=0;
+  std::string id;
+};
+struct GlobalBoneAttach {
+  std::string character;
+  std::vector<std::string> paths;
+  std::string source;
+  Expr enabled;
+  std::array<float,3> position{0.f,0.f,0.f},rotation{0.f,0.f,0.f},scale{1.f,1.f,1.f};
+  int priority=0;
+  std::string id;
+};
 struct Executable {
   struct Step {Instruction::Op op;size_t operand;Expr expression;};
   struct Slot {std::string name;std::optional<Parameter> parameter;};
@@ -138,6 +157,8 @@ struct Program {
   std::vector<EiemControlRenderRules::CharacterSurface> surfaces;
   std::vector<EiemControlRenderRules::GlobalMaterialRule> globalMaterials;
   std::vector<GlobalCloth> globalCloths;
+  std::vector<GlobalBoneSculpt> globalBoneSculpts;
+  std::vector<GlobalBoneAttach> globalBoneAttachments;
   std::map<std::string,Ui> ui;
   std::map<std::string,std::vector<std::string>> children;
   std::set<std::string> placedParameters;
@@ -437,8 +458,10 @@ inline void AddRule(Program& p,const std::string& id,const RuleFields& fields,
   const bool globalBones=scope=="global"&&target=="game.character.bones";
   const bool globalMaterial=scope=="global"&&(target=="game.character.material_slots"||target=="game.material_slots");
   Check(!fields.count("match")||globalBones,"match requires target=game.character.bones and scope=global");
-  Check((!fields.count("shaders")&&!fields.count("mesh")&&!fields.count("path")&&!fields.count("character"))||globalMaterial,
-        "shaders/mesh/path/character require global material_slots target");
+  Check((!fields.count("shaders")&&!fields.count("mesh")&&!fields.count("path"))||globalMaterial,
+        "shaders/mesh/path require global material_slots target");
+  Check(!fields.count("character")||globalMaterial||globalBones,
+        "character requires global material_slots or game.character.bones target");
   Check(!fields.count("enabled")||(scope=="global"&&on=="part.visibility.changed"),
         "enabled requires a global visibility transition Rule");
   if(scope=="global"){
@@ -555,30 +578,96 @@ inline void AddRule(Program& p,const std::string& id,const RuleFields& fields,
       return;
     }
     if(globalBones){
-      Check(on.empty()&&fields.count("match"),"global cloth requires match and does not use an event");
+      Check(on.empty()&&fields.count("match"),"global bone rule requires match and does not use an event");
       const auto match=Trim(fields.at("match"));
-      Check(!match.empty()&&match.back()!=',',"empty cloth bone path");
+      Check(!match.empty()&&match.back()!=',',"empty bone path");
       std::istringstream list(match);
       std::set<std::string> paths;
       std::string path;
       while(std::getline(list,path,',')){
         path=Trim(path);
         const auto relative=Starts(path,"**/")?path.substr(3):path;
-        Check(relative.find('/')!=relative.npos&&EiemAuthorBoneAnimation::ValidPath(relative)&&
+        Check(!relative.empty()&&EiemAuthorBoneAnimation::ValidPath(relative)&&
               relative.find_first_of("*?\r\n")==relative.npos,
-              "expected a prefab-relative path or **/parent/bone selector: "+path);
-        Check(paths.insert(path).second,"duplicate cloth bone selector: "+path);
+              "expected a prefab-relative path or **/bone selector: "+path);
+        Check(paths.insert(path).second,"duplicate bone selector: "+path);
       }
-      Check(Starts(command,"simulate "),"bone target requires simulate ClothProfile [blend]");
-      const auto arguments=Trim(command.substr(9));
-      const auto separator=arguments.find_first_of(" \t");
-      const auto section=arguments.substr(0,separator);
-      auto profile=clothProfiles.find(section);
-      Check(profile!=clothProfiles.end(),"ClothProfile section absent: "+section);
-      const auto blend=separator==arguments.npos?"1":Trim(arguments.substr(separator));
-      p.globalCloths.push_back({profile->second,
-        Expression(condition.empty()?"true":condition,defaults,id),Expression(blend,defaults,id),
-        {paths.begin(),paths.end()},EiemControlRenderRules::Priority(Field(fields,"priority","0")),id});
+      auto charFilter=Trim(Field(fields,"character"));
+      for(auto& ch:charFilter)if(ch>='A'&&ch<='Z')ch=char(ch-'A'+'a');
+      const int prio=EiemControlRenderRules::Priority(Field(fields,"priority","0"));
+      if(Starts(command,"simulate ")){
+        Check(charFilter.empty(),"simulate cloth rule does not take character filter");
+        const auto arguments=Trim(command.substr(9));
+        const auto separator=arguments.find_first_of(" \t");
+        const auto section=arguments.substr(0,separator);
+        auto profile=clothProfiles.find(section);
+        Check(profile!=clothProfiles.end(),"ClothProfile section absent: "+section);
+        const auto blend=separator==arguments.npos?"1":Trim(arguments.substr(separator));
+        p.globalCloths.push_back({profile->second,
+          Expression(condition.empty()?"true":condition,defaults,id),Expression(blend,defaults,id),
+          {paths.begin(),paths.end()},prio,id});
+        return;
+      }
+      if(Starts(command,"attach ")){
+        GlobalBoneAttach rule;
+        rule.character=charFilter;
+        rule.paths.assign(paths.begin(),paths.end());
+        rule.enabled=Expression(condition.empty()?"true":condition,defaults,id);
+        rule.priority=prio;
+        rule.id=id;
+        std::istringstream tok(Trim(command.substr(7)));
+        tok>>rule.source;
+        Check(Starts(rule.source,"mod:")||Starts(rule.source,"game:assets/"),
+              "attach requires mod:<pkg>/<eff> or game:assets/.../*.prefab");
+        std::string arg;
+        while(tok>>arg){
+          if(Starts(arg,"pos="))rule.position=EiemControlRenderRules::Vector<3>(arg.substr(4));
+          else if(Starts(arg,"rot="))rule.rotation=EiemControlRenderRules::Vector<3>(arg.substr(4));
+          else if(Starts(arg,"scale="))rule.scale=EiemControlRenderRules::Vector<3>(arg.substr(6));
+          else Check(false,"unknown attach parameter: "+arg);
+        }
+        Check(p.globalBoneAttachments.size()<64,"too many global bone attach rules");
+        p.globalBoneAttachments.push_back(std::move(rule));
+        return;
+      }
+      // Body sculpt TRS rule (target.scale *= / =, target.position += / =, target.rotation += / =)
+      GlobalBoneSculpt rule;
+      rule.character=charFilter;
+      rule.paths.assign(paths.begin(),paths.end());
+      rule.enabled=Expression(condition.empty()?"true":condition,defaults,id);
+      rule.priority=prio;
+      rule.id=id;
+      std::istringstream lines(command);
+      std::string line;
+      while(std::getline(lines,line)){
+        line=Trim(line);
+        if(line.empty()||line[0]==';'||line[0]=='#')continue;
+        auto eq=line.find('=');
+        Check(eq!=line.npos&&eq>0,"bone sculpt rule requires assignment (=, *=, +=)");
+        std::string lhs=Trim(line.substr(0,(line[eq-1]=='*'||line[eq-1]=='+')?eq-1:eq));
+        std::string rhs=Trim(line.substr(eq+1));
+        auto parts=SplitArgs(rhs);
+        if(lhs=="target.scale"){
+          Check(parts.size()==1||parts.size()==3,"target.scale requires 1 or 3 expressions");
+          for(size_t a=0;a<3;++a)rule.scale[a]=Expression(parts[parts.size()==1?0:a],defaults,id+".scale");
+          rule.hasScale=true;
+        }else if(lhs=="target.position"){
+          Check(parts.size()==3,"target.position requires 3 expressions");
+          for(size_t a=0;a<3;++a)rule.position[a]=Expression(parts[a],defaults,id+".pos");
+          rule.hasPosition=true;
+        }else if(lhs=="target.rotation"){
+          Check(parts.size()==3,"target.rotation requires 3 expressions");
+          for(size_t a=0;a<3;++a)rule.rotation[a]=Expression(parts[a],defaults,id+".rot");
+          rule.hasRotation=true;
+        }else if(lhs=="target.counter_scale"){
+          rule.counterScaleChildren=Boolean(rhs);
+        }else{
+          Check(false,"unsupported global bone command: "+lhs);
+        }
+      }
+      Check(rule.hasScale||rule.hasPosition||rule.hasRotation,"bone sculpt rule has no TRS assignments");
+      Check(p.globalBoneSculpts.size()<128,"too many global bone sculpt rules");
+      p.globalBoneSculpts.push_back(std::move(rule));
       return;
     }
     if(on=="part.visibility.changed"){

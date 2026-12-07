@@ -1,4 +1,5 @@
 #pragma once
+namespace RuntimeGlobalAttachments {void OwnerReleasing(void*) noexcept;}
 namespace RuntimeAttachments {
 using RuntimeShapes::Ref;using FullResourceReload::Call;namespace Native=EffectDebug;
 struct AnchorPin {std::shared_ptr<RuntimeAuthorTransforms::Basis> basis;std::shared_ptr<RuntimeAuthorTransforms::Tree> mount;};
@@ -201,7 +202,7 @@ void Reload(const std::string& package,const EffectAttachment& effect){
  Log("[EFFECT-ATTACHMENT-RELOAD] package=%s effect=%s key=%s modelRebuilds=0",package.c_str(),effect.id.c_str(),effect.native->key.c_str());
 }
 void OwnerReleasing(void* root) noexcept {
- if(!root)return;pendingOwners.erase(root);retryOwners.erase(root);if(!RuntimeShapes::Main())return;FullResourceReload::ForgetControlledClone(root);
+ if(!root)return;RuntimeGlobalAttachments::OwnerReleasing(root);pendingOwners.erase(root);retryOwners.erase(root);if(!RuntimeShapes::Main())return;FullResourceReload::ForgetControlledClone(root);
  try{for(auto it=bindings.begin();it!=bindings.end();)if(it->second.owner.Get()==root){Release(it->second);it=bindings.erase(it);}else ++it;
   if(RuntimeShapes::Alive(root)&&!RuntimeMaterials::bound.empty())for(const auto& renderer:FullResourceReload::Components(root))RuntimeMaterials::Forget(renderer.Get());
  }catch(const std::exception& e){Log("[EFFECT-ATTACHMENT-GAP] ownerRelease=%s",e.what());}

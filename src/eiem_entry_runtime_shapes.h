@@ -21,6 +21,9 @@ namespace RuntimeStory {void Refresh() noexcept;}
 namespace RuntimeCharacterSurface {void Frame() noexcept;}
 namespace RuntimeGlobalCloth {void Frame() noexcept;}
 namespace RuntimeMaterialOverrides {void Frame() noexcept;}
+namespace RuntimeBodySculpt {void Frame() noexcept;}
+namespace RuntimeFaceStudio {void Frame() noexcept;}
+namespace RuntimeGlobalAttachments {void Frame() noexcept;}
 namespace FullResourceReload {
 void HelperReady(void*);
 const RuntimeControls::Spec* PrimaryRendererPart(void* owner,void* mesh,const std::string& meshName);
@@ -1120,6 +1123,10 @@ void FrameTick(void* self,void* info) {
     RuntimeGameBones::Tail();
     RuntimeBones::FrameRetargets();
     RuntimeGlobalCloth::Frame();
+    RuntimeControls::RefreshBoneRules();
+    RuntimeBodySculpt::Frame();
+    RuntimeFaceStudio::Frame();
+    RuntimeGlobalAttachments::Frame();
 #if defined(EIEM_GAME_ANIMATION_ORDER_PROBE)
     GameAnimationOrderProbe::Frame();
 #endif

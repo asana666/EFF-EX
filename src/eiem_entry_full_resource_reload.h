@@ -210,7 +210,6 @@ using ProxyGetFn=void*(*)(void*);ProxyGetFn originalProxyGet=nullptr;
 void* ProxyGet(void* self){auto source=originalProxyGet(self);if(readingSource||!enabled||!RuntimeShapes::Main()||!source)return source;
  if(!api.proxyPath&&(!api.proxyInfo||!api.proxyAssetPath||!api.proxyInfoClass))return source;
  try{auto path=ProxyLogicalPath(self);
-  RuntimeGlobalAttachments::RecordDiscoveredPrefab(path);
 #if defined(EIEM_DEMAND_NATIVE_ACCEPTANCE)
   DemandLoadingProbe::ObserveNativeMeshSource(source,path);
 #endif
@@ -1058,7 +1057,6 @@ void* ResourceGet(void* self,void* info){
   // define every eligible target; no name guessing or scene traversal.
   auto path=NormalizeAssetPath(String(Call(api.handlePath,self)));
   if(!Inherits(source,"UnityEngine","GameObject"))return source;
-  RuntimeGlobalAttachments::RecordDiscoveredPrefab(path);
 #if defined(EIEM_DEMAND_NATIVE_ACCEPTANCE)
    DemandLoadingProbe::ObserveNativeMeshSource(source,path);
 #endif

@@ -596,7 +596,6 @@ Q::Record PrefabAssetRequest(void* manager,void* asset) noexcept {
     auto observed=++assetTreeRouteObservations;
     if(observed<=64)Log("[DEMAND-ASSET-TREE-IDENTITY] ordinal=%u path=%s bundle=%016llX",observed,path.c_str(),(unsigned long long)bundle);
     if(path.size()<7||path.compare(path.size()-7,7,".prefab"))return {};
-    RuntimeGlobalAttachments::RecordDiscoveredPrefab(path);
     auto manifest=Call(StartupDependencies::api.managerManifest,manager);if(!manifest)return {};
     auto state=Current(manifest);if(!bundle)return {};
     auto verdict=CachedCandidate(state,bundle);const bool cached=verdict!=Q::Candidate::Unknown;

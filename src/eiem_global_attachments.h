@@ -80,24 +80,9 @@ struct IniAttachRule {
   }
 };
 
-struct ModEffectOption {
-  std::string sourceKey; // "mod:<pkg>/<eff>"
-  std::string display;   // "<pkg> :: <eff>"
-};
-
-// Category values for discovered/preset native game prefabs:
-// 1 = Curated Verified Preset, 2 = Weapon / Prop, 3 = VFX / Aura, 4 = Decor / Bird / Lamp, 5 = Character / Model
-struct GamePrefabOption {
-  std::string sourceKey; // "game:assets/.../*.prefab"
-  std::string display;   // concise UI label
-  int category = 3;
-};
-
 struct Catalog {
   uint64_t generation = 0;
   std::vector<std::string> detectedCharacters;
-  std::vector<ModEffectOption> modEffects;
-  std::vector<GamePrefabOption> gamePrefabs;
   size_t activeMounted = 0;
   size_t pendingCount = 0;
   size_t failedCount = 0;
@@ -238,7 +223,6 @@ public:
   std::filesystem::path configPath;
   std::atomic<uint64_t> revision{1};
   std::atomic<bool> scanRequested{false};
-  std::atomic<bool> dumpPrefabsRequested{false};
 
   void Init(const std::filesystem::path& path) {
     std::lock_guard<std::mutex> lock(mutex);
@@ -275,9 +259,6 @@ public:
   }
   void RequestScan() noexcept {
     scanRequested.store(true, std::memory_order_release);
-  }
-  void RequestDumpPrefabs() noexcept {
-    dumpPrefabsRequested.store(true, std::memory_order_release);
   }
 };
 

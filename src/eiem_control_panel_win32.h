@@ -1448,16 +1448,21 @@ class Window {
           }
         }
         ImGui::Separator();
-        if(ImGui::Checkbox(Localized(u8"爱心眼瞳孔投影 (_MatcapTex 桃心贴图)","Heart-Eye MatCap Projection (_MatcapTex)"),&workProf.heartMatcapEnabled)){
+        if(ImGui::Checkbox(Localized(u8"爱心眼 (UV 锁瞳 _EmissionMap，侧面不漂移)","Heart-Eye (UV-Locked _EmissionMap)"),&workProf.heartMatcapEnabled)){
           if(workProf.heartMatcapEnabled)workProf.enabled=true;
           changed=true;
         }
         if(workProf.heartMatcapEnabled){
-          if(ImGui::SliderFloat(Localized(u8"爱心亮度 (低值更内嵌、高值更发光)","Heart Intensity (lower=embedded)"),&workProf.heartMatcapIntensity,0.2f,3.0f,"%.2f")){
+          if(ImGui::SliderFloat(Localized(u8"爱心亮度","Heart Intensity"),&workProf.heartMatcapIntensity,0.2f,3.0f,"%.2f")){
             workProf.enabled=true;changed=true;
           }
-          if(ImGui::SliderFloat(Localized(u8"爱心贴合度 (_MatcapNormalScale)","Heart Fit (_MatcapNormalScale)"),&workProf.heartMatcapNormalScale,0.0f,1.5f,"%.2f")){
+          if(ImGui::Checkbox(Localized(u8"切换为视角 MatCap 投影 (实验)","Use View MatCap Mode (Optional)"),&workProf.heartEyeUseMatcap)){
             workProf.enabled=true;changed=true;
+          }
+          if(workProf.heartEyeUseMatcap){
+            if(ImGui::SliderFloat(Localized(u8"MatCap 贴合度 (_MatcapNormalScale)","MatCap Fit (_MatcapNormalScale)"),&workProf.heartMatcapNormalScale,0.0f,1.5f,"%.2f")){
+              workProf.enabled=true;changed=true;
+            }
           }
         }
         if(ImGui::Checkbox(Localized(u8"覆写瞳孔高光 (3D高光骨 + Shader)","Override Eye Highlight (3D Bone + Shader)"),&workProf.eyeHighlightOverride)){

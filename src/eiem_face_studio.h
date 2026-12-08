@@ -49,7 +49,8 @@ struct Profile {
   bool eyeTintOverride = false;
   std::array<float, 3> eyeTintColor{1.f, 1.f, 1.f};
   bool heartMatcapEnabled = false;
-  float heartMatcapIntensity = 1.25f;
+  bool heartEyeUseMatcap = false; // false (default) = UV-locked _EmissionMap (zero side-angle drift!), true = MatCap
+  float heartMatcapIntensity = 1.15f;
   float heartMatcapNormalScale = 0.45f;
 
   // SkeletalMorphCore facial rig weights (-0.5 .. 2.5)
@@ -80,6 +81,7 @@ struct Profile {
            eyeTintOverride == o.eyeTintOverride &&
            eyeTintColor == o.eyeTintColor &&
            heartMatcapEnabled == o.heartMatcapEnabled &&
+           heartEyeUseMatcap == o.heartEyeUseMatcap &&
            heartMatcapIntensity == o.heartMatcapIntensity &&
            heartMatcapNormalScale == o.heartMatcapNormalScale &&
            morphWeights == o.morphWeights && blendShapes == o.blendShapes;
@@ -137,7 +139,8 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
   prof.eyeTintOverride = false;
   prof.eyeTintColor = {1.f, 1.f, 1.f};
   prof.heartMatcapEnabled = false;
-  prof.heartMatcapIntensity = 1.25f;
+  prof.heartEyeUseMatcap = false;
+  prof.heartMatcapIntensity = 1.15f;
   prof.heartMatcapNormalScale = 0.45f;
 
   if (preset == Preset::None) {
@@ -255,7 +258,8 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
       prof.eyeTintOverride = true;
       prof.eyeTintColor = {1.12f, 0.92f, 1.06f};
       prof.heartMatcapEnabled = true;
-      prof.heartMatcapIntensity = 1.25f;
+      prof.heartEyeUseMatcap = false;
+      prof.heartMatcapIntensity = 1.15f;
       prof.heartMatcapNormalScale = 0.45f;
       setExactPair("eye_happy_s_L_ctrl", "eye_happy_s_R_ctrl", 0.25f);
       setExactPair("eye_scale_u_L_ctrl", "eye_scale_u_R_ctrl", 0.75f);
@@ -391,46 +395,90 @@ inline void CompileMaterialOverrides(const Config& cfg,
       out.push_back(std::move(tint));
     }
     if (prof.heartMatcapEnabled) {
-      MO um;
-      um.shader = "HGRP/CharacterNPR_Eye";
-      um.property = "_UseMatcap";
-      um.character = charId;
-      um.kind = MO::Float;
-      um.op = MO::Set;
-      um.values = {1.f, 0.f, 0.f, 0.f};
-      um.characterOnly = true;
-      out.push_back(std::move(um));
-
-      MO ns;
-      ns.shader = "HGRP/CharacterNPR_Eye";
-      ns.property = "_MatcapNormalScale";
-      ns.character = charId;
-      ns.kind = MO::Float;
-      ns.op = MO::Set;
-      ns.values = {std::clamp(prof.heartMatcapNormalScale, 0.f, 2.f), 0.f, 0.f, 0.f};
-      ns.characterOnly = true;
-      out.push_back(std::move(ns));
-
       const float hi = std::clamp(prof.heartMatcapIntensity, 0.1f, 4.f);
-      MO mc;
-      mc.shader = "HGRP/CharacterNPR_Eye";
-      mc.property = "_MatcapColor";
-      mc.character = charId;
-      mc.kind = MO::Color;
-      mc.op = MO::Set;
-      mc.values = {1.00f * hi, 0.24f * hi, 0.62f * hi, 1.f};
-      mc.characterOnly = true;
-      out.push_back(std::move(mc));
+      if (!prof.heartEyeUseMatcap) {
+        // Default: UV-locked _EmissionMap directly inside the universal (0.50, 0.50) iris UV!
+        // Zero floating, zero side-angle drift on every Endfield character!
+        MO ue;
+        ue.shader = "HGRP/CharacterNPR_Eye";
+        ue.property = "_UseEmission";
+        ue.character = charId;
+        ue.kind = MO::Float;
+        ue.op = MO::Set;
+        ue.values = {1.f, 0.f, 0.f, 0.f};
+        ue.characterOnly = true;
+        out.push_back(std::move(ue));
 
-      MO mt;
-      mt.shader = "HGRP/CharacterNPR_Eye";
-      mt.property = "_MatcapTex";
-      mt.character = charId;
-      mt.kind = MO::Texture;
-      mt.op = MO::Set;
-      mt.texturePath = "procedural:heart_matcap";
-      mt.characterOnly = true;
-      out.push_back(std::move(mt));
+        MO ec;
+        ec.shader = "HGRP/CharacterNPR_Eye";
+        ec.property = "_EmissionColor";
+        ec.character = charId;
+        ec.kind = MO::Color;
+        ec.op = MO::Set;
+        ec.values = {1.f, 1.f, 1.f, 1.f};
+        ec.characterOnly = true;
+        out.push_back(std::move(ec));
+
+        MO eb;
+        eb.shader = "HGRP/CharacterNPR_Eye";
+        eb.property = "_EmissionBrightness";
+        eb.character = charId;
+        eb.kind = MO::Float;
+        eb.op = MO::Set;
+        eb.values = {hi, 0.f, 0.f, 0.f};
+        eb.characterOnly = true;
+        out.push_back(std::move(eb));
+
+        MO em;
+        em.shader = "HGRP/CharacterNPR_Eye";
+        em.property = "_EmissionMap";
+        em.character = charId;
+        em.kind = MO::Texture;
+        em.op = MO::Set;
+        em.texturePath = "procedural:heart_eye_uv";
+        em.characterOnly = true;
+        out.push_back(std::move(em));
+      } else {
+        MO um;
+        um.shader = "HGRP/CharacterNPR_Eye";
+        um.property = "_UseMatcap";
+        um.character = charId;
+        um.kind = MO::Float;
+        um.op = MO::Set;
+        um.values = {1.f, 0.f, 0.f, 0.f};
+        um.characterOnly = true;
+        out.push_back(std::move(um));
+
+        MO ns;
+        ns.shader = "HGRP/CharacterNPR_Eye";
+        ns.property = "_MatcapNormalScale";
+        ns.character = charId;
+        ns.kind = MO::Float;
+        ns.op = MO::Set;
+        ns.values = {std::clamp(prof.heartMatcapNormalScale, 0.f, 2.f), 0.f, 0.f, 0.f};
+        ns.characterOnly = true;
+        out.push_back(std::move(ns));
+
+        MO mc;
+        mc.shader = "HGRP/CharacterNPR_Eye";
+        mc.property = "_MatcapColor";
+        mc.character = charId;
+        mc.kind = MO::Color;
+        mc.op = MO::Set;
+        mc.values = {1.00f * hi, 0.24f * hi, 0.62f * hi, 1.f};
+        mc.characterOnly = true;
+        out.push_back(std::move(mc));
+
+        MO mt;
+        mt.shader = "HGRP/CharacterNPR_Eye";
+        mt.property = "_MatcapTex";
+        mt.character = charId;
+        mt.kind = MO::Texture;
+        mt.op = MO::Set;
+        mt.texturePath = "procedural:heart_matcap";
+        mt.characterOnly = true;
+        out.push_back(std::move(mt));
+      }
     }
   };
   emitProfile("", cfg.global);
@@ -490,6 +538,7 @@ inline Config LoadConfigFile(const std::filesystem::path& path) {
         else if (key == "eye_tint_override") curProf->eyeTintOverride = ParseBool(val, curProf->eyeTintOverride);
         else if (key == "eye_tint_color") curProf->eyeTintColor = EiemGlobalMaterials::ParseVec3(val, curProf->eyeTintColor);
         else if (key == "heart_matcap") curProf->heartMatcapEnabled = ParseBool(val, curProf->heartMatcapEnabled);
+        else if (key == "heart_use_matcap") curProf->heartEyeUseMatcap = ParseBool(val, curProf->heartEyeUseMatcap);
         else if (key == "heart_matcap_intensity") curProf->heartMatcapIntensity = ParseFloat(val, curProf->heartMatcapIntensity);
         else if (key == "heart_matcap_normal_scale") curProf->heartMatcapNormalScale = ParseFloat(val, curProf->heartMatcapNormalScale);
       } else if (sub == "Morphs") {
@@ -518,6 +567,7 @@ inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, c
   ss << "eye_tint_override=" << (prof.eyeTintOverride ? "true" : "false") << "\n";
   ss << "eye_tint_color=" << prof.eyeTintColor[0] << "," << prof.eyeTintColor[1] << "," << prof.eyeTintColor[2] << "\n";
   ss << "heart_matcap=" << (prof.heartMatcapEnabled ? "true" : "false") << "\n";
+  ss << "heart_use_matcap=" << (prof.heartEyeUseMatcap ? "true" : "false") << "\n";
   ss << "heart_matcap_intensity=" << prof.heartMatcapIntensity << "\n";
   ss << "heart_matcap_normal_scale=" << prof.heartMatcapNormalScale << "\n\n";
   if (!prof.morphWeights.empty()) {

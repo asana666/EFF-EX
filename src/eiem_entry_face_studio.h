@@ -58,33 +58,34 @@ std::string ResolveCharacterForCore(void* core) {
     if (!Alive(anim)) return {};
     void* go = Call(R::api.componentGo, anim);
     if (!Alive(go)) return {};
-    // 1. Direct name check
+    // 1. Direct name check (strict chr_<digits>_<code>, skip NPCs)
     auto ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, go)));
-    if (!ch.empty()) return ch;
-    // 2. Walk up parents looking for a tracked root or character-named ancestor
+    if (!ch.empty() && !RuntimeCharacterScanner::IsExcludedNpc(go, {}, ch)) return ch;
+    // 2. Walk up parents looking for a tracked playable root or character-named ancestor
     void* t = Call(R::api.goTransform, go);
     for (int depth = 0; depth < 8 && Alive(t); ++depth) {
       void* pgo = Call(R::api.componentGo, t);
       if (Alive(pgo)) {
         for (const auto& [k, part] : R::liveParts) {
           if (part.part.Get() && part.root.Get() == pgo) {
+            if (RuntimeCharacterScanner::IsNpcPath(part.path)) return {};
             ch = EiemCharacterMods::Character(R::NormalizeAssetPath(part.path));
-            if (!ch.empty()) return ch;
+            if (!ch.empty() && !RuntimeCharacterScanner::IsExcludedNpc(pgo, part.path, ch)) return ch;
           }
         }
         for (const auto& [k, model] : R::liveUIModels) {
           if (model.loader.Get() && model.root.Get() == pgo) {
             ch = EiemCharacterMods::Character(R::NormalizeAssetPath(model.path));
-            if (!ch.empty()) return ch;
+            if (!ch.empty() && !RuntimeCharacterScanner::IsExcludedNpc(pgo, model.path, ch)) return ch;
           }
         }
-        ch = EiemGlobalMaterials::ExtractModelStemCode(String(Call(RuntimeShapes::api.name, pgo)));
-        if (!ch.empty()) return ch;
+        ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, pgo)));
+        if (!ch.empty() && !RuntimeCharacterScanner::IsExcludedNpc(pgo, {}, ch)) return ch;
       }
       t = Call(R::api.parent, t);
     }
-    ch = RuntimeCharacterScanner::ResolveCharacterCodeDeep(go, {});
-    if (!ch.empty()) return ch;
+    ch = RuntimeCharacterScanner::ResolveCharacterCodeDeep(go, {}, false);
+    if (!ch.empty() && !RuntimeCharacterScanner::IsExcludedNpc(go, {}, ch)) return ch;
   } catch (...) {}
   return {};
 }
@@ -315,12 +316,13 @@ void ScanLiveFaces() noexcept {
     catalog->generation = ++catalogGeneration;
     std::map<std::string, EiemFaceStudio::CharacterFaceInfo> byChar;
 
-    // 1. Collect from observed SkeletalMorphCores
+    // 1. Collect from observed SkeletalMorphCores (skip NPCs)
+    RuntimeCharacterScanner::RefreshNpcBlacklist();
     for (auto it = cores.begin(); it != cores.end();) {
       if (!Alive(it->second.core.Get())) { it = cores.erase(it); continue; }
       auto& entry = it->second;
       if (entry.character.empty()) entry.character = ResolveCharacterForCore(it->first);
-      if (!entry.character.empty()) {
+      if (!entry.character.empty() && !RuntimeCharacterScanner::IsExcludedNpc(nullptr, {}, entry.character)) {
         auto& info = byChar[entry.character];
         info.character = entry.character;
         info.hasSkeletalMorph = true;
@@ -329,24 +331,26 @@ void ScanLiveFaces() noexcept {
       ++it;
     }
 
-    // 2. Collect BlendShapes & EmotionShader flags from all live character renderers (including scene scan!)
+    // 2. Collect BlendShapes & EmotionShader flags from all live playable character renderers
     RuntimeCharacterScanner::ScanSceneAnimators(false);
     struct OwnerMeta { Ref root; std::string character; };
     std::unordered_map<void*, OwnerMeta> live;
     const auto add = [&](const Ref& ref, const std::string& path) {
       auto root = ref.Get();
-      if (!Alive(root)) return;
-      std::string ch = RuntimeCharacterScanner::ResolveCharacterCodeDeep(root, path);
-      if (!ch.empty()) live.try_emplace(root, OwnerMeta{ref, std::move(ch)});
+      if (!Alive(root) || RuntimeCharacterScanner::IsNpcPath(path)) return;
+      std::string ch = RuntimeCharacterScanner::ResolveCharacterCodeDeep(root, path, false);
+      if (!ch.empty() && !RuntimeCharacterScanner::IsExcludedNpc(root, path, ch))
+        live.try_emplace(root, OwnerMeta{ref, std::move(ch)});
     };
     for (const auto& [k, part] : R::liveParts) if (part.part.Get()) add(part.root, part.path);
     for (const auto& [k, model] : R::liveUIModels) if (model.loader.Get()) add(model.root, model.path);
     for (const auto& [k, clone] : R::liveControlledClones) add(clone.root, clone.path);
     for (const auto& [k, clone] : R::liveMaterialClones) add(clone.root, clone.path);
     for (const auto& [k, perf] : RuntimeGlobalCloth::performance) add(perf.root, perf.path);
-    for (const auto& [k, model] : R::liveHelperModels) if (model.helper.Get()) add(model.root, {});
     for (const auto& [k, so] : RuntimeCharacterScanner::sceneOwners) {
-      if (Alive(so.root.Get()) && !so.character.empty()) live.try_emplace(so.root.Get(), OwnerMeta{so.root, so.character});
+      if (Alive(so.root.Get()) && !so.character.empty() &&
+          !RuntimeCharacterScanner::IsExcludedNpc(so.root.Get(), {}, so.character))
+        live.try_emplace(so.root.Get(), OwnerMeta{so.root, so.character});
     }
 
     for (const auto& [rootPtr, meta] : live) {
@@ -488,11 +492,10 @@ void Frame() noexcept {
       }
     };
 
-    for (const auto& [k, part] : R::liveParts) if (part.part.Get()) processRoot(part.root.Get(), part.path);
+    for (const auto& [k, part] : R::liveParts) if (part.part.Get() && !RuntimeCharacterScanner::IsNpcPath(part.path)) processRoot(part.root.Get(), part.path);
     for (const auto& [k, model] : R::liveUIModels) if (model.loader.Get()) processRoot(model.root.Get(), model.path);
-    for (const auto& [k, clone] : R::liveControlledClones) processRoot(clone.root.Get(), clone.path);
-    for (const auto& [k, clone] : R::liveMaterialClones) processRoot(clone.root.Get(), clone.path);
-    for (const auto& [k, model] : R::liveHelperModels) if (model.helper.Get()) processRoot(model.root.Get(), {});
+    for (const auto& [k, clone] : R::liveControlledClones) if (!RuntimeCharacterScanner::IsNpcPath(clone.path)) processRoot(clone.root.Get(), clone.path);
+    for (const auto& [k, clone] : R::liveMaterialClones) if (!RuntimeCharacterScanner::IsNpcPath(clone.path)) processRoot(clone.root.Get(), clone.path);
     for (const auto& [k, so] : RuntimeCharacterScanner::sceneOwners) processRoot(so.root.Get(), {});
 
     // Restore deactivated BlendShape channels

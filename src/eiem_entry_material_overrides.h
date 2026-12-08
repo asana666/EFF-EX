@@ -20,8 +20,75 @@ struct ScannerApi {
 } scannerApi;
 
 std::unordered_map<void*, SceneOwner> sceneOwners;
+std::set<void*> knownNpcRoots;
+std::set<std::string> knownNpcCodes;
 int lastSceneScanFrame = -9999;
 uint64_t sceneOwnerRevision = 0;
+
+inline bool IsNpcPath(const std::string& path) {
+  if (path.empty()) return false;
+  const auto low = EiemGlobalMaterials::LowerAscii(path);
+  return low.find("/npc/") != std::string::npos ||
+         low.find("/npcs/") != std::string::npos ||
+         low.find("/enemy/") != std::string::npos ||
+         low.find("/enemies/") != std::string::npos ||
+         low.find("/monster/") != std::string::npos ||
+         low.find("/boss/") != std::string::npos ||
+         low.find("/doodad/") != std::string::npos ||
+         low.find("/interactive/") != std::string::npos;
+}
+
+inline bool IsNpcOrPropName(const std::string& name) {
+  if (name.empty()) return false;
+  const auto low = EiemGlobalMaterials::LowerAscii(name);
+  return low.find("npc_") != std::string::npos ||
+         low.find("_npc") != std::string::npos ||
+         low.rfind("eny_", 0) == 0 ||
+         low.rfind("int_", 0) == 0 ||
+         low.rfind("dyn_", 0) == 0 ||
+         low.rfind("att_widget_", 0) == 0 ||
+         low.rfind("abilityentity_", 0) == 0 ||
+         low.rfind("wpn_", 0) == 0 ||
+         low.rfind("p_", 0) == 0;
+}
+
+inline bool IsKnownPlayableCode(const std::string& code) {
+  return code != "minghe" && EiemGlobalMaterials::KnownCharacterZhName(code) != nullptr;
+}
+
+void RefreshNpcBlacklist() noexcept {
+  namespace R = FullResourceReload;
+  // Prune dead root pointers, keep knownNpcCodes for the session
+  for (auto it = knownNpcRoots.begin(); it != knownNpcRoots.end();) {
+    if (!Alive(*it)) it = knownNpcRoots.erase(it);
+    else ++it;
+  }
+  auto inspect = [&](const Ref& ref, const std::string& path) {
+    if (!IsNpcPath(path)) return;
+    void* root = ref.Get();
+    if (Alive(root)) knownNpcRoots.insert(root);
+    const auto norm = R::NormalizeAssetPath(path);
+    auto ch = EiemCharacterMods::Character(norm);
+    if (ch.empty()) ch = EiemGlobalMaterials::ExtractCharacterCode(norm);
+    if (!ch.empty() && !IsKnownPlayableCode(ch)) knownNpcCodes.insert(std::move(ch));
+  };
+  for (const auto& [k, part] : R::liveParts) if (part.part.Get()) inspect(part.root, part.path);
+  for (const auto& [k, clone] : R::liveControlledClones) inspect(clone.root, clone.path);
+  for (const auto& [k, clone] : R::liveMaterialClones) inspect(clone.root, clone.path);
+}
+
+inline bool IsExcludedNpc(void* root, const std::string& path, const std::string& ch) noexcept {
+  if (IsNpcPath(path)) return true;
+  if (root && knownNpcRoots.count(root)) return true;
+  if (!ch.empty() && (ch == "minghe" || knownNpcCodes.count(ch))) return true;
+  if (Alive(root)) {
+    try {
+      const auto n = String(Call(RuntimeShapes::api.name, root));
+      if (IsNpcOrPropName(n)) return true;
+    } catch (...) {}
+  }
+  return false;
+}
 
 void EnsureScannerApi() noexcept {
   if (scannerApi.initialized) return;
@@ -48,50 +115,63 @@ inline bool LooksLikePreviewName(const std::string& text) {
   return low.find("uimodel") != std::string::npos || low.find("/uimodels/") != std::string::npos;
 }
 
-std::string ResolveCharacterCodeDeep(void* root, const std::string& path) noexcept {
+std::string ResolveCharacterCodeDeep(void* root, const std::string& path, bool allowChildScan = false) noexcept {
   namespace R = FullResourceReload;
   try {
+    if (IsNpcPath(path)) return {};
     if (!path.empty()) {
       const auto norm = R::NormalizeAssetPath(path);
-      if (auto ch = EiemCharacterMods::Character(norm); !ch.empty()) return ch;
-      if (auto ch = EiemGlobalMaterials::ExtractModelStemCode(norm); !ch.empty()) return ch;
+      if (auto ch = EiemCharacterMods::Character(norm); !ch.empty()) {
+        return IsExcludedNpc(root, norm, ch) ? std::string() : ch;
+      }
+      if (auto ch = EiemGlobalMaterials::ExtractCharacterCode(norm); !ch.empty()) {
+        return IsExcludedNpc(root, norm, ch) ? std::string() : ch;
+      }
     }
     if (!Alive(root)) return {};
-    if (auto ch = EiemGlobalMaterials::ExtractModelStemCode(String(Call(RuntimeShapes::api.name, root))); !ch.empty())
-      return ch;
+    const auto rootName = String(Call(RuntimeShapes::api.name, root));
+    if (IsNpcOrPropName(rootName)) return {};
+    if (auto ch = EiemGlobalMaterials::ExtractCharacterCode(rootName); !ch.empty()) {
+      return IsExcludedNpc(root, path, ch) ? std::string() : ch;
+    }
 
-    // Climb up to 3 parent GameObjects in case Animator/Helper sits on a child node under chr_XXXX_...
+    // Climb up to 2 parent GameObjects in case Animator sits on a child node under chr_XXXX_...
     if (R::api.goTransform && R::api.parent && R::api.componentGo) {
       void* t = Call(R::api.goTransform, root);
-      for (int d = 0; d < 3 && Alive(t); ++d) {
+      for (int d = 0; d < 2 && Alive(t); ++d) {
         t = Call(R::api.parent, t);
         if (!Alive(t)) break;
         void* pgo = Call(R::api.componentGo, t);
         if (!Alive(pgo)) break;
-        if (auto ch = EiemGlobalMaterials::ExtractModelStemCode(String(Call(RuntimeShapes::api.name, pgo))); !ch.empty())
-          return ch;
+        const auto pn = String(Call(RuntimeShapes::api.name, pgo));
+        if (IsNpcOrPropName(pn)) return {};
+        if (auto ch = EiemGlobalMaterials::ExtractCharacterCode(pn); !ch.empty()) {
+          return IsExcludedNpc(pgo, path, ch) ? std::string() : ch;
+        }
       }
     }
 
-    // Inspect child Renderers (GameObject name, sharedMesh name, sharedMaterials names)
-    size_t inspected = 0;
-    for (const auto& comp : R::Components(root)) {
-      void* rObj = comp.Get();
-      if (!Alive(rObj) || !RuntimeShapes::RendererKind(rObj)) continue;
-      if (++inspected > 12) break;
-      if (auto ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, rObj))); !ch.empty())
-        return ch;
-      if (void* mesh = RuntimeShapes::SourceMesh(rObj); Alive(mesh)) {
-        if (auto ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, mesh))); !ch.empty())
-          return ch;
-      }
-      if (RuntimeMaterials::api.materials) {
-        auto mats = Ref::Make(Call(RuntimeMaterials::api.materials, rObj), false);
-        if (mats.Get()) {
-          for (auto mat : R::ReferenceArray(mats.Get())) {
-            if (!Alive(mat)) continue;
-            if (auto ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, mat))); !ch.empty())
-              return ch;
+    // Only scan child Renderers when explicitly allowed (known character owner, never arbitrary scene props/platforms!)
+    if (allowChildScan) {
+      size_t inspected = 0;
+      for (const auto& comp : R::Components(root)) {
+        void* rObj = comp.Get();
+        if (!Alive(rObj) || !RuntimeShapes::RendererKind(rObj)) continue;
+        if (++inspected > 12) break;
+        if (auto ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, rObj))); !ch.empty())
+          return IsExcludedNpc(root, path, ch) ? std::string() : ch;
+        if (void* mesh = RuntimeShapes::SourceMesh(rObj); Alive(mesh)) {
+          if (auto ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, mesh))); !ch.empty())
+            return IsExcludedNpc(root, path, ch) ? std::string() : ch;
+        }
+        if (RuntimeMaterials::api.materials) {
+          auto mats = Ref::Make(Call(RuntimeMaterials::api.materials, rObj), false);
+          if (mats.Get()) {
+            for (auto mat : R::ReferenceArray(mats.Get())) {
+              if (!Alive(mat)) continue;
+              if (auto ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, mat))); !ch.empty())
+                return IsExcludedNpc(root, path, ch) ? std::string() : ch;
+            }
           }
         }
       }
@@ -101,8 +181,10 @@ std::string ResolveCharacterCodeDeep(void* root, const std::string& path) noexce
 }
 
 void PruneSceneOwners() noexcept {
+  RefreshNpcBlacklist();
   for (auto it = sceneOwners.begin(); it != sceneOwners.end();) {
-    if (it->second.root.Get() != it->first || !Alive(it->first)) {
+    if (it->second.root.Get() != it->first || !Alive(it->first) ||
+        IsExcludedNpc(it->first, {}, it->second.character)) {
       it = sceneOwners.erase(it);
       ++sceneOwnerRevision;
     } else {
@@ -163,18 +245,18 @@ void ScanSceneAnimators(bool force = false, std::vector<std::string>* unresolved
         if (!isSceneObj) continue;
       }
 
-      // Climb up to 3 parents to anchor on the highest character-named root (e.g. chr_0011_seraph_postmodel)
+      // Climb up to 2 parents to anchor strictly on a chr_<digits>_<code> root (never platforms/props/NPCs!)
       void* anchor = go;
       std::string anchorName = String(Call(RuntimeShapes::api.name, anchor));
       if (R::api.goTransform && R::api.parent) {
         void* t = Call(R::api.goTransform, anchor);
-        for (int d = 0; d < 3 && Alive(t); ++d) {
+        for (int d = 0; d < 2 && Alive(t); ++d) {
           void* pt = Call(R::api.parent, t);
           if (!Alive(pt)) break;
           void* pgo = Call(R::api.componentGo, pt);
           if (!Alive(pgo)) break;
           const auto pn = String(Call(RuntimeShapes::api.name, pgo));
-          if (!EiemGlobalMaterials::ExtractModelStemCode(pn).empty()) {
+          if (!IsNpcOrPropName(pn) && !EiemGlobalMaterials::ExtractCharacterCode(pn).empty()) {
             anchor = pgo;
             anchorName = pn;
           }
@@ -182,9 +264,19 @@ void ScanSceneAnimators(bool force = false, std::vector<std::string>* unresolved
         }
       }
 
-      const auto ch = ResolveCharacterCodeDeep(anchor, {});
+      if (IsNpcOrPropName(anchorName)) continue;
+      const auto ch = ResolveCharacterCodeDeep(anchor, {}, false);
       if (!ch.empty()) {
-        bool preview = LooksLikePreviewName(anchorName) || (R::liveUIModels.count(anchor) != 0);
+        const bool preview = LooksLikePreviewName(anchorName) || (R::liveUIModels.count(anchor) != 0);
+        // Exclude static baked scene NPCs (world chr_* models without "(Clone)" that aren't UI models or tracked playable parts)
+        bool isTrackedPlayable = preview;
+        if (!isTrackedPlayable) {
+          for (const auto& [k, part] : R::liveParts) {
+            if (part.part.Get() && part.root.Get() == anchor && !IsNpcPath(part.path)) { isTrackedPlayable = true; break; }
+          }
+        }
+        if (!isTrackedPlayable && anchorName.find("(Clone)") == std::string::npos) continue;
+
         auto it = sceneOwners.find(anchor);
         if (it == sceneOwners.end() || it->second.character != ch || it->second.isPreview != preview) {
           sceneOwners.insert_or_assign(anchor, SceneOwner{Ref::Make(anchor, true), ch, preview});
@@ -192,7 +284,9 @@ void ScanSceneAnimators(bool force = false, std::vector<std::string>* unresolved
           ++addedOrUpdated;
         }
       } else if (unresolvedOut && unresolvedLogged < 16) {
-        // Record any humanoid Animator whose character code was not recognized for quick diagnostics
+        // Only log unrecognized roots that look like humanoid characters (not VFX/props/weapons!)
+        const auto lowAnchor = EiemGlobalMaterials::LowerAscii(anchorName);
+        if (lowAnchor.find("postmodel") == std::string::npos && lowAnchor.find("uimodel") == std::string::npos) continue;
         bool hasBip = false;
         if (R::api.goTransform && R::api.childCount && R::api.getChild) {
           void* t = Call(R::api.goTransform, anchor);
@@ -203,7 +297,7 @@ void ScanSceneAnimators(bool force = false, std::vector<std::string>* unresolved
             void* c = Call(R::api.getChild, t, a);
             if (!Alive(c)) continue;
             const auto cn = EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name, c)));
-            if (cn == "bip001" || cn == "root") { hasBip = true; break; }
+            if (cn == "bip001") { hasBip = true; break; }
           }
         }
         if (hasBip) {
@@ -445,15 +539,16 @@ void ScanLiveShaders() noexcept {
     const auto collectRoot=[&](const Ref& ref,const std::string& path){
       auto root=ref.Get();
       if(!root||!RuntimeShapes::Alive(root)||!seenRoots.insert(root).second)return;
-      std::string ch=RuntimeCharacterScanner::ResolveCharacterCodeDeep(root,path);
-      if(!ch.empty())detectedChars.insert(ch);
+      if(RuntimeCharacterScanner::IsNpcPath(path))return;
+      std::string ch=RuntimeCharacterScanner::ResolveCharacterCodeDeep(root,path,false);
+      if(ch.empty()||RuntimeCharacterScanner::IsExcludedNpc(root,path,ch))return;
+      detectedChars.insert(ch);
       liveRoots.emplace_back(ref,std::move(ch));
     };
     for(const auto& [key,part]:R::liveParts)if(part.part.Get())collectRoot(part.root,part.path);
     for(const auto& [key,model]:R::liveUIModels)if(model.loader.Get())collectRoot(model.root,model.path);
     for(const auto& [key,clone]:R::liveControlledClones)collectRoot(clone.root,clone.path);
     for(const auto& [key,clone]:R::liveMaterialClones)collectRoot(clone.root,clone.path);
-    for(const auto& [key,model]:R::liveHelperModels)if(model.helper.Get())collectRoot(model.root,{});
     for(const auto& [key,so]:RuntimeCharacterScanner::sceneOwners)collectRoot(so.root,{});
     std::set<void*> seenRenderers;
     std::map<std::string,EiemGlobalMaterials::ShaderInfo> byName;
@@ -657,7 +752,9 @@ void Frame() noexcept {
     std::unordered_map<void*,OwnerInfo> owners;
     const auto add=[&](const Ref& ref,const std::string& path){
       auto root=ref.Get();
-      if(!RuntimeShapes::Alive(root))return;
+      if(!RuntimeShapes::Alive(root)||RuntimeCharacterScanner::IsNpcPath(path))return;
+      const auto resolvedCh=RuntimeCharacterScanner::ResolveCharacterCodeDeep(root,path,false);
+      if(RuntimeCharacterScanner::IsExcludedNpc(root,path,resolvedCh))return;
       auto& info=owners.try_emplace(root,OwnerInfo{ref,{},{},false}).first->second;
       if(!path.empty()){
         const auto norm=R::NormalizeAssetPath(path);
@@ -665,16 +762,15 @@ void Frame() noexcept {
         const auto ch=EiemCharacterMods::Character(norm);
         if(!ch.empty()){info.isCharacter=true;if(info.character.empty())info.character=ch;}
       }
-      if(info.character.empty()){
-        const auto ch=RuntimeCharacterScanner::ResolveCharacterCodeDeep(root,path);
-        if(!ch.empty()){info.character=ch;info.isCharacter=true;}
+      if(info.character.empty()&&!resolvedCh.empty()){
+        info.character=resolvedCh;
+        info.isCharacter=true;
       }
     };
     for(const auto& [key,part]:R::liveParts)if(part.part.Get())add(part.root,part.path);
     for(const auto& [key,model]:R::liveUIModels)if(model.loader.Get())add(model.root,model.path);
     for(const auto& [key,clone]:R::liveControlledClones)add(clone.root,clone.path);
     for(const auto& [key,clone]:R::liveMaterialClones)add(clone.root,clone.path);
-    for(const auto& [key,model]:R::liveHelperModels)if(model.helper.Get())add(model.root,{});
     for(const auto& [key,so]:RuntimeCharacterScanner::sceneOwners)add(so.root,{});
     for(auto it=roots.begin();it!=roots.end();)
       if(!owners.count(it->first))it=roots.erase(it);else ++it;

@@ -873,9 +873,9 @@ void RefreshLiveRigs(bool includeSceneScan = false, std::vector<std::string>* un
 
   const auto add = [&](const Ref& ref, const std::string& path, bool preview) {
     auto root = ref.Get();
-    if (!Alive(root)) return;
-    std::string ch = RuntimeCharacterScanner::ResolveCharacterCodeDeep(root, path);
-    if (ch.empty()) return;
+    if (!Alive(root) || RuntimeCharacterScanner::IsNpcPath(path)) return;
+    std::string ch = RuntimeCharacterScanner::ResolveCharacterCodeDeep(root, path, false);
+    if (ch.empty() || RuntimeCharacterScanner::IsExcludedNpc(root, path, ch)) return;
     auto it = live.find(root);
     if (it == live.end()) live.emplace(root, OwnerMeta{ref, std::move(ch), preview});
     else it->second.isPreview = it->second.isPreview || preview;
@@ -892,9 +892,9 @@ void RefreshLiveRigs(bool includeSceneScan = false, std::vector<std::string>* un
       if (Alive(go)) add(Ref::Make(go, true), {}, false);
     }
   }
-  for (const auto& [k, model] : R::liveHelperModels) if (model.helper.Get()) add(model.root, {}, false);
   for (const auto& [k, so] : RuntimeCharacterScanner::sceneOwners) {
-    if (Alive(so.root.Get()) && !so.character.empty()) {
+    if (Alive(so.root.Get()) && !so.character.empty() &&
+        !RuntimeCharacterScanner::IsExcludedNpc(so.root.Get(), {}, so.character)) {
       auto it = live.find(so.root.Get());
       if (it == live.end()) live.emplace(so.root.Get(), OwnerMeta{so.root, so.character, so.isPreview});
       else it->second.isPreview = it->second.isPreview || so.isPreview;

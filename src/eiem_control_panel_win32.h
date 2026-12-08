@@ -94,7 +94,8 @@ class Window {
   std::string attachNotice;
   ULONGLONG globalScanNoticeUntil=0;
   std::string globalScanNotice;
-  int quickAttachBoneIdx=0,quickAttachModIdx=0;
+  int quickAttachBoneIdx=0,quickAttachModIdx=0,quickAttachCategory=0,quickAttachGameIdx=0;
+  char attachSearchFilter[64]={};
   char newGamePrefabPath[256]="game:assets/beyond/";
   std::string savedCharacter,selectedTab="appearance";
   std::string parameterPackage;
@@ -1595,15 +1596,21 @@ class Window {
     if(!selectedAttachTarget.empty()&&charSeen.insert(selectedAttachTarget).second)charList.push_back(selectedAttachTarget);
 
     bool topChanged=false,profChanged=false;
-    if(ImGui::Checkbox(Localized(u8"启用跨角色挂饰","Enable Global Attachments"),&attachCfg.masterEnabled))topChanged=true;
+    if(ImGui::Checkbox(Localized(u8"启用跨体型挂饰","Enable Global Attachments"),&attachCfg.masterEnabled))topChanged=true;
     ImGui::SameLine();
     if(ImGui::Button(Localized(u8"刷新可用挂饰","Refresh Sources"))){
       store.globalAttachments.RequestScan();
-      attachNotice=Localized(u8"已刷新已安装 Mod 特效与角色列表","Refreshed mod effects and characters");
+      attachNotice=Localized(u8"已刷新实景预设、Mod 特效与角色列表","Refreshed game prefabs, mod effects, and characters");
       attachNoticeUntil=GetTickCount64()+2000;
     }
     ImGui::SameLine();
-    if(ImGui::Button(Localized(u8"复制 INI 规则","Copy INI"))){
+    if(ImGui::Button(Localized(u8"导出预制清单","Dump Prefabs"))){
+      store.globalAttachments.RequestDumpPrefabs();
+      attachNotice=Localized(u8"已导出 eff_prefabs_dump.txt 到插件目录","Exported eff_prefabs_dump.txt to plugin folder");
+      attachNoticeUntil=GetTickCount64()+2500;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"复制 INI","Copy INI"))){
       auto ini=EiemGlobalAttachments::ExportIniRules(attachCfg);
       ImGui::SetClipboardText(ini.c_str());
       attachNotice=Localized(u8"已复制挂饰 INI 规则到剪贴板","Copied attachment INI rules");
@@ -1638,7 +1645,7 @@ class Window {
       ImGui::EndCombo();
     }
     ImGui::SameLine();
-    if(ImGui::Button(Localized(u8"套用至全局","Apply Global"))){
+    if(ImGui::Button(Localized(u8"套用到全局","Apply Global"))){
       if(!selectedAttachTarget.empty()){
         auto it=attachCfg.perChar.find(selectedAttachTarget);
         attachCfg.global=(it!=attachCfg.perChar.end())?it->second:EiemGlobalAttachments::Profile{};
@@ -1656,9 +1663,13 @@ class Window {
       topChanged=true;
     }
     if(catalog){
-      ImGui::TextDisabled(Localized(u8"可用 Mod 特效/挂饰=%zu · 当前已挂载实例=%zu",
-        "Available Mod Prefabs=%zu · Live Mounted=%zu"),
-        catalog->modEffects.size(),catalog->activeMounted);
+      ImGui::TextDisabled(Localized(u8"已生效挂载=%zu · 加载中=%zu · 可选游戏预制=%zu · Mod特效=%zu",
+        "Live Mounted=%zu · Pending=%zu · Game Prefabs=%zu · Mod VFX=%zu"),
+        catalog->activeMounted,catalog->pendingCount,catalog->gamePrefabs.size(),catalog->modEffects.size());
+      if(catalog->failedCount>0&&!catalog->lastError.empty()){
+        ImGui::TextColored({1.f,0.58f,0.38f,1.f},Localized(u8"加载失败(%zu): %s","Failed(%zu): %s"),
+          catalog->failedCount,catalog->lastError.c_str());
+      }
     }
     if(!attachNotice.empty()&&GetTickCount64()<attachNoticeUntil){
       ImGui::TextColored({0.45f,0.92f,0.62f,1.f},"%s",attachNotice.c_str());
@@ -1670,16 +1681,88 @@ class Window {
     else if(auto it=attachCfg.perChar.find(selectedAttachTarget);it!=attachCfg.perChar.end())workProf=it->second;
     bool& changed=profChanged;
 
-    // Quick add section
-    static const char* kCommonBones[]={
-      "**/Bip001_Head","**/Bip001_Spine2","**/Bip001_Pelvis","**/Bip001_Neck",
-      "**/Bip001_L_Hand","**/Bip001_R_Hand","**/Bip001"
+    // Quick add section: Bone selector
+    struct BonePreset{const char* path;const char* zh;const char* en;};
+    static const BonePreset kCommonBones[]={
+      {"**/Bip001_Head",       u8"头顶 (Bip001_Head)",       "Head (Bip001_Head)"},
+      {"**/Bip001_Spine2",     u8"背部/胸口 (Bip001_Spine2)","Back/Chest (Bip001_Spine2)"},
+      {"**/Bip001_Pelvis",     u8"腰部/骨盆 (Bip001_Pelvis)","Waist/Pelvis (Bip001_Pelvis)"},
+      {"**/Bip001_Neck",       u8"颈部 (Bip001_Neck)",       "Neck (Bip001_Neck)"},
+      {"**/Bip001_L_Hand",     u8"左手 (Bip001_L_Hand)",     "Left Hand (Bip001_L_Hand)"},
+      {"**/Bip001_R_Hand",     u8"右手 (Bip001_R_Hand)",     "Right Hand (Bip001_R_Hand)"},
+      {"**/Bip001_L_Clavicle", u8"左肩 (Bip001_L_Clavicle)", "Left Shoulder (Bip001_L_Clavicle)"},
+      {"**/Bip001_R_Clavicle", u8"右肩 (Bip001_R_Clavicle)", "Right Shoulder (Bip001_R_Clavicle)"},
+      {"**/Bip001",            u8"脚底/根骨 (Bip001)",        "Root (Bip001)"},
     };
-    ImGui::SetNextItemWidth(200);
-    ImGui::Combo(Localized(u8"挂点骨骼","Mount Bone"),&quickAttachBoneIdx,kCommonBones,IM_ARRAYSIZE(kCommonBones));
+    if(quickAttachBoneIdx<0||quickAttachBoneIdx>=IM_ARRAYSIZE(kCommonBones))quickAttachBoneIdx=0;
+    ImGui::SetNextItemWidth(250);
+    if(ImGui::BeginCombo(Localized(u8"挂点骨骼","Mount Bone"),
+        Localized(kCommonBones[quickAttachBoneIdx].zh,kCommonBones[quickAttachBoneIdx].en))){
+      for(int i=0;i<IM_ARRAYSIZE(kCommonBones);++i){
+        if(ImGui::Selectable(Localized(kCommonBones[i].zh,kCommonBones[i].en),i==quickAttachBoneIdx)){
+          quickAttachBoneIdx=i;
+        }
+      }
+      ImGui::EndCombo();
+    }
+
+    // 1) Discovered & Curated Game Prefab Picker
+    if(catalog&&!catalog->gamePrefabs.empty()){
+      static const char* kCatZh[]={u8"全部",u8"推荐预设",u8"武器/道具",u8"特效/光环",u8"场景/装饰",u8"角色模型"};
+      static const char* kCatEn[]={"All","Presets","Weapons/Props","VFX/Aura","Decor","Characters"};
+      ImGui::SetNextItemWidth(120);
+      ImGui::Combo("##attach-cat",&quickAttachCategory,english?kCatEn:kCatZh,6);
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(-1);
+      ImGui::InputTextWithHint("##attach-search",Localized(u8"搜索预制关键词 (如 bird / sword / level_up)","Filter prefabs..."),
+        attachSearchFilter,sizeof(attachSearchFilter));
+
+      const auto qLower=EiemGlobalMaterials::LowerAscii(attachSearchFilter);
+      std::vector<int> filtered;
+      filtered.reserve(catalog->gamePrefabs.size());
+      for(int i=0;i<int(catalog->gamePrefabs.size());++i){
+        const auto& opt=catalog->gamePrefabs[size_t(i)];
+        if(quickAttachCategory>0&&opt.category!=quickAttachCategory)continue;
+        if(!qLower.empty()){
+          auto dLow=EiemGlobalMaterials::LowerAscii(opt.display);
+          auto kLow=EiemGlobalMaterials::LowerAscii(opt.sourceKey);
+          if(dLow.find(qLower)==dLow.npos&&kLow.find(qLower)==kLow.npos)continue;
+        }
+        filtered.push_back(i);
+      }
+      if(!filtered.empty()){
+        if(quickAttachGameIdx<0||quickAttachGameIdx>=int(filtered.size()))quickAttachGameIdx=0;
+        const auto& curOpt=catalog->gamePrefabs[size_t(filtered[size_t(quickAttachGameIdx)])];
+        ImGui::SetNextItemWidth(-128);
+        if(ImGui::BeginCombo("##game-prefab-pick",curOpt.display.c_str())){
+          for(int fi=0;fi<int(filtered.size());++fi){
+            const auto& opt=catalog->gamePrefabs[size_t(filtered[size_t(fi)])];
+            if(ImGui::Selectable(opt.display.c_str(),fi==quickAttachGameIdx))quickAttachGameIdx=fi;
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",opt.sourceKey.c_str());
+          }
+          ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"+ 挂载选中预设","+ Mount Pick"))){
+          EiemGlobalAttachments::AttachRule r;
+          r.enabled=true;
+          r.label=curOpt.display;
+          r.bonePath=kCommonBones[quickAttachBoneIdx].path;
+          r.source=curOpt.sourceKey;
+          workProf.rules.push_back(std::move(r));
+          changed=true;
+          attachNotice=Localized(u8"已添加挂饰，正在异步加载预设...","Added attachment, loading prefab...");
+          attachNoticeUntil=GetTickCount64()+2200;
+        }
+      }else{
+        ImGui::TextDisabled(Localized(u8"无匹配预制，请清空搜索词或切换分类","No matching prefabs"));
+      }
+    }
+
+    // 2) Installed Mod Effect Picker (if any)
     if(catalog&&!catalog->modEffects.empty()){
       if(quickAttachModIdx<0||quickAttachModIdx>=int(catalog->modEffects.size()))quickAttachModIdx=0;
-      ImGui::SetNextItemWidth(-120);
+      ImGui::SetNextItemWidth(-128);
       if(ImGui::BeginCombo("##mod-eff-pick",catalog->modEffects[size_t(quickAttachModIdx)].display.c_str())){
         for(int i=0;i<int(catalog->modEffects.size());++i){
           if(ImGui::Selectable(catalog->modEffects[size_t(i)].display.c_str(),i==quickAttachModIdx))quickAttachModIdx=i;
@@ -1691,22 +1774,30 @@ class Window {
         EiemGlobalAttachments::AttachRule r;
         r.enabled=true;
         r.label=catalog->modEffects[size_t(quickAttachModIdx)].display;
-        r.bonePath=kCommonBones[quickAttachBoneIdx];
+        r.bonePath=kCommonBones[quickAttachBoneIdx].path;
         r.source=catalog->modEffects[size_t(quickAttachModIdx)].sourceKey;
         workProf.rules.push_back(std::move(r));
         changed=true;
       }
     }
-    ImGui::SetNextItemWidth(-120);
-    ImGui::InputTextWithHint("##game-prefab-add",Localized(u8"game:assets/.../*.prefab","game:assets/.../*.prefab"),newGamePrefabPath,sizeof(newGamePrefabPath));
+
+    // 3) Manual path input (power users)
+    ImGui::SetNextItemWidth(-128);
+    ImGui::InputTextWithHint("##game-prefab-add",Localized(u8"手动路径 game:assets/.../*.prefab","Manual game:assets/.../*.prefab"),newGamePrefabPath,sizeof(newGamePrefabPath));
     ImGui::SameLine();
-    if(ImGui::Button(Localized(u8"+ 挂载原版预设","+ Mount Game"))){
-      EiemGlobalAttachments::AttachRule r;
-      r.enabled=true;
-      r.bonePath=kCommonBones[quickAttachBoneIdx];
-      r.source=newGamePrefabPath;
-      workProf.rules.push_back(std::move(r));
-      changed=true;
+    if(ImGui::Button(Localized(u8"+ 手动挂载","+ Mount Path"))){
+      std::string src=EiemGlobalMaterials::TrimLine(newGamePrefabPath);
+      if(!EiemGlobalAttachments::IsValidGamePrefabSource(src)&&!EiemGlobalAttachments::IsValidModEffectSource(src)){
+        attachNotice=Localized(u8"路径无效：需以 game:assets/ 开头并以 .prefab 结尾","Invalid path: must start with game:assets/ and end with .prefab");
+        attachNoticeUntil=GetTickCount64()+3000;
+      }else{
+        EiemGlobalAttachments::AttachRule r;
+        r.enabled=true;
+        r.bonePath=kCommonBones[quickAttachBoneIdx].path;
+        r.source=std::move(src);
+        workProf.rules.push_back(std::move(r));
+        changed=true;
+      }
     }
 
     ImGui::SeparatorText(Localized(u8"已配置的骨骼挂饰","Configured Bone Attachments"));
@@ -1716,7 +1807,16 @@ class Window {
       ImGui::PushID(i);
       if(ImGui::Checkbox("##en",&r.enabled))changed=true;
       ImGui::SameLine();
-      ImGui::Text("%s",r.label.empty()?r.source.c_str():r.label.c_str());
+      const bool validSrc=EiemGlobalAttachments::IsValidGamePrefabSource(r.source)||EiemGlobalAttachments::IsValidModEffectSource(r.source);
+      if(!validSrc){
+        ImGui::TextColored({1.f,0.45f,0.45f,1.f},Localized(u8"[无效路径] %s","[Invalid] %s"),r.label.empty()?r.source.c_str():r.label.c_str());
+      }else{
+        ImGui::Text("%s",r.label.empty()?r.source.c_str():r.label.c_str());
+      }
+      ImGui::SameLine();
+      if(ImGui::SmallButton(Localized(u8"重置坐标","Reset TRS"))){
+        r.position={0.f,0.f,0.f};r.rotation={0.f,0.f,0.f};r.scale={1.f,1.f,1.f};changed=true;
+      }
       ImGui::SameLine();
       if(ImGui::SmallButton("X"))removeIdx=i;
       char bBuf[192]={},sBuf[256]={};

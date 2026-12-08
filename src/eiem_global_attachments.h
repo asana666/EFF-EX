@@ -17,6 +17,19 @@
 
 namespace EiemGlobalAttachments {
 
+inline bool IsValidGamePrefabSource(const std::string& src) {
+  if (src.rfind("game:assets/", 0) != 0) return false;
+  if (src.size() <= 19) return false; // "game:assets/" (12) + ".prefab" (7)
+  const auto lower = EiemGlobalMaterials::LowerAscii(src);
+  return lower.size() > 7 && lower.compare(lower.size() - 7, 7, ".prefab") == 0;
+}
+
+inline bool IsValidModEffectSource(const std::string& src) {
+  if (src.rfind("mod:", 0) != 0) return false;
+  const auto slash = src.find('/', 4);
+  return slash != src.npos && slash > 4 && slash + 1 < src.size();
+}
+
 struct AttachRule {
   bool enabled = true;
   std::string label;
@@ -28,8 +41,8 @@ struct AttachRule {
   bool uniformScale = true;
 
   bool Valid() const {
-    return enabled && !bonePath.empty() && !source.empty() &&
-           (source.rfind("mod:", 0) == 0 || source.rfind("game:assets/", 0) == 0);
+    return enabled && !bonePath.empty() &&
+           (IsValidModEffectSource(source) || IsValidGamePrefabSource(source));
   }
   bool operator==(const AttachRule& o) const {
     return enabled == o.enabled && label == o.label && bonePath == o.bonePath &&
@@ -72,11 +85,23 @@ struct ModEffectOption {
   std::string display;   // "<pkg> :: <eff>"
 };
 
+// Category values for discovered/preset native game prefabs:
+// 1 = Curated Verified Preset, 2 = Weapon / Prop, 3 = VFX / Aura, 4 = Decor / Bird / Lamp, 5 = Character / Model
+struct GamePrefabOption {
+  std::string sourceKey; // "game:assets/.../*.prefab"
+  std::string display;   // concise UI label
+  int category = 3;
+};
+
 struct Catalog {
   uint64_t generation = 0;
   std::vector<std::string> detectedCharacters;
   std::vector<ModEffectOption> modEffects;
+  std::vector<GamePrefabOption> gamePrefabs;
   size_t activeMounted = 0;
+  size_t pendingCount = 0;
+  size_t failedCount = 0;
+  std::string lastError;
 };
 
 inline Config LoadConfigFile(const std::filesystem::path& path) {
@@ -213,6 +238,7 @@ public:
   std::filesystem::path configPath;
   std::atomic<uint64_t> revision{1};
   std::atomic<bool> scanRequested{false};
+  std::atomic<bool> dumpPrefabsRequested{false};
 
   void Init(const std::filesystem::path& path) {
     std::lock_guard<std::mutex> lock(mutex);
@@ -249,6 +275,9 @@ public:
   }
   void RequestScan() noexcept {
     scanRequested.store(true, std::memory_order_release);
+  }
+  void RequestDumpPrefabs() noexcept {
+    dumpPrefabsRequested.store(true, std::memory_order_release);
   }
 };
 

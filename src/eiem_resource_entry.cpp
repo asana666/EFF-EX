@@ -1329,6 +1329,7 @@ void *__fastcall StreamAsync(void *input, uint32_t crc, uint32_t bufferSize,
 #include "eiem_native_bundle_loader.h"
 #include "eiem_entry_bundle_dependencies.h"
 void CompleteRuleInput(void* request,void* bundle){NativeBundle::CompleteMemory(request,bundle,true);}
+namespace RuntimeGlobalAttachments { void RecordDiscoveredPrefab(const std::string& path) noexcept; }
 #include "eiem_entry_full_resource_reload.h"
 #include "eiem_entry_physics_runtime.h"
 #if defined(EIEM_DEMAND_LOADING_PROBE)

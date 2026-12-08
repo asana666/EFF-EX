@@ -191,6 +191,7 @@ void SyncConfigIfNeeded() {
   if (!hidden && cachedConfig.masterEnabled) {
     auto inspect = [&](const EiemFaceStudio::Profile& p) {
       if (!p.enabled) return;
+      if (p.eyeHighlightOverride && !EiemGlobalMaterials::Nearly(p.eyeHighlightEnable, 1.f)) anyMorphConfigured = true;
       for (const auto& [k, v] : p.morphWeights) if (std::fabs(v) > 1e-4f) { anyMorphConfigured = true; break; }
       for (const auto& [k, v] : p.blendShapes) if (std::fabs(v) > 1e-3f) { anyShapeConfigured = true; break; }
     };
@@ -235,7 +236,9 @@ void OnFaceUpdated(void* core) noexcept {
     }
 
     const auto* prof = ResolveProfileFor(entry.character);
-    if (!prof || !prof->enabled || prof->morphWeights.empty()) {
+    const bool wantHighlightBones = prof && prof->enabled && prof->eyeHighlightOverride &&
+                                    !EiemGlobalMaterials::Nearly(prof->eyeHighlightEnable, 1.f);
+    if (!prof || !prof->enabled || (prof->morphWeights.empty() && !wantHighlightBones)) {
       if (entry.appliedLastFrame) RestoreCoreBones(entry, core);
       return;
     }
@@ -245,10 +248,10 @@ void OnFaceUpdated(void* core) noexcept {
 
     // Accumulate blended offsets only for bones touched by non-zero active controls
     std::map<int, FaceOffset> blendedByBone;
-    for (const auto& [ctrlName, weight] : prof->morphWeights) {
-      if (std::fabs(weight) <= 1e-4f) continue;
+    auto accumulateCtrl = [&](const std::string& ctrlName, float weight) {
+      if (std::fabs(weight) <= 1e-4f) return;
       auto cit = entry.controlOffsets.find(ctrlName);
-      if (cit == entry.controlOffsets.end()) continue;
+      if (cit == entry.controlOffsets.end()) return;
       for (const auto& [boneId, off] : cit->second) {
         auto& b = blendedByBone[boneId];
         for (size_t a = 0; a < 3; ++a) {
@@ -256,6 +259,22 @@ void OnFaceUpdated(void* core) noexcept {
           b.rotation[a] += off.rotation[a] * weight;
           b.scale[a] += off.scale[a] * weight;
         }
+      }
+    };
+    for (const auto& [ctrlName, weight] : prof->morphWeights) {
+      accumulateCtrl(ctrlName, weight);
+    }
+    // Drive real 3D eye highlight mesh bones when eyeHighlightOverride is active
+    // (unless the user already manually set eye_highlighscale_* in morphWeights!)
+    if (wantHighlightBones) {
+      if (prof->eyeHighlightEnable < 1.f) {
+        const float shrink = std::clamp(1.f - prof->eyeHighlightEnable, 0.f, 1.f);
+        if (!prof->morphWeights.count("eye_highlighscale_d_L_ctrl")) accumulateCtrl("eye_highlighscale_d_L_ctrl", shrink);
+        if (!prof->morphWeights.count("eye_highlighscale_d_R_ctrl")) accumulateCtrl("eye_highlighscale_d_R_ctrl", shrink);
+      } else {
+        const float grow = std::clamp((prof->eyeHighlightEnable - 1.f) * 1.4f, 0.f, 2.f);
+        if (!prof->morphWeights.count("eye_highlighscale_u_L_ctrl")) accumulateCtrl("eye_highlighscale_u_L_ctrl", grow);
+        if (!prof->morphWeights.count("eye_highlighscale_u_R_ctrl")) accumulateCtrl("eye_highlighscale_u_R_ctrl", grow);
       }
     }
     if (blendedByBone.empty()) {

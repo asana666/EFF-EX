@@ -526,31 +526,31 @@ Ref CreateProceduralHeartMatcapTexture(){
   std::vector<unsigned char> rgba(size_t(kSize)*size_t(kSize)*4,0);
   for(int py=0;py<kSize;++py){
    for(int px=0;px<kSize;++px){
-    // Center at (0.5, 0.5) where view-space iris normal points toward camera; slight upward shift for anime eye center
+    // Flip V vertically so the heart is upright (two lobes at TOP, sharp point at BOTTOM) in HGRP/CharacterNPR_Eye MatCap!
     const float u=(float(px)+0.5f)/float(kSize)*2.f-1.f;
     const float v=(float(py)+0.5f)/float(kSize)*2.f-1.f;
-    const float x=u/0.28f;
-    const float y=(v-0.02f)/0.28f;
+    const float x=u/0.30f;
+    const float y=-(v+0.02f)/0.30f;
+    // Classic anime heart curve with crisp cleft & pointed bottom (tight AA edge, no hazy bloom blob)
     const float a=x*x+y*y-1.f;
     const float f=a*a*a-x*x*y*y*y;
-    // Approximate SDF magnitude via gradient for crisp anti-aliased edge
     const float gx=6.f*x*a*a-2.f*x*y*y*y;
     const float gy=6.f*y*a*a-3.f*x*x*y*y;
     const float grad=std::sqrt(gx*gx+gy*gy)+1e-4f;
     const float sd=f/grad; // <0 inside heart, >0 outside
     float alpha=0.f,core=0.f;
     if(sd<0.f){
-     alpha=1.f;
-     core=std::clamp(-sd/0.35f,0.f,1.f);
-    }else if(sd<0.16f){
-     const float t=1.f-sd/0.16f;
-     alpha=t*t*0.75f;
+     alpha=std::clamp(-sd/0.05f,0.f,1.f);
+     core=std::clamp(-sd/0.45f,0.f,1.f);
+    }else if(sd<0.045f){
+     const float t=1.f-sd/0.045f;
+     alpha=t*t*0.35f;
     }
     if(alpha>0.002f){
-     // Vivid magenta-pink rim -> soft pink-white glowing heart center
-     const float r=std::clamp(1.00f*alpha,0.f,1.f);
-     const float g=std::clamp((0.28f+0.62f*core)*alpha,0.f,1.f);
-     const float b=std::clamp((0.68f+0.30f*core)*alpha,0.f,1.f);
+     // Crisp rose-magenta rim with softer pastel pink center (avoids HDR bloom washout so heart stays embedded & sharp!)
+     const float r=std::clamp((0.88f+0.12f*core)*alpha,0.f,1.f);
+     const float g=std::clamp((0.18f+0.42f*core)*alpha,0.f,1.f);
+     const float b=std::clamp((0.52f+0.34f*core)*alpha,0.f,1.f);
      const size_t idx=(size_t(py)*size_t(kSize)+size_t(px))*4;
      rgba[idx+0]=static_cast<unsigned char>(std::lround(r*255.f));
      rgba[idx+1]=static_cast<unsigned char>(std::lround(g*255.f));

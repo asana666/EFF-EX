@@ -1452,18 +1452,26 @@ class Window {
           if(workProf.heartMatcapEnabled)workProf.enabled=true;
           changed=true;
         }
-        if(ImGui::Checkbox(Localized(u8"覆写瞳孔高光 (_EyeHighLight)","Override Eye Highlight"),&workProf.eyeHighlightOverride)){
+        if(workProf.heartMatcapEnabled){
+          if(ImGui::SliderFloat(Localized(u8"爱心亮度 (低值更内嵌、高值更发光)","Heart Intensity (lower=embedded)"),&workProf.heartMatcapIntensity,0.2f,3.0f,"%.2f")){
+            workProf.enabled=true;changed=true;
+          }
+          if(ImGui::SliderFloat(Localized(u8"爱心贴合度 (_MatcapNormalScale)","Heart Fit (_MatcapNormalScale)"),&workProf.heartMatcapNormalScale,0.0f,1.5f,"%.2f")){
+            workProf.enabled=true;changed=true;
+          }
+        }
+        if(ImGui::Checkbox(Localized(u8"覆写瞳孔高光 (3D高光骨 + Shader)","Override Eye Highlight (3D Bone + Shader)"),&workProf.eyeHighlightOverride)){
           if(workProf.eyeHighlightOverride)workProf.enabled=true;
           changed=true;
         }
         if(workProf.eyeHighlightOverride){
-          if(ImGui::SliderFloat(Localized(u8"瞳光开关 (0=失神 / 1=开启)","Eye Highlight (0=Off / 1=On)"),&workProf.eyeHighlightEnable,0.f,1.f,"%.2f")){
+          if(ImGui::SliderFloat(Localized(u8"高光大小/开关 (0=完全失神 / 1=原版 / 2=放大)","Highlight Size (0=Dead / 1=Native / 2=Big)"),&workProf.eyeHighlightEnable,0.f,2.f,"%.2f")){
             workProf.enabled=true;changed=true;
           }
-          if(ImGui::SliderFloat(Localized(u8"瞳光亮度倍率","Highlight Boost"),&workProf.eyeHighlightBoost,0.f,4.f,"%.2fx")){
+          if(ImGui::SliderFloat(Localized(u8"高光亮度倍率","Highlight Boost"),&workProf.eyeHighlightBoost,0.f,4.f,"%.2fx")){
             workProf.enabled=true;changed=true;
           }
-          if(ImGui::ColorEdit3(Localized(u8"瞳光染色 (_EyeHighLightColor)","Highlight Tint"),workProf.eyeHighlightTint.data())){
+          if(ImGui::ColorEdit3(Localized(u8"高光染色 (_EyeHighLightColor)","Highlight Tint"),workProf.eyeHighlightTint.data())){
             workProf.enabled=true;changed=true;
           }
         }

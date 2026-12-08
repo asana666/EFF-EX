@@ -43,12 +43,14 @@ struct Profile {
 
   // Eye highlight, tint & procedural heart matcap override (HGRP/CharacterNPR_Eye)
   bool eyeHighlightOverride = false;
-  float eyeHighlightEnable = 1.f; // 0 = dim/dull eyes, 1 = normal/bright
+  float eyeHighlightEnable = 1.f; // 0 = 失神 (shrinks 3D highlight bone + dims shader), 1 = native, 2 = enlarged bright
   float eyeHighlightBoost = 1.f;  // multiplies _EyeHighLightColor
   std::array<float, 3> eyeHighlightTint{1.f, 1.f, 1.f};
   bool eyeTintOverride = false;
   std::array<float, 3> eyeTintColor{1.f, 1.f, 1.f};
   bool heartMatcapEnabled = false;
+  float heartMatcapIntensity = 1.25f;
+  float heartMatcapNormalScale = 0.45f;
 
   // SkeletalMorphCore facial rig weights (-0.5 .. 2.5)
   std::map<std::string, float> morphWeights;
@@ -78,6 +80,8 @@ struct Profile {
            eyeTintOverride == o.eyeTintOverride &&
            eyeTintColor == o.eyeTintColor &&
            heartMatcapEnabled == o.heartMatcapEnabled &&
+           heartMatcapIntensity == o.heartMatcapIntensity &&
+           heartMatcapNormalScale == o.heartMatcapNormalScale &&
            morphWeights == o.morphWeights && blendShapes == o.blendShapes;
   }
 };
@@ -133,6 +137,8 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
   prof.eyeTintOverride = false;
   prof.eyeTintColor = {1.f, 1.f, 1.f};
   prof.heartMatcapEnabled = false;
+  prof.heartMatcapIntensity = 1.25f;
+  prof.heartMatcapNormalScale = 0.45f;
 
   if (preset == Preset::None) {
     prof.enabled = false;
@@ -237,22 +243,22 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
       break;
 
     case Preset::HeartEye:
-      // Verified live: _EmotionIndex=2 is PINK BLUSH!
-      // Eyes WIDE OPEN (do NOT use eye_favour_a=0.85 which shuts eyes!)
-      // + procedural Heart MatCap projected onto HGRP/CharacterNPR_Eye + pink highlight glow + dilated pupils!
+      // Upright embedded Heart MatCap inside iris + pink blush (_EmotionIndex=2)
+      // Keep 3D highlight subtle white (NOT neon pink!) so only the heart stands out cleanly!
       prof.emotionMapEnabled = true;
       prof.emotionIndex = 2.f;
       prof.emotionBlend = 0.95f;
       prof.eyeHighlightOverride = true;
-      prof.eyeHighlightEnable = 1.f;
-      prof.eyeHighlightBoost = 2.6f;
-      prof.eyeHighlightTint = {1.50f, 0.35f, 0.90f};
+      prof.eyeHighlightEnable = 0.65f;
+      prof.eyeHighlightBoost = 0.85f;
+      prof.eyeHighlightTint = {1.0f, 0.92f, 0.96f};
       prof.eyeTintOverride = true;
-      prof.eyeTintColor = {1.25f, 0.85f, 1.12f};
+      prof.eyeTintColor = {1.12f, 0.92f, 1.06f};
       prof.heartMatcapEnabled = true;
+      prof.heartMatcapIntensity = 1.25f;
+      prof.heartMatcapNormalScale = 0.45f;
       setExactPair("eye_happy_s_L_ctrl", "eye_happy_s_R_ctrl", 0.25f);
-      setExactPair("eye_scale_u_L_ctrl", "eye_scale_u_R_ctrl", 0.85f);
-      setExactPair("eye_highlighscale_u_L_ctrl", "eye_highlighscale_u_R_ctrl", 1.35f);
+      setExactPair("eye_scale_u_L_ctrl", "eye_scale_u_R_ctrl", 0.75f);
       if (!setExactPair("brow_shy_a_L_ctrl", "brow_shy_a_R_ctrl", 0.55f))
         matchMorph({"brow_"}, {"shy", "favour"}, 0.55f, 2);
       if (!setExactMorph("mouth_favour_a_ctrl", 0.70f))
@@ -353,13 +359,14 @@ inline void CompileMaterialOverrides(const Config& cfg,
       en.character = charId;
       en.kind = MO::Float;
       en.op = MO::Set;
-      en.values = {prof.eyeHighlightEnable, 0.f, 0.f, 0.f};
+      en.values = {prof.eyeHighlightEnable > 0.05f ? 1.f : 0.f, 0.f, 0.f, 0.f};
       en.characterOnly = true;
       out.push_back(std::move(en));
 
-      const float mr = prof.eyeHighlightBoost * prof.eyeHighlightTint[0];
-      const float mg = prof.eyeHighlightBoost * prof.eyeHighlightTint[1];
-      const float mb = prof.eyeHighlightBoost * prof.eyeHighlightTint[2];
+      const float levelScale = std::clamp(prof.eyeHighlightEnable, 0.f, 2.f);
+      const float mr = levelScale * prof.eyeHighlightBoost * prof.eyeHighlightTint[0];
+      const float mg = levelScale * prof.eyeHighlightBoost * prof.eyeHighlightTint[1];
+      const float mb = levelScale * prof.eyeHighlightBoost * prof.eyeHighlightTint[2];
       if (!EiemGlobalMaterials::Nearly(mr, 1.f) || !EiemGlobalMaterials::Nearly(mg, 1.f) || !EiemGlobalMaterials::Nearly(mb, 1.f)) {
         MO col;
         col.shader = "HGRP/CharacterNPR_Eye";
@@ -400,17 +407,18 @@ inline void CompileMaterialOverrides(const Config& cfg,
       ns.character = charId;
       ns.kind = MO::Float;
       ns.op = MO::Set;
-      ns.values = {1.f, 0.f, 0.f, 0.f};
+      ns.values = {std::clamp(prof.heartMatcapNormalScale, 0.f, 2.f), 0.f, 0.f, 0.f};
       ns.characterOnly = true;
       out.push_back(std::move(ns));
 
+      const float hi = std::clamp(prof.heartMatcapIntensity, 0.1f, 4.f);
       MO mc;
       mc.shader = "HGRP/CharacterNPR_Eye";
       mc.property = "_MatcapColor";
       mc.character = charId;
       mc.kind = MO::Color;
       mc.op = MO::Set;
-      mc.values = {2.6f, 0.45f, 1.35f, 1.f};
+      mc.values = {1.00f * hi, 0.24f * hi, 0.62f * hi, 1.f};
       mc.characterOnly = true;
       out.push_back(std::move(mc));
 
@@ -482,6 +490,8 @@ inline Config LoadConfigFile(const std::filesystem::path& path) {
         else if (key == "eye_tint_override") curProf->eyeTintOverride = ParseBool(val, curProf->eyeTintOverride);
         else if (key == "eye_tint_color") curProf->eyeTintColor = EiemGlobalMaterials::ParseVec3(val, curProf->eyeTintColor);
         else if (key == "heart_matcap") curProf->heartMatcapEnabled = ParseBool(val, curProf->heartMatcapEnabled);
+        else if (key == "heart_matcap_intensity") curProf->heartMatcapIntensity = ParseFloat(val, curProf->heartMatcapIntensity);
+        else if (key == "heart_matcap_normal_scale") curProf->heartMatcapNormalScale = ParseFloat(val, curProf->heartMatcapNormalScale);
       } else if (sub == "Morphs") {
         const float w = ParseFloat(val, 0.f);
         if (std::fabs(w) > 1e-4f) curProf->morphWeights[key] = w;
@@ -507,7 +517,9 @@ inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, c
   ss << "eye_highlight_tint=" << prof.eyeHighlightTint[0] << "," << prof.eyeHighlightTint[1] << "," << prof.eyeHighlightTint[2] << "\n";
   ss << "eye_tint_override=" << (prof.eyeTintOverride ? "true" : "false") << "\n";
   ss << "eye_tint_color=" << prof.eyeTintColor[0] << "," << prof.eyeTintColor[1] << "," << prof.eyeTintColor[2] << "\n";
-  ss << "heart_matcap=" << (prof.heartMatcapEnabled ? "true" : "false") << "\n\n";
+  ss << "heart_matcap=" << (prof.heartMatcapEnabled ? "true" : "false") << "\n";
+  ss << "heart_matcap_intensity=" << prof.heartMatcapIntensity << "\n";
+  ss << "heart_matcap_normal_scale=" << prof.heartMatcapNormalScale << "\n\n";
   if (!prof.morphWeights.empty()) {
     ss << "[" << prefix << "Morphs]\n";
     for (const auto& [k, v] : prof.morphWeights) {

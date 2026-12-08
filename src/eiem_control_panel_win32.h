@@ -1448,21 +1448,31 @@ class Window {
           }
         }
         ImGui::Separator();
-        if(ImGui::Checkbox(Localized(u8"爱心眼 (UV 锁瞳 _EmissionMap，侧面不漂移)","Heart-Eye (UV-Locked _EmissionMap)"),&workProf.heartMatcapEnabled)){
+        if(ImGui::Checkbox(Localized(u8"爱心眼 (实时融合原版虹膜 _BaseMap，侧面绝对不漂移)","Heart-Eye (UV-Locked _BaseMap Composite)"),&workProf.heartMatcapEnabled)){
           if(workProf.heartMatcapEnabled)workProf.enabled=true;
           changed=true;
         }
         if(workProf.heartMatcapEnabled){
-          if(ImGui::SliderFloat(Localized(u8"爱心亮度","Heart Intensity"),&workProf.heartMatcapIntensity,0.2f,3.0f,"%.2f")){
-            workProf.enabled=true;changed=true;
-          }
-          if(ImGui::Checkbox(Localized(u8"切换为视角 MatCap 投影 (实验)","Use View MatCap Mode (Optional)"),&workProf.heartEyeUseMatcap)){
-            workProf.enabled=true;changed=true;
-          }
-          if(workProf.heartEyeUseMatcap){
+          if(!workProf.heartEyeUseMatcap){
+            if(ImGui::SliderFloat(Localized(u8"爱心大小","Heart Size"),&workProf.heartSize,0.18f,0.60f,"%.2f")){
+              workProf.enabled=true;changed=true;
+            }
+            if(ImGui::SliderFloat(Localized(u8"爱心浓淡","Heart Opacity"),&workProf.heartMatcapIntensity,0.2f,1.5f,"%.2f")){
+              workProf.enabled=true;changed=true;
+            }
+            if(ImGui::Checkbox(Localized(u8"翻转爱心上下","Flip Heart Y"),&workProf.heartFlipY)){
+              workProf.enabled=true;changed=true;
+            }
+          }else{
+            if(ImGui::SliderFloat(Localized(u8"MatCap 亮度","MatCap Brightness"),&workProf.heartMatcapIntensity,0.2f,3.0f,"%.2f")){
+              workProf.enabled=true;changed=true;
+            }
             if(ImGui::SliderFloat(Localized(u8"MatCap 贴合度 (_MatcapNormalScale)","MatCap Fit (_MatcapNormalScale)"),&workProf.heartMatcapNormalScale,0.0f,1.5f,"%.2f")){
               workProf.enabled=true;changed=true;
             }
+          }
+          if(ImGui::Checkbox(Localized(u8"切换为视角 MatCap 投影 (实验)","Use View MatCap Mode (Optional)"),&workProf.heartEyeUseMatcap)){
+            workProf.enabled=true;changed=true;
           }
         }
         if(ImGui::Checkbox(Localized(u8"覆写瞳孔高光 (3D高光骨 + Shader)","Override Eye Highlight (3D Bone + Shader)"),&workProf.eyeHighlightOverride)){

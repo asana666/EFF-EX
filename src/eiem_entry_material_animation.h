@@ -660,6 +660,263 @@ Ref CreateProceduralHeartUvTexture(){
   return {};
  }
 }
+
+struct CompositeApi {
+  void *rtGetTemp5=nullptr,*rtGetTemp3=nullptr,*rtGetTemp2=nullptr;
+  void *rtGetActive=nullptr,*rtSetActive=nullptr,*rtReleaseTemp=nullptr;
+  void *gfxBlit=nullptr;
+  void *texReadPixels4=nullptr,*texReadPixels3=nullptr;
+  void *texGetRaw=nullptr,*texGetPixels32=nullptr;
+  bool initialized=false;
+  bool ready=false;
+} compositeApi;
+
+struct HeartCompositeEntry {
+  Ref origWeak;
+  Ref composited;
+  std::string params;
+};
+std::unordered_map<void*,HeartCompositeEntry> heartComposites;
+
+bool EnsureCompositeApi() noexcept {
+  if(compositeApi.initialized)return compositeApi.ready;
+  compositeApi.initialized=true;
+  try{
+    size_t count=0;
+    auto domain=il2cpp_domain_get();
+    auto assemblies=domain?il2cpp_domain_get_assemblies(domain,&count):nullptr;
+    if(!assemblies||!count)return false;
+    if(auto rt=FindClass("UnityEngine","RenderTexture",assemblies,count)){
+      compositeApi.rtGetTemp5=Exact(rt,"GetTemporary",{"System.Int32","System.Int32","System.Int32","UnityEngine.RenderTextureFormat","UnityEngine.RenderTextureReadWrite"},"UnityEngine.RenderTexture",true);
+      compositeApi.rtGetTemp3=Exact(rt,"GetTemporary",{"System.Int32","System.Int32","System.Int32"},"UnityEngine.RenderTexture",true);
+      compositeApi.rtGetTemp2=Exact(rt,"GetTemporary",{"System.Int32","System.Int32"},"UnityEngine.RenderTexture",true);
+      compositeApi.rtGetActive=Exact(rt,"get_active",{},"UnityEngine.RenderTexture",true);
+      compositeApi.rtSetActive=Exact(rt,"set_active",{"UnityEngine.RenderTexture"},"System.Void",true);
+      compositeApi.rtReleaseTemp=Exact(rt,"ReleaseTemporary",{"UnityEngine.RenderTexture"},"System.Void",true);
+    }
+    if(auto gfx=FindClass("UnityEngine","Graphics",assemblies,count)){
+      compositeApi.gfxBlit=Exact(gfx,"Blit",{"UnityEngine.Texture","UnityEngine.RenderTexture"},"System.Void",true);
+    }
+    if(api.textureClass){
+      compositeApi.texReadPixels4=Exact(api.textureClass,"ReadPixels",{"UnityEngine.Rect","System.Int32","System.Int32","System.Boolean"},"System.Void",false);
+      compositeApi.texReadPixels3=Exact(api.textureClass,"ReadPixels",{"UnityEngine.Rect","System.Int32","System.Int32"},"System.Void",false);
+      compositeApi.texGetRaw=Exact(api.textureClass,"GetRawTextureData",{},"System.Byte[]",false);
+      compositeApi.texGetPixels32=Exact(api.textureClass,"GetPixels32",{},"UnityEngine.Color32[]",false);
+    }
+    const bool hasRt=(compositeApi.rtGetTemp5||compositeApi.rtGetTemp3||compositeApi.rtGetTemp2)&&
+                     compositeApi.rtGetActive&&compositeApi.rtSetActive&&compositeApi.rtReleaseTemp;
+    const bool hasRead=(compositeApi.texReadPixels4||compositeApi.texReadPixels3)&&
+                       (compositeApi.texGetRaw||compositeApi.texGetPixels32);
+    compositeApi.ready=hasRt&&compositeApi.gfxBlit&&hasRead&&
+                       api.textureClass&&(api.textureCtor6||api.textureCtor)&&api.textureRaw&&api.textureApply;
+    Log("[HEART-BASEMAP-API] ready=%d rt=%d blit=%d readPixels=%d raw=%d px32=%d",
+        int(compositeApi.ready),int(hasRt),int(compositeApi.gfxBlit!=nullptr),
+        int(compositeApi.texReadPixels4||compositeApi.texReadPixels3),
+        int(compositeApi.texGetRaw!=nullptr),int(compositeApi.texGetPixels32!=nullptr));
+  }catch(const std::exception& e){
+    Log("[HEART-BASEMAP-API-GAP] reason=%s",e.what());
+  }
+  return compositeApi.ready;
+}
+
+// GPU-blits any character's native eye _BaseMap into a temporary RenderTexture, reads back RGBA8 pixels,
+// alpha-blends a plump 3D-shaded anime heart right into the universal (0.50, 0.50) iris UV, and caches the result!
+void* CompositeHeartOnBaseMap(void* origTex,const std::string& spec) noexcept {
+  if(!RuntimeShapes::Alive(origTex)||!EnsureCompositeApi())return nullptr;
+  // Prune dead original textures
+  for(auto it=heartComposites.begin();it!=heartComposites.end();){
+    if(it->second.origWeak.Get()!=it->first||!RuntimeShapes::Alive(it->first)){
+      if(it->second.composited.Get()&&RuntimeShapes::Alive(it->second.composited.Get())&&api.objectDestroy){
+        try{void* d[]={it->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
+      }
+      it=heartComposites.erase(it);
+    }else ++it;
+  }
+  auto found=heartComposites.find(origTex);
+  if(found!=heartComposites.end()&&found->second.params==spec&&
+     found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())){
+    return found->second.composited.Get();
+  }
+  // Parse size / alpha / flip from spec ("procedural:heart_basemap?size=0.38&alpha=1.00&flip=0")
+  float heartScale=0.38f,alphaMul=1.0f;
+  bool flipY=false;
+  auto parseParam=[&](const char* key,float fallback){
+    const std::string k=std::string(key)+"=";
+    auto p=spec.find(k);
+    if(p==std::string::npos)return fallback;
+    p+=k.size();
+    auto e=spec.find('&',p);
+    return EiemGlobalMaterials::ParseFloat(spec.substr(p,e==std::string::npos?e:e-p),fallback);
+  };
+  heartScale=std::clamp(parseParam("size",0.38f),0.15f,0.65f);
+  alphaMul=std::clamp(parseParam("alpha",1.0f),0.1f,2.0f);
+  flipY=(parseParam("flip",0.f)>0.5f);
+
+  void* rt=nullptr;
+  void* prevRt=nullptr;
+  bool activeChanged=false;
+  try{
+    namespace R=FullResourceReload;
+    int origW=512,origH=512;
+    if(R::api.width&&R::api.height){
+      origW=Scalar<int>(R::api.width,origTex);
+      origH=Scalar<int>(R::api.height,origTex);
+    }
+    int cw=std::clamp(origW,128,512);
+    int ch=std::clamp(origH,128,512);
+
+    int depth=0,rtFmt=0,rtRw=2; // ARGB32=0, sRGB=2
+    if(compositeApi.rtGetTemp5){
+      void* a[]={&cw,&ch,&depth,&rtFmt,&rtRw};
+      rt=Call(compositeApi.rtGetTemp5,nullptr,a);
+    }else if(compositeApi.rtGetTemp3){
+      void* a[]={&cw,&ch,&depth};
+      rt=Call(compositeApi.rtGetTemp3,nullptr,a);
+    }else{
+      void* a[]={&cw,&ch};
+      rt=Call(compositeApi.rtGetTemp2,nullptr,a);
+    }
+    if(!RuntimeShapes::Alive(rt))return nullptr;
+
+    void* blitArgs[]={origTex,rt};
+    Call(compositeApi.gfxBlit,nullptr,blitArgs);
+
+    prevRt=Call(compositeApi.rtGetActive,nullptr);
+    void* setRtArgs[]={rt};
+    Call(compositeApi.rtSetActive,nullptr,setRtArgs);
+    activeChanged=true;
+
+    auto tex=Ref::Make(il2cpp_object_new(api.textureClass),false);
+    if(!tex.Get()){
+      void* restoreArgs[]={prevRt};Call(compositeApi.rtSetActive,nullptr,restoreArgs);
+      void* relArgs[]={rt};Call(compositeApi.rtReleaseTemp,nullptr,relArgs);
+      return nullptr;
+    }
+    int fmt=4,mips=1; // RGBA32, 1 mip
+    unsigned char linear=0,uninit=0;
+    if(api.textureCtor6){
+      void* a[]={&cw,&ch,&fmt,&mips,&linear,&uninit};
+      Call(api.textureCtor6,tex.Get(),a);
+    }else{
+      void* a[]={&cw,&ch,&fmt,&mips,&linear};
+      Call(api.textureCtor,tex.Get(),a);
+    }
+    struct UnityRect { float x,y,w,h; } rect{0.f,0.f,float(cw),float(ch)};
+    int dstX=0,dstY=0;
+    unsigned char recalcMips=0;
+    if(compositeApi.texReadPixels4){
+      void* a[]={&rect,&dstX,&dstY,&recalcMips};
+      Call(compositeApi.texReadPixels4,tex.Get(),a);
+    }else{
+      void* a[]={&rect,&dstX,&dstY};
+      Call(compositeApi.texReadPixels3,tex.Get(),a);
+    }
+    void* restoreArgs[]={prevRt};
+    Call(compositeApi.rtSetActive,nullptr,restoreArgs);
+    activeChanged=false;
+    void* relArgs[]={rt};
+    Call(compositeApi.rtReleaseTemp,nullptr,relArgs);
+    rt=nullptr;
+
+    // Read back RGBA8 pixel buffer
+    const size_t expectedBytes=size_t(cw)*size_t(ch)*4;
+    std::vector<unsigned char> rgba(expectedBytes);
+    bool gotPixels=false;
+    if(compositeApi.texGetRaw){
+      auto arr=Ref::Make(Call(compositeApi.texGetRaw,tex.Get()),false);
+      size_t len=0;
+      if(arr.Get()&&ArrayLength(arr.Get(),&len)&&len>=expectedBytes){
+        gotPixels=CopyRaw((char*)arr.Get()+32,rgba.data(),expectedBytes);
+      }
+    }
+    if(!gotPixels&&compositeApi.texGetPixels32){
+      auto arr=Ref::Make(Call(compositeApi.texGetPixels32,tex.Get()),false);
+      size_t len=0;
+      if(arr.Get()&&ArrayLength(arr.Get(),&len)&&len>=size_t(cw)*size_t(ch)){
+        gotPixels=CopyRaw((char*)arr.Get()+32,rgba.data(),expectedBytes);
+      }
+    }
+    if(!gotPixels){
+      if(api.objectDestroy){void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}
+      Log("[HEART-BASEMAP-GAP] reason=readback-array-empty");
+      return nullptr;
+    }
+
+    // Alpha-blend crisp plump 3D-shaded anime heart right into universal (0.50, 0.50) iris UV!
+    for(int py=0;py<ch;++py){
+      const float v=(float(py)+0.5f)/float(ch)*2.f-1.f;
+      const float y=(flipY?-v:v-0.02f)/heartScale;
+      for(int px=0;px<cw;++px){
+        const float u=(float(px)+0.5f)/float(cw)*2.f-1.f;
+        const float x=u/heartScale;
+        const float a=x*x+y*y-1.f;
+        const float f=a*a*a-x*x*y*y*y;
+        const float gx=6.f*x*a*a-2.f*x*y*y*y;
+        const float gy=6.f*y*a*a-3.f*x*x*y*y;
+        const float grad=std::sqrt(gx*gx+gy*gy)+1e-4f;
+        const float sd=f/grad;
+        if(sd<0.04f){
+          const float edge=std::clamp((0.04f-sd)/0.07f,0.f,1.f);
+          const float blend=std::clamp(edge*alphaMul,0.f,1.f);
+          const float depth=std::clamp(-sd/0.55f,0.f,1.f);
+          // Rich 3D anime pillow-shaded heart matching reference E2.dds:
+          // deep saturated rose outline -> vivid pink mid -> glowing pastel pink-white core
+          const float core=std::pow(depth,0.72f);
+          const float hr=std::clamp(0.76f+0.24f*core,0.f,1.f);
+          const float hg=std::clamp(0.14f+0.72f*core*core,0.f,1.f);
+          const float hb=std::clamp(0.42f+0.50f*core,0.f,1.f);
+          const size_t idx=(size_t(py)*size_t(cw)+size_t(px))*4;
+          const float br=rgba[idx+0]/255.f;
+          const float bg=rgba[idx+1]/255.f;
+          const float bb=rgba[idx+2]/255.f;
+          rgba[idx+0]=static_cast<unsigned char>(std::lround((br*(1.f-blend)+hr*blend)*255.f));
+          rgba[idx+1]=static_cast<unsigned char>(std::lround((bg*(1.f-blend)+hg*blend)*255.f));
+          rgba[idx+2]=static_cast<unsigned char>(std::lround((bb*(1.f-blend)+hb*blend)*255.f));
+          // Preserve original alpha mask untouched!
+        }
+      }
+    }
+
+    if(api.textureName){
+      auto name=Ref::Make(il2cpp_string_new("EFF_HeartEyeBaseMap"),false);
+      void* a[]={name.Get()};
+      Call(api.textureName,tex.Get(),a);
+    }
+    void* ptr=rgba.data();
+    int sz=int(rgba.size());
+    void* loadArgs[]={&ptr,&sz};
+    Call(api.textureRaw,tex.Get(),loadArgs);
+    if(api.textureFilter){int flt=1;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
+    if(api.textureWrap){int wr=1;void* a[]={&wr};Call(api.textureWrap,tex.Get(),a);}
+    unsigned char recalc=0,discardCpu=1;
+    void* applyArgs[]={&recalc,&discardCpu};
+    Call(api.textureApply,tex.Get(),applyArgs);
+
+    // Replace previous cached composite for this origTex if parameters changed
+    if(found!=heartComposites.end()){
+      if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectDestroy){
+        try{void* d[]={found->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
+      }
+    }else if(heartComposites.size()>=24){
+      auto oldest=heartComposites.begin();
+      if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectDestroy){
+        try{void* d[]={oldest->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
+      }
+      heartComposites.erase(oldest);
+    }
+    void* outPtr=tex.Get();
+    heartComposites.insert_or_assign(origTex,HeartCompositeEntry{Ref::Make(origTex,true),std::move(tex),spec});
+    Log("[HEART-BASEMAP-COMPOSITE] orig=%p out=%p %dx%d scale=%.2f alpha=%.2f flip=%d",
+        origTex,outPtr,cw,ch,heartScale,alphaMul,int(flipY));
+    return outPtr;
+  }catch(const std::exception& e){
+    if(activeChanged){try{void* a[]={prevRt};Call(compositeApi.rtSetActive,nullptr,a);}catch(...){}}
+    if(rt&&RuntimeShapes::Alive(rt)){try{void* a[]={rt};Call(compositeApi.rtReleaseTemp,nullptr,a);}catch(...){}}
+    static unsigned failures=0;
+    if(failures++<5)Log("[HEART-BASEMAP-GAP] reason=%s",e.what());
+    return nullptr;
+  }
+}
 // Share a native asynchronous lease (or local DDS / procedural texture) for each mask/texture requested.
 const FullResourceReload::Lease* RequestDissolveTexture(const std::string& path){
  const auto now=GetTickCount64();

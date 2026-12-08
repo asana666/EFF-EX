@@ -49,9 +49,11 @@ struct Profile {
   bool eyeTintOverride = false;
   std::array<float, 3> eyeTintColor{1.f, 1.f, 1.f};
   bool heartMatcapEnabled = false;
-  bool heartEyeUseMatcap = false; // false (default) = UV-locked _EmissionMap (zero side-angle drift!), true = MatCap
-  float heartMatcapIntensity = 1.15f;
+  bool heartEyeUseMatcap = false; // false (default) = GPU-composited UV-locked _BaseMap (zero drift!), true = MatCap
+  float heartMatcapIntensity = 0.95f; // alpha/opacity in UV _BaseMap mode, or HDR brightness in MatCap mode
   float heartMatcapNormalScale = 0.45f;
+  float heartSize = 0.38f;
+  bool heartFlipY = false;
 
   // SkeletalMorphCore facial rig weights (-0.5 .. 2.5)
   std::map<std::string, float> morphWeights;
@@ -84,6 +86,8 @@ struct Profile {
            heartEyeUseMatcap == o.heartEyeUseMatcap &&
            heartMatcapIntensity == o.heartMatcapIntensity &&
            heartMatcapNormalScale == o.heartMatcapNormalScale &&
+           heartSize == o.heartSize &&
+           heartFlipY == o.heartFlipY &&
            morphWeights == o.morphWeights && blendShapes == o.blendShapes;
   }
 };
@@ -140,8 +144,10 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
   prof.eyeTintColor = {1.f, 1.f, 1.f};
   prof.heartMatcapEnabled = false;
   prof.heartEyeUseMatcap = false;
-  prof.heartMatcapIntensity = 1.15f;
+  prof.heartMatcapIntensity = 0.95f;
   prof.heartMatcapNormalScale = 0.45f;
+  prof.heartSize = 0.38f;
+  prof.heartFlipY = false;
 
   if (preset == Preset::None) {
     prof.enabled = false;
@@ -259,8 +265,10 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
       prof.eyeTintColor = {1.12f, 0.92f, 1.06f};
       prof.heartMatcapEnabled = true;
       prof.heartEyeUseMatcap = false;
-      prof.heartMatcapIntensity = 1.15f;
+      prof.heartMatcapIntensity = 0.95f;
       prof.heartMatcapNormalScale = 0.45f;
+      prof.heartSize = 0.38f;
+      prof.heartFlipY = false;
       setExactPair("eye_happy_s_L_ctrl", "eye_happy_s_R_ctrl", 0.25f);
       setExactPair("eye_scale_u_L_ctrl", "eye_scale_u_R_ctrl", 0.75f);
       if (!setExactPair("brow_shy_a_L_ctrl", "brow_shy_a_R_ctrl", 0.55f))
@@ -397,47 +405,22 @@ inline void CompileMaterialOverrides(const Config& cfg,
     if (prof.heartMatcapEnabled) {
       const float hi = std::clamp(prof.heartMatcapIntensity, 0.1f, 4.f);
       if (!prof.heartEyeUseMatcap) {
-        // Default: UV-locked _EmissionMap directly inside the universal (0.50, 0.50) iris UV!
-        // Zero floating, zero side-angle drift on every Endfield character!
-        MO ue;
-        ue.shader = "HGRP/CharacterNPR_Eye";
-        ue.property = "_UseEmission";
-        ue.character = charId;
-        ue.kind = MO::Float;
-        ue.op = MO::Set;
-        ue.values = {1.f, 0.f, 0.f, 0.f};
-        ue.characterOnly = true;
-        out.push_back(std::move(ue));
-
-        MO ec;
-        ec.shader = "HGRP/CharacterNPR_Eye";
-        ec.property = "_EmissionColor";
-        ec.character = charId;
-        ec.kind = MO::Color;
-        ec.op = MO::Set;
-        ec.values = {1.f, 1.f, 1.f, 1.f};
-        ec.characterOnly = true;
-        out.push_back(std::move(ec));
-
-        MO eb;
-        eb.shader = "HGRP/CharacterNPR_Eye";
-        eb.property = "_EmissionBrightness";
-        eb.character = charId;
-        eb.kind = MO::Float;
-        eb.op = MO::Set;
-        eb.values = {hi, 0.f, 0.f, 0.f};
-        eb.characterOnly = true;
-        out.push_back(std::move(eb));
-
-        MO em;
-        em.shader = "HGRP/CharacterNPR_Eye";
-        em.property = "_EmissionMap";
-        em.character = charId;
-        em.kind = MO::Texture;
-        em.op = MO::Set;
-        em.texturePath = "procedural:heart_eye_uv";
-        em.characterOnly = true;
-        out.push_back(std::move(em));
+        // Default: Runtime GPU-composited Heart directly onto each character's own _BaseMap at universal (0.50, 0.50) iris UV!
+        // Preserves original iris art + 100% UV-locked with ZERO side-angle drift + ZERO shader keyword dependency!
+        std::ostringstream spec;
+        spec << std::fixed << std::setprecision(2)
+             << "procedural:heart_basemap?size=" << std::clamp(prof.heartSize, 0.15f, 0.65f)
+             << "&alpha=" << std::clamp(hi, 0.1f, 2.f)
+             << "&flip=" << (prof.heartFlipY ? 1 : 0);
+        MO bm;
+        bm.shader = "HGRP/CharacterNPR_Eye";
+        bm.property = "_BaseMap";
+        bm.character = charId;
+        bm.kind = MO::Texture;
+        bm.op = MO::Set;
+        bm.texturePath = spec.str();
+        bm.characterOnly = true;
+        out.push_back(std::move(bm));
       } else {
         MO um;
         um.shader = "HGRP/CharacterNPR_Eye";
@@ -541,6 +524,8 @@ inline Config LoadConfigFile(const std::filesystem::path& path) {
         else if (key == "heart_use_matcap") curProf->heartEyeUseMatcap = ParseBool(val, curProf->heartEyeUseMatcap);
         else if (key == "heart_matcap_intensity") curProf->heartMatcapIntensity = ParseFloat(val, curProf->heartMatcapIntensity);
         else if (key == "heart_matcap_normal_scale") curProf->heartMatcapNormalScale = ParseFloat(val, curProf->heartMatcapNormalScale);
+        else if (key == "heart_size") curProf->heartSize = ParseFloat(val, curProf->heartSize);
+        else if (key == "heart_flip_y") curProf->heartFlipY = ParseBool(val, curProf->heartFlipY);
       } else if (sub == "Morphs") {
         const float w = ParseFloat(val, 0.f);
         if (std::fabs(w) > 1e-4f) curProf->morphWeights[key] = w;
@@ -569,7 +554,9 @@ inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, c
   ss << "heart_matcap=" << (prof.heartMatcapEnabled ? "true" : "false") << "\n";
   ss << "heart_use_matcap=" << (prof.heartEyeUseMatcap ? "true" : "false") << "\n";
   ss << "heart_matcap_intensity=" << prof.heartMatcapIntensity << "\n";
-  ss << "heart_matcap_normal_scale=" << prof.heartMatcapNormalScale << "\n\n";
+  ss << "heart_matcap_normal_scale=" << prof.heartMatcapNormalScale << "\n";
+  ss << "heart_size=" << prof.heartSize << "\n";
+  ss << "heart_flip_y=" << (prof.heartFlipY ? "true" : "false") << "\n\n";
   if (!prof.morphWeights.empty()) {
     ss << "[" << prefix << "Morphs]\n";
     for (const auto& [k, v] : prof.morphWeights) {

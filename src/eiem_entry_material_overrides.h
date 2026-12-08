@@ -710,7 +710,8 @@ void Frame() noexcept {
   if(!materialOverrides.empty()&&now>=nextTextureKeepAlive){
     nextTextureKeepAlive=now+10000;
     for(const auto& rule:materialOverrides){
-      if(rule.kind==Rule::Texture&&!rule.texturePath.empty()){
+      if(rule.kind==Rule::Texture&&!rule.texturePath.empty()&&
+         rule.texturePath.rfind("procedural:heart_basemap",0)!=0){
         RuntimeMaterials::RequestDissolveTexture(rule.texturePath);
       }
     }
@@ -925,7 +926,14 @@ void Frame() noexcept {
         if(firstRule.kind==Rule::Texture){
           const auto& texRule=appliedRules[ruleIndices.back()];
           if(!texRule.texturePath.empty()){
-            if(const auto* lease=RuntimeMaterials::RequestDissolveTexture(texRule.texturePath)){
+            if(texRule.texturePath.rfind("procedural:heart_basemap",0)==0){
+              void* compTex=RuntimeMaterials::CompositeHeartOnBaseMap(sp.origTexture.Get(),texRule.texturePath);
+              if(compTex&&RuntimeShapes::Alive(compTex)){
+                int pid=propId;
+                void* ta[]={&pid,compTex};
+                Call(api.texture,matPtr,ta);
+              }
+            }else if(const auto* lease=RuntimeMaterials::RequestDissolveTexture(texRule.texturePath)){
               if(lease->source.Get()&&RuntimeShapes::Alive(lease->source.Get())){
                 int pid=propId;
                 void* ta[]={&pid,lease->source.Get()};

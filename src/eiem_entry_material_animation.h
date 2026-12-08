@@ -519,7 +519,79 @@ Ref CreateLocalDdsTexture(const std::string& absPath){
   return {};
  }
 }
-// Share a native asynchronous lease (or local DDS texture) for each mask/texture requested.
+Ref CreateProceduralHeartMatcapTexture(){
+ if(!api.textureClass||!(api.textureCtor6||api.textureCtor)||!api.textureRaw||!api.textureApply)return {};
+ try{
+  constexpr int kSize=128;
+  std::vector<unsigned char> rgba(size_t(kSize)*size_t(kSize)*4,0);
+  for(int py=0;py<kSize;++py){
+   for(int px=0;px<kSize;++px){
+    // Center at (0.5, 0.5) where view-space iris normal points toward camera; slight upward shift for anime eye center
+    const float u=(float(px)+0.5f)/float(kSize)*2.f-1.f;
+    const float v=(float(py)+0.5f)/float(kSize)*2.f-1.f;
+    const float x=u/0.28f;
+    const float y=(v-0.02f)/0.28f;
+    const float a=x*x+y*y-1.f;
+    const float f=a*a*a-x*x*y*y*y;
+    // Approximate SDF magnitude via gradient for crisp anti-aliased edge
+    const float gx=6.f*x*a*a-2.f*x*y*y*y;
+    const float gy=6.f*y*a*a-3.f*x*x*y*y;
+    const float grad=std::sqrt(gx*gx+gy*gy)+1e-4f;
+    const float sd=f/grad; // <0 inside heart, >0 outside
+    float alpha=0.f,core=0.f;
+    if(sd<0.f){
+     alpha=1.f;
+     core=std::clamp(-sd/0.35f,0.f,1.f);
+    }else if(sd<0.16f){
+     const float t=1.f-sd/0.16f;
+     alpha=t*t*0.75f;
+    }
+    if(alpha>0.002f){
+     // Vivid magenta-pink rim -> soft pink-white glowing heart center
+     const float r=std::clamp(1.00f*alpha,0.f,1.f);
+     const float g=std::clamp((0.28f+0.62f*core)*alpha,0.f,1.f);
+     const float b=std::clamp((0.68f+0.30f*core)*alpha,0.f,1.f);
+     const size_t idx=(size_t(py)*size_t(kSize)+size_t(px))*4;
+     rgba[idx+0]=static_cast<unsigned char>(std::lround(r*255.f));
+     rgba[idx+1]=static_cast<unsigned char>(std::lround(g*255.f));
+     rgba[idx+2]=static_cast<unsigned char>(std::lround(b*255.f));
+     rgba[idx+3]=static_cast<unsigned char>(std::lround(std::clamp(alpha,0.f,1.f)*255.f));
+    }
+   }
+  }
+  auto tex=Ref::Make(il2cpp_object_new(api.textureClass),false);
+  if(!tex.Get())return {};
+  int w=kSize,h=kSize,fmt=4,mips=1;
+  unsigned char linear=0,uninit=1;
+  if(api.textureCtor6){
+   void* args[]={&w,&h,&fmt,&mips,&linear,&uninit};
+   Call(api.textureCtor6,tex.Get(),args);
+  }else{
+   void* args[]={&w,&h,&fmt,&mips,&linear};
+   Call(api.textureCtor,tex.Get(),args);
+  }
+  if(api.textureName){
+   auto name=Ref::Make(il2cpp_string_new("EFF_HeartMatcap"),false);
+   void* args[]={name.Get()};
+   Call(api.textureName,tex.Get(),args);
+  }
+  void* ptr=rgba.data();
+  int sz=int(rgba.size());
+  void* loadArgs[]={&ptr,&sz};
+  Call(api.textureRaw,tex.Get(),loadArgs);
+  if(api.textureFilter){int flt=1;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
+  if(api.textureWrap){int wr=1;void* a[]={&wr};Call(api.textureWrap,tex.Get(),a);}
+  unsigned char recalc=0,discardCpu=1;
+  void* applyArgs[]={&recalc,&discardCpu};
+  Call(api.textureApply,tex.Get(),applyArgs);
+  Log("[PROCEDURAL-TEXTURE] name=EFF_HeartMatcap 128x128 RGBA32");
+  return tex;
+ }catch(const std::exception& error){
+  Log("[PROCEDURAL-TEXTURE-GAP] name=EFF_HeartMatcap reason=%s",error.what());
+  return {};
+ }
+}
+// Share a native asynchronous lease (or local DDS / procedural texture) for each mask/texture requested.
 const FullResourceReload::Lease* RequestDissolveTexture(const std::string& path){
  const auto now=GetTickCount64();
  auto found=dissolveTextures.find(path);
@@ -529,6 +601,12 @@ const FullResourceReload::Lease* RequestDissolveTexture(const std::string& path)
   return &found->second.lease;
  }
  if(dissolveTextures.size()>=32)return nullptr;
+ if(path=="procedural:heart_matcap"){
+  FullResourceReload::Lease lease;
+  lease.done=true;
+  lease.source=CreateProceduralHeartMatcapTexture();
+  return &dissolveTextures.emplace(path,DissolveTextureLease{std::move(lease),RuntimeControls::revision,now,true}).first->second.lease;
+ }
  if(path.rfind("local:",0)==0){
   FullResourceReload::Lease lease;
   lease.done=true;

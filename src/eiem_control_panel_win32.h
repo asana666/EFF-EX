@@ -1431,14 +1431,14 @@ class Window {
           changed=true;
         }
         if(workProf.emotionMapEnabled){
-          ImGui::TextDisabled("%s",Localized(u8"实机通道：1 = 粉红脸红 · 2 = 黑脸阴影","Live slots: 1 = Pink Blush · 2 = Dark Gloom Shadow"));
+          ImGui::TextDisabled("%s",Localized(u8"实机通道：1 = 黑脸阴影 · 2 = 粉红脸红","Live slots: 1 = Dark Gloom Shadow · 2 = Pink Blush"));
           if(ImGui::SliderFloat(Localized(u8"表情通道索引 (_EmotionIndex)","Emotion Index (_EmotionIndex)"),&workProf.emotionIndex,0.f,8.f,"%.0f")){
             workProf.emotionIndex=std::round(workProf.emotionIndex);
             workProf.enabled=true;changed=true;
           }
-          if(ImGui::SmallButton(Localized(u8"1: 粉红脸红","1: Blush"))){workProf.emotionIndex=1.f;workProf.enabled=true;changed=true;}
+          if(ImGui::SmallButton(Localized(u8"1: 黑脸阴影","1: Gloom"))){workProf.emotionIndex=1.f;workProf.enabled=true;changed=true;}
           ImGui::SameLine();
-          if(ImGui::SmallButton(Localized(u8"2: 黑脸阴影","2: Gloom"))){workProf.emotionIndex=2.f;workProf.enabled=true;changed=true;}
+          if(ImGui::SmallButton(Localized(u8"2: 粉红脸红","2: Blush"))){workProf.emotionIndex=2.f;workProf.enabled=true;changed=true;}
           ImGui::SameLine();
           if(ImGui::SmallButton("-1")){workProf.emotionIndex=std::max(0.f,std::floor(workProf.emotionIndex-1.f));workProf.enabled=true;changed=true;}
           ImGui::SameLine();
@@ -1448,6 +1448,10 @@ class Window {
           }
         }
         ImGui::Separator();
+        if(ImGui::Checkbox(Localized(u8"爱心眼瞳孔投影 (_MatcapTex 桃心贴图)","Heart-Eye MatCap Projection (_MatcapTex)"),&workProf.heartMatcapEnabled)){
+          if(workProf.heartMatcapEnabled)workProf.enabled=true;
+          changed=true;
+        }
         if(ImGui::Checkbox(Localized(u8"覆写瞳孔高光 (_EyeHighLight)","Override Eye Highlight"),&workProf.eyeHighlightOverride)){
           if(workProf.eyeHighlightOverride)workProf.enabled=true;
           changed=true;

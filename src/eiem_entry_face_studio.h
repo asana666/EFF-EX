@@ -374,15 +374,14 @@ void OnFaceUpdated(void* core) noexcept {
         if (!tb.before) tb.before = DirectFacePose::Current(t);
         auto target = *tb.before;
         if (tb.segment == 1) {
-          target[0] += 0.008f * tOut;
-          target[1] += 0.022f * tOut;
+          target[0] -= 0.0010f * tOut; // slightly up to clear lower lip cleanly
+          target[1] += 0.0155f * tOut; // forward out of mouth
         } else {
-          target[0] += 0.018f * tOut;
-          target[1] += 0.036f * tOut;
-          const float sc = 1.f + 0.14f * tOut;
-          target[7] *= sc;
-          target[8] *= sc;
-          target[9] *= sc;
+          target[0] += 0.0035f * tOut; // gentle downward rest on lower lip
+          target[1] += 0.0235f * tOut; // forward tip extension
+          target[7] *= (1.f + 0.04f * tOut);
+          target[8] *= (1.f + 0.10f * tOut);
+          target[9] *= std::max(0.65f, 1.f - 0.14f * tOut); // taper width for rounder tip
         }
         tb.applied = target;
         RuntimeBones::Write(t, target);

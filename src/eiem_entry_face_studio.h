@@ -22,6 +22,12 @@ struct CachedMorphBone {
   std::optional<EiemAuthorBoneAnimation::TransformSample> before, applied;
 };
 
+struct CachedTongueBone {
+  Ref transform;
+  int segment = 0; // 1 = TongueMd01Joint (base), 2 = TongueMd02Joint (tip)
+  std::optional<EiemAuthorBoneAnimation::TransformSample> before, applied;
+};
+
 struct ObservedCore {
   Ref core;
   Ref avatar;
@@ -32,6 +38,7 @@ struct ObservedCore {
   std::map<int, CachedMorphBone> bones; // boneID -> bone
   // controlName -> list of (boneID, offset)
   std::map<std::string, std::vector<std::pair<int, FaceOffset>>> controlOffsets;
+  std::vector<CachedTongueBone> tongueBones;
   bool appliedLastFrame = false;
 };
 
@@ -93,6 +100,7 @@ std::string ResolveCharacterForCore(void* core) {
 void BuildCoreBoneCache(ObservedCore& entry, void* core, void* avatar) {
   entry.bones.clear();
   entry.controlOffsets.clear();
+  entry.tongueBones.clear();
   entry.boneCacheBuilt = true;
   const auto& dapi = GameFaceAnimation::directFaceApi;
   if (!dapi.complete || !dapi.basePose || !dapi.mappingBones || !dapi.transforms) return;
@@ -141,7 +149,32 @@ void BuildCoreBoneCache(ObservedCore& entry, void* core, void* avatar) {
       }
       if (!list.empty()) entry.controlOffsets.emplace(ctrlName, std::move(list));
     }
-    if (!entry.bones.empty()) RuntimeBones::BindMethods();
+    // Discover native TongueMd01Joint / TongueMd02Joint under face_Head
+    std::set<void*> tongueSeen;
+    auto checkTongue = [&](void* tr) {
+      if (!Alive(tr) || !tongueSeen.insert(tr).second) return;
+      auto nm = EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name, tr)));
+      if (nm.find("tonguemd01") != nm.npos || nm == "tongue01" || nm == "tongue_01") {
+        entry.tongueBones.push_back({Ref::Make(tr, true), 1, {}, {}});
+      } else if (nm.find("tonguemd02") != nm.npos || nm == "tongue02" || nm == "tongue_02") {
+        entry.tongueBones.push_back({Ref::Make(tr, true), 2, {}, {}});
+      }
+    };
+    for (void* tr : transforms) checkTongue(tr);
+    if (entry.tongueBones.empty() && !entry.bones.empty() && FullResourceReload::api.parent &&
+        FullResourceReload::api.childCount && FullResourceReload::api.getChild) {
+      void* sampleT = entry.bones.begin()->second.transform.Get();
+      void* faceHead = Alive(sampleT) ? Call(FullResourceReload::api.parent, sampleT) : nullptr;
+      if (Alive(faceHead)) {
+        const int cc = Scalar<int>(FullResourceReload::api.childCount, faceHead);
+        for (int ci = 0; ci < cc && ci < 256; ++ci) {
+          int idx = ci;
+          void* ca[] = {&idx};
+          checkTongue(Call(FullResourceReload::api.getChild, faceHead, ca));
+        }
+      }
+    }
+    if (!entry.bones.empty() || !entry.tongueBones.empty()) RuntimeBones::BindMethods();
   } catch (const std::exception& e) {
     Log("[FACE-STUDIO-GAP] buildCache=%s", e.what());
   }
@@ -163,6 +196,13 @@ void RestoreCoreBones(ObservedCore& entry, void* core) noexcept {
       }
       bone.before.reset();
       bone.applied.reset();
+    }
+    for (auto& tb : entry.tongueBones) {
+      if (!tb.before || !tb.applied) continue;
+      void* t = tb.transform.Get();
+      if (Alive(t)) RuntimeBones::Write(t, *tb.before);
+      tb.before.reset();
+      tb.applied.reset();
     }
   } catch (...) {}
 }
@@ -192,6 +232,7 @@ void SyncConfigIfNeeded() {
     auto inspect = [&](const EiemFaceStudio::Profile& p) {
       if (!p.enabled) return;
       if (p.eyeHighlightOverride && !EiemGlobalMaterials::Nearly(p.eyeHighlightEnable, 1.f)) anyMorphConfigured = true;
+      if (p.eyeRollAmount > 1e-3f || p.mouthOpenAmount > 1e-3f || p.tongueOutAmount > 1e-3f) anyMorphConfigured = true;
       for (const auto& [k, v] : p.morphWeights) if (std::fabs(v) > 1e-4f) { anyMorphConfigured = true; break; }
       for (const auto& [k, v] : p.blendShapes) if (std::fabs(v) > 1e-3f) { anyShapeConfigured = true; break; }
     };
@@ -238,7 +279,9 @@ void OnFaceUpdated(void* core) noexcept {
     const auto* prof = ResolveProfileFor(entry.character);
     const bool wantHighlightBones = prof && prof->enabled && prof->eyeHighlightOverride &&
                                     !EiemGlobalMaterials::Nearly(prof->eyeHighlightEnable, 1.f);
-    if (!prof || !prof->enabled || (prof->morphWeights.empty() && !wantHighlightBones)) {
+    const bool wantQuickExpr = prof && prof->enabled &&
+                               (prof->eyeRollAmount > 1e-3f || prof->mouthOpenAmount > 1e-3f || prof->tongueOutAmount > 1e-3f);
+    if (!prof || !prof->enabled || (prof->morphWeights.empty() && !wantHighlightBones && !wantQuickExpr)) {
       if (entry.appliedLastFrame) RestoreCoreBones(entry, core);
       return;
     }
@@ -277,7 +320,25 @@ void OnFaceUpdated(void* core) noexcept {
         if (!prof->morphWeights.count("eye_highlighscale_u_R_ctrl")) accumulateCtrl("eye_highlighscale_u_R_ctrl", grow);
       }
     }
-    if (blendedByBone.empty()) {
+    // Drive universal Eye Roll / Mouth Open sliders via SkeletalMorphCore controls
+    if (prof->eyeRollAmount > 1e-3f) {
+      const float r = std::clamp(prof->eyeRollAmount, 0.f, 2.f);
+      if (!prof->morphWeights.count("eye_offset_u_L_ctrl")) accumulateCtrl("eye_offset_u_L_ctrl", r * 1.45f);
+      if (!prof->morphWeights.count("eye_offset_u_R_ctrl")) accumulateCtrl("eye_offset_u_R_ctrl", r * 1.45f);
+      if (!prof->morphWeights.count("eye_offset_r_L_ctrl")) accumulateCtrl("eye_offset_r_L_ctrl", r * 0.28f);
+      if (!prof->morphWeights.count("eye_offset_l_R_ctrl")) accumulateCtrl("eye_offset_l_R_ctrl", r * 0.28f);
+      if (!prof->morphWeights.count("eye_lowereyelid_a_L_ctrl")) accumulateCtrl("eye_lowereyelid_a_L_ctrl", r * 0.40f);
+      if (!prof->morphWeights.count("eye_lowereyelid_a_R_ctrl")) accumulateCtrl("eye_lowereyelid_a_R_ctrl", r * 0.40f);
+      if (!prof->morphWeights.count("eye_scale_d_L_ctrl")) accumulateCtrl("eye_scale_d_L_ctrl", r * 0.25f);
+      if (!prof->morphWeights.count("eye_scale_d_R_ctrl")) accumulateCtrl("eye_scale_d_R_ctrl", r * 0.25f);
+    }
+    const float effMouthOpen = std::clamp(std::max(prof->mouthOpenAmount, prof->tongueOutAmount * 0.60f), 0.f, 2.f);
+    if (effMouthOpen > 1e-3f) {
+      if (!prof->morphWeights.count("mouth_surprised_l_a_ctrl")) accumulateCtrl("mouth_surprised_l_a_ctrl", effMouthOpen * 0.95f);
+      if (!prof->morphWeights.count("mouth_a_happy_ctrl")) accumulateCtrl("mouth_a_happy_ctrl", effMouthOpen * 0.55f);
+      if (!prof->morphWeights.count("mouth_scale_u_M_ctrl")) accumulateCtrl("mouth_scale_u_M_ctrl", effMouthOpen * 0.40f);
+    }
+    if (blendedByBone.empty() && prof->tongueOutAmount <= 1e-3f) {
       if (entry.appliedLastFrame) RestoreCoreBones(entry, core);
       return;
     }
@@ -302,6 +363,33 @@ void OnFaceUpdated(void* core) noexcept {
         RuntimeBones::Write(t, *bone.before);
         bone.before.reset();
         bone.applied.reset();
+      }
+    }
+    // Drive native TongueMd01Joint / TongueMd02Joint (+X down, +Y forward in face_Head local space)
+    const float tOut = std::clamp(prof->tongueOutAmount, 0.f, 2.f);
+    for (auto& tb : entry.tongueBones) {
+      void* t = tb.transform.Get();
+      if (!Alive(t)) continue;
+      if (tOut > 1e-3f) {
+        if (!tb.before) tb.before = DirectFacePose::Current(t);
+        auto target = *tb.before;
+        if (tb.segment == 1) {
+          target[0] += 0.008f * tOut;
+          target[1] += 0.022f * tOut;
+        } else {
+          target[0] += 0.018f * tOut;
+          target[1] += 0.036f * tOut;
+          const float sc = 1.f + 0.14f * tOut;
+          target[7] *= sc;
+          target[8] *= sc;
+          target[9] *= sc;
+        }
+        tb.applied = target;
+        RuntimeBones::Write(t, target);
+      } else if (tb.before && tb.applied) {
+        RuntimeBones::Write(t, *tb.before);
+        tb.before.reset();
+        tb.applied.reset();
       }
     }
     entry.appliedLastFrame = true;

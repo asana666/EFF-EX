@@ -46,8 +46,16 @@ struct Profile {
   float eyeHighlightEnable = 1.f; // 0 = 失神 (shrinks 3D highlight bone + dims shader), 1 = native, 2 = enlarged bright
   float eyeHighlightBoost = 1.f;  // multiplies _EyeHighLightColor
   std::array<float, 3> eyeHighlightTint{1.f, 1.f, 1.f};
+  // Unified Eye Color (moved from Materials tab: HSV + Tint on HGRP/CharacterNPR_Eye)
   bool eyeTintOverride = false;
+  float eyeHue = 0.f; // -0.5 .. +0.5 (turns)
+  float eyeSat = 1.f; // 0.0 .. 2.5
+  float eyeVal = 1.f; // 0.1 .. 2.5
   std::array<float, 3> eyeTintColor{1.f, 1.f, 1.f};
+  // Universal expression sliders (SkeletalMorphCore + native TongueMd01/02Joint)
+  float eyeRollAmount = 0.f;   // 0.0 .. 2.0
+  float mouthOpenAmount = 0.f; // 0.0 .. 2.0
+  float tongueOutAmount = 0.f; // 0.0 .. 2.0
   bool heartMatcapEnabled = false;
   bool heartEyeUseMatcap = false; // false (default) = GPU-composited UV-locked _BaseMap (zero drift!), true = MatCap
   float heartMatcapIntensity = 0.95f; // alpha/opacity in UV _BaseMap mode, or HDR brightness in MatCap mode
@@ -63,6 +71,7 @@ struct Profile {
   bool HasAnyActive() const {
     if (!enabled) return false;
     if (emotionMapEnabled || eyeHighlightOverride || eyeTintOverride || heartMatcapEnabled) return true;
+    if (eyeRollAmount > 1e-3f || mouthOpenAmount > 1e-3f || tongueOutAmount > 1e-3f) return true;
     for (const auto& [k, v] : morphWeights) if (std::fabs(v) > 1e-4f) return true;
     for (const auto& [k, v] : blendShapes) if (std::fabs(v) > 1e-3f) return true;
     return false;
@@ -81,7 +90,11 @@ struct Profile {
            eyeHighlightBoost == o.eyeHighlightBoost &&
            eyeHighlightTint == o.eyeHighlightTint &&
            eyeTintOverride == o.eyeTintOverride &&
+           eyeHue == o.eyeHue && eyeSat == o.eyeSat && eyeVal == o.eyeVal &&
            eyeTintColor == o.eyeTintColor &&
+           eyeRollAmount == o.eyeRollAmount &&
+           mouthOpenAmount == o.mouthOpenAmount &&
+           tongueOutAmount == o.tongueOutAmount &&
            heartMatcapEnabled == o.heartMatcapEnabled &&
            heartEyeUseMatcap == o.heartEyeUseMatcap &&
            heartMatcapIntensity == o.heartMatcapIntensity &&
@@ -141,7 +154,13 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
   prof.eyeHighlightBoost = 1.f;
   prof.eyeHighlightTint = {1.f, 1.f, 1.f};
   prof.eyeTintOverride = false;
+  prof.eyeHue = 0.f;
+  prof.eyeSat = 1.f;
+  prof.eyeVal = 1.f;
   prof.eyeTintColor = {1.f, 1.f, 1.f};
+  prof.eyeRollAmount = 0.f;
+  prof.mouthOpenAmount = 0.f;
+  prof.tongueOutAmount = 0.f;
   prof.heartMatcapEnabled = false;
   prof.heartEyeUseMatcap = false;
   prof.heartMatcapIntensity = 0.95f;
@@ -232,8 +251,7 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
       break;
 
     case Preset::OpenMouth:
-      if (!setExactMorph("mouth_surprised_l_a_ctrl", 1.0f))
-        matchMorph({"mouth_"}, {"surprised_l", "a_surprised", "a_normal", "open"}, 1.0f, 1);
+      prof.mouthOpenAmount = 1.0f;
       if (!setExactPair("eye_surprised_l_L_ctrl", "eye_surprised_l_R_ctrl", 0.85f))
         matchMorph({"eye_"}, {"surprised_l", "surprised_s"}, 0.85f, 2);
       if (!setExactPair("brow_surprised_l_L_ctrl", "brow_surprised_l_R_ctrl", 0.90f))
@@ -280,28 +298,21 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
 
     case Preset::Ahegao:
       // Verified live: _EmotionIndex=2 is PINK BLUSH!
-      // Purely SYMMETRIC L/R controls (deleted asymmetric eye_vertigo_a_ctrl!)
-      // + upward cross-eyed pupil roll + zero eye highlight + symmetric hazy lids + wide-open mouth!
+      // Drives unified Eye Roll + Mouth Open + Tongue Out sliders so user can fine-tune directly!
       prof.emotionMapEnabled = true;
       prof.emotionIndex = 2.f;
       prof.emotionBlend = 1.0f;
       prof.eyeHighlightOverride = true;
       prof.eyeHighlightEnable = 0.f;
-      prof.eyeHighlightBoost = 0.06f;
+      prof.eyeHighlightBoost = 1.f;
       prof.eyeHighlightTint = {1.f, 1.f, 1.f};
-      setExactPair("eye_offset_u_L_ctrl", "eye_offset_u_R_ctrl", 1.70f);
-      setExactMorph("eye_offset_r_L_ctrl", 0.35f);
-      setExactMorph("eye_offset_l_R_ctrl", 0.35f);
-      setExactPair("eye_scale_d_L_ctrl", "eye_scale_d_R_ctrl", 0.35f);
-      setExactPair("eye_highlighscale_d_L_ctrl", "eye_highlighscale_d_R_ctrl", 1.0f);
+      prof.eyeRollAmount = 1.20f;
+      prof.mouthOpenAmount = 1.20f;
+      prof.tongueOutAmount = 0.85f;
       setExactPair("eye_despise_a_L_ctrl", "eye_despise_a_R_ctrl", 0.45f);
-      setExactPair("eye_lowereyelid_a_L_ctrl", "eye_lowereyelid_a_R_ctrl", 0.55f);
       if (!setExactPair("brow_worried_a_L_ctrl", "brow_worried_a_R_ctrl", 0.90f))
         matchMorph({"brow_"}, {"worried", "sad_l", "shy"}, 0.90f, 2);
       setExactPair("brow_shy_a_L_ctrl", "brow_shy_a_R_ctrl", 0.40f);
-      setExactMorph("mouth_surprised_l_a_ctrl", 1.25f);
-      setExactMorph("mouth_a_happy_ctrl", 0.85f);
-      setExactMorph("mouth_scale_u_M_ctrl", 0.65f);
       matchShape({"ahegao", "tongue", "blush", "open", "ah"}, 100.f, 4);
       break;
 
@@ -376,9 +387,9 @@ inline void CompileMaterialOverrides(const Config& cfg,
       out.push_back(std::move(en));
 
       const float levelScale = std::clamp(prof.eyeHighlightEnable, 0.f, 2.f);
-      const float mr = levelScale * prof.eyeHighlightBoost * prof.eyeHighlightTint[0];
-      const float mg = levelScale * prof.eyeHighlightBoost * prof.eyeHighlightTint[1];
-      const float mb = levelScale * prof.eyeHighlightBoost * prof.eyeHighlightTint[2];
+      const float mr = levelScale * prof.eyeHighlightTint[0];
+      const float mg = levelScale * prof.eyeHighlightTint[1];
+      const float mb = levelScale * prof.eyeHighlightTint[2];
       if (!EiemGlobalMaterials::Nearly(mr, 1.f) || !EiemGlobalMaterials::Nearly(mg, 1.f) || !EiemGlobalMaterials::Nearly(mb, 1.f)) {
         MO col;
         col.shader = "HGRP/CharacterNPR_Eye";
@@ -392,15 +403,42 @@ inline void CompileMaterialOverrides(const Config& cfg,
       }
     }
     if (prof.eyeTintOverride) {
-      MO tint;
-      tint.shader = "HGRP/CharacterNPR_Eye";
-      tint.property = "_EyeTintColor";
-      tint.character = charId;
-      tint.kind = MO::Color;
-      tint.op = MO::Multiply;
-      tint.values = {prof.eyeTintColor[0], prof.eyeTintColor[1], prof.eyeTintColor[2], 1.f};
-      tint.characterOnly = true;
-      out.push_back(std::move(tint));
+      if (!EiemGlobalMaterials::Nearly(prof.eyeHue, 0.f) ||
+          !EiemGlobalMaterials::Nearly(prof.eyeSat, 1.f) ||
+          !EiemGlobalMaterials::Nearly(prof.eyeVal, 1.f)) {
+        MO hsv;
+        hsv.shader = "HGRP/CharacterNPR_Eye";
+        hsv.property = "_BaseColor";
+        hsv.character = charId;
+        hsv.kind = MO::Color;
+        hsv.op = MO::HsvShift;
+        hsv.values = {prof.eyeHue, prof.eyeSat, prof.eyeVal, 1.f};
+        hsv.characterOnly = true;
+        out.push_back(std::move(hsv));
+      }
+      if (!EiemGlobalMaterials::Nearly(prof.eyeTintColor[0], 1.f) ||
+          !EiemGlobalMaterials::Nearly(prof.eyeTintColor[1], 1.f) ||
+          !EiemGlobalMaterials::Nearly(prof.eyeTintColor[2], 1.f)) {
+        MO bm;
+        bm.shader = "HGRP/CharacterNPR_Eye";
+        bm.property = "_BaseColor";
+        bm.character = charId;
+        bm.kind = MO::Color;
+        bm.op = MO::Multiply;
+        bm.values = {prof.eyeTintColor[0], prof.eyeTintColor[1], prof.eyeTintColor[2], 1.f};
+        bm.characterOnly = true;
+        out.push_back(std::move(bm));
+
+        MO tint;
+        tint.shader = "HGRP/CharacterNPR_Eye";
+        tint.property = "_EyeTintColor";
+        tint.character = charId;
+        tint.kind = MO::Color;
+        tint.op = MO::Multiply;
+        tint.values = {prof.eyeTintColor[0], prof.eyeTintColor[1], prof.eyeTintColor[2], 1.f};
+        tint.characterOnly = true;
+        out.push_back(std::move(tint));
+      }
     }
     if (prof.heartMatcapEnabled) {
       const float hi = std::clamp(prof.heartMatcapIntensity, 0.1f, 4.f);
@@ -519,7 +557,13 @@ inline Config LoadConfigFile(const std::filesystem::path& path) {
         else if (key == "eye_highlight_boost") curProf->eyeHighlightBoost = ParseFloat(val, curProf->eyeHighlightBoost);
         else if (key == "eye_highlight_tint") curProf->eyeHighlightTint = EiemGlobalMaterials::ParseVec3(val, curProf->eyeHighlightTint);
         else if (key == "eye_tint_override") curProf->eyeTintOverride = ParseBool(val, curProf->eyeTintOverride);
+        else if (key == "eye_hue") curProf->eyeHue = ParseFloat(val, curProf->eyeHue);
+        else if (key == "eye_sat") curProf->eyeSat = ParseFloat(val, curProf->eyeSat);
+        else if (key == "eye_val") curProf->eyeVal = ParseFloat(val, curProf->eyeVal);
         else if (key == "eye_tint_color") curProf->eyeTintColor = EiemGlobalMaterials::ParseVec3(val, curProf->eyeTintColor);
+        else if (key == "eye_roll") curProf->eyeRollAmount = ParseFloat(val, curProf->eyeRollAmount);
+        else if (key == "mouth_open") curProf->mouthOpenAmount = ParseFloat(val, curProf->mouthOpenAmount);
+        else if (key == "tongue_out") curProf->tongueOutAmount = ParseFloat(val, curProf->tongueOutAmount);
         else if (key == "heart_matcap") curProf->heartMatcapEnabled = ParseBool(val, curProf->heartMatcapEnabled);
         else if (key == "heart_use_matcap") curProf->heartEyeUseMatcap = ParseBool(val, curProf->heartEyeUseMatcap);
         else if (key == "heart_matcap_intensity") curProf->heartMatcapIntensity = ParseFloat(val, curProf->heartMatcapIntensity);
@@ -550,7 +594,13 @@ inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, c
   ss << "eye_highlight_boost=" << prof.eyeHighlightBoost << "\n";
   ss << "eye_highlight_tint=" << prof.eyeHighlightTint[0] << "," << prof.eyeHighlightTint[1] << "," << prof.eyeHighlightTint[2] << "\n";
   ss << "eye_tint_override=" << (prof.eyeTintOverride ? "true" : "false") << "\n";
+  ss << "eye_hue=" << prof.eyeHue << "\n";
+  ss << "eye_sat=" << prof.eyeSat << "\n";
+  ss << "eye_val=" << prof.eyeVal << "\n";
   ss << "eye_tint_color=" << prof.eyeTintColor[0] << "," << prof.eyeTintColor[1] << "," << prof.eyeTintColor[2] << "\n";
+  ss << "eye_roll=" << prof.eyeRollAmount << "\n";
+  ss << "mouth_open=" << prof.mouthOpenAmount << "\n";
+  ss << "tongue_out=" << prof.tongueOutAmount << "\n";
   ss << "heart_matcap=" << (prof.heartMatcapEnabled ? "true" : "false") << "\n";
   ss << "heart_use_matcap=" << (prof.heartEyeUseMatcap ? "true" : "false") << "\n";
   ss << "heart_matcap_intensity=" << prof.heartMatcapIntensity << "\n";

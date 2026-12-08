@@ -895,20 +895,6 @@ class Window {
             }
           }
         }
-        // --- Eyes ---
-        if(ImGui::CollapsingHeader(Localized(u8"瞳色：眼部色相 / 染色###eye","Eye Color: Hue / Saturation / Tint###eye"))){
-          if(ImGui::Checkbox(Localized(u8"启用变瞳色","Enable Eye Color"),&q.eyeEnabled))changed=true;
-          if(q.eyeEnabled){
-            float hueDeg=q.eyeHue*360.f;
-            if(ImGui::SliderFloat(Localized(u8"瞳色色相偏移 (°)","Eye Hue Shift (°)"),&hueDeg,-180.f,180.f,"%.1f")){q.eyeHue=hueDeg/360.f;changed=true;}
-            if(ImGui::SliderFloat(Localized(u8"瞳色饱和度","Eye Saturation"),&q.eyeSat,0.f,2.5f,"%.2f"))changed=true;
-            if(ImGui::SliderFloat(Localized(u8"瞳色明度","Eye Brightness"),&q.eyeVal,0.1f,2.5f,"%.2f"))changed=true;
-            if(ImGui::ColorEdit3(Localized(u8"瞳色染色 (乘)","Eye Tint (Mul)"),q.eyeTint.data()))changed=true;
-            if(ImGui::Button(Localized(u8"重置瞳色","Reset Eyes"))){
-              q.eyeHue=0.f;q.eyeSat=1.f;q.eyeVal=1.f;q.eyeTint={1.f,1.f,1.f};changed=true;
-            }
-          }
-        }
         ImGui::EndTabItem();
       }
       // Tab 2: Live Shader Inspector & Custom Overrides
@@ -1424,8 +1410,22 @@ class Window {
     presetBtn(Localized(u8"迷离/阿嘿颜","Ahegao"),P::Ahegao,true);
     presetBtn(Localized(u8"黑脸阴影","Gloom"),P::Gloom,true);
 
+    ImGui::SeparatorText(Localized(u8"快捷表情微调 (全角色通用)","Quick Expression Sliders (Universal)"));
+    if(ImGui::SliderFloat(Localized(u8"翻白眼程度","Eye Roll"),&workProf.eyeRollAmount,0.f,2.f,"%.2f")){
+      if(workProf.eyeRollAmount>1e-3f)workProf.enabled=true;
+      changed=true;
+    }
+    if(ImGui::SliderFloat(Localized(u8"开口程度","Mouth Open"),&workProf.mouthOpenAmount,0.f,2.f,"%.2f")){
+      if(workProf.mouthOpenAmount>1e-3f)workProf.enabled=true;
+      changed=true;
+    }
+    if(ImGui::SliderFloat(Localized(u8"吐舌程度","Tongue Out"),&workProf.tongueOutAmount,0.f,2.f,"%.2f")){
+      if(workProf.tongueOutAmount>1e-3f)workProf.enabled=true;
+      changed=true;
+    }
+
     if(ImGui::BeginTabBar("##face-studio-tabs")){
-      if(ImGui::BeginTabItem(Localized(u8"表情贴图 & 瞳光 (Shader)###face-shader","EmotionMap & Eyes###face-shader"))){
+      if(ImGui::BeginTabItem(Localized(u8"表情贴图 & 瞳色/瞳光###face-shader","EmotionMap & Eyes###face-shader"))){
         if(ImGui::Checkbox(Localized(u8"启用脸部表情贴图 (_UseEmotionMap)","Enable _UseEmotionMap"),&workProf.emotionMapEnabled)){
           if(workProf.emotionMapEnabled)workProf.enabled=true;
           changed=true;
@@ -1475,28 +1475,40 @@ class Window {
             workProf.enabled=true;changed=true;
           }
         }
+        ImGui::Separator();
         if(ImGui::Checkbox(Localized(u8"覆写瞳孔高光 (3D高光骨 + Shader)","Override Eye Highlight (3D Bone + Shader)"),&workProf.eyeHighlightOverride)){
           if(workProf.eyeHighlightOverride)workProf.enabled=true;
           changed=true;
         }
         if(workProf.eyeHighlightOverride){
-          if(ImGui::SliderFloat(Localized(u8"高光大小/开关 (0=完全失神 / 1=原版 / 2=放大)","Highlight Size (0=Dead / 1=Native / 2=Big)"),&workProf.eyeHighlightEnable,0.f,2.f,"%.2f")){
-            workProf.enabled=true;changed=true;
-          }
-          if(ImGui::SliderFloat(Localized(u8"高光亮度倍率","Highlight Boost"),&workProf.eyeHighlightBoost,0.f,4.f,"%.2fx")){
+          if(ImGui::SliderFloat(Localized(u8"瞳孔高光 (0=完全失神 / 1=原版 / 2=放大)","Eye Highlight (0=Dead / 1=Native / 2=Big)"),&workProf.eyeHighlightEnable,0.f,2.f,"%.2f")){
             workProf.enabled=true;changed=true;
           }
           if(ImGui::ColorEdit3(Localized(u8"高光染色 (_EyeHighLightColor)","Highlight Tint"),workProf.eyeHighlightTint.data())){
             workProf.enabled=true;changed=true;
           }
         }
-        if(ImGui::Checkbox(Localized(u8"覆写瞳孔底色微调 (_EyeTintColor)","Override Eye Tint"),&workProf.eyeTintOverride)){
+        ImGui::Separator();
+        if(ImGui::Checkbox(Localized(u8"启用变瞳色 (色相 / 饱和度 / 明度 / 染色)","Enable Eye Color (Hue / Sat / Val / Tint)"),&workProf.eyeTintOverride)){
           if(workProf.eyeTintOverride)workProf.enabled=true;
           changed=true;
         }
         if(workProf.eyeTintOverride){
-          if(ImGui::ColorEdit3(Localized(u8"瞳孔染色","Eye Tint"),workProf.eyeTintColor.data())){
+          float hueDeg=workProf.eyeHue*360.f;
+          if(ImGui::SliderFloat(Localized(u8"瞳色色相偏移 (°)","Eye Hue Shift (°)"),&hueDeg,-180.f,180.f,"%.1f")){
+            workProf.eyeHue=hueDeg/360.f;workProf.enabled=true;changed=true;
+          }
+          if(ImGui::SliderFloat(Localized(u8"瞳色饱和度","Eye Saturation"),&workProf.eyeSat,0.f,2.5f,"%.2f")){
             workProf.enabled=true;changed=true;
+          }
+          if(ImGui::SliderFloat(Localized(u8"瞳色明度","Eye Brightness"),&workProf.eyeVal,0.1f,2.5f,"%.2f")){
+            workProf.enabled=true;changed=true;
+          }
+          if(ImGui::ColorEdit3(Localized(u8"瞳色染色 (乘)","Eye Tint (Mul)"),workProf.eyeTintColor.data())){
+            workProf.enabled=true;changed=true;
+          }
+          if(ImGui::SmallButton(Localized(u8"重置瞳色","Reset Eye Color"))){
+            workProf.eyeHue=0.f;workProf.eyeSat=1.f;workProf.eyeVal=1.f;workProf.eyeTintColor={1.f,1.f,1.f};changed=true;
           }
         }
         ImGui::EndTabItem();

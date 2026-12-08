@@ -445,16 +445,7 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
     pushHsvAndTint(q.hairShader, prop, q.hairHue, q.hairSat, q.hairVal, q.hairTint);
   }
 
-  // 4. Eyes
-  const auto eyeShader = q.eyeShader.empty() ? DetectEyeShader(catalog) : q.eyeShader;
-  const auto* eyeInfo = FindShaderInCatalog(catalog, eyeShader);
-  if (q.eyeEnabled && !eyeShader.empty()) {
-    const auto prop = PickProperty(
-        eyeInfo, q.eyeColorProp,
-        {"_BaseColor", "_MainColor", "_Color", "_EyeColor", "_IrisColor"},
-        {"basecolor", "maincolor", "eyecolor", "iriscolor"}, true, "_BaseColor");
-    pushHsvAndTint(eyeShader, prop, q.eyeHue, q.eyeSat, q.eyeVal, q.eyeTint);
-  }
+  // 4. Eyes (moved to Face Studio tab to unify Eye Color / Highlight / Heart-Eye)
 
   // 5. Custom inspector overrides
   for (const auto& c : prof.custom) {

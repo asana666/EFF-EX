@@ -25,38 +25,43 @@ enum class Preset : int {
   OpenMouth = 4,
   Wink = 5,
   HeartEye = 6,
-  Ahegao = 7
+  Ahegao = 7,
+  Gloom = 8
 };
 
 struct Profile {
   bool enabled = false;
   int preset = 0;
 
-  // Shader EmotionMap (HGRP/CharacterNPR_Skin)
+  // Shader EmotionMap (HGRP/CharacterNPR_Skin):
+  // Verified live on Endfield: index 1 = Pink Cheek Blush, index 2 = Dark Gloom Shadow!
   bool emotionMapEnabled = false;
   float emotionIndex = 1.f;
   float emotionBlend = 1.f;
 
-  // Eye highlight override (HGRP/CharacterNPR_Eye)
+  // Eye highlight & tint override (HGRP/CharacterNPR_Eye)
   bool eyeHighlightOverride = false;
   float eyeHighlightEnable = 1.f; // 0 = dim/dull eyes, 1 = normal/bright
   float eyeHighlightBoost = 1.f;  // multiplies _EyeHighLightColor
+  std::array<float, 3> eyeHighlightTint{1.f, 1.f, 1.f}; // tints _EyeHighLightColor (e.g. pink love glow)
+  bool eyeTintOverride = false;
+  std::array<float, 3> eyeTintColor{1.f, 1.f, 1.f};     // multiplies _EyeTintColor
 
-  // SkeletalMorphCore facial rig weights (0.0 .. 1.5)
+  // SkeletalMorphCore facial rig weights (-0.5 .. 2.5)
   std::map<std::string, float> morphWeights;
   // SkinnedMeshRenderer BlendShape weights (0.0 .. 100.0)
   std::map<std::string, float> blendShapes;
 
   bool HasAnyActive() const {
     if (!enabled) return false;
-    if (emotionMapEnabled || eyeHighlightOverride) return true;
+    if (emotionMapEnabled || eyeHighlightOverride || eyeTintOverride) return true;
     for (const auto& [k, v] : morphWeights) if (std::fabs(v) > 1e-4f) return true;
     for (const auto& [k, v] : blendShapes) if (std::fabs(v) > 1e-3f) return true;
     return false;
   }
 
   bool HasShaderActive() const {
-    return enabled && (emotionMapEnabled || eyeHighlightOverride);
+    return enabled && (emotionMapEnabled || eyeHighlightOverride || eyeTintOverride);
   }
 
   bool operator==(const Profile& o) const {
@@ -66,6 +71,9 @@ struct Profile {
            eyeHighlightOverride == o.eyeHighlightOverride &&
            eyeHighlightEnable == o.eyeHighlightEnable &&
            eyeHighlightBoost == o.eyeHighlightBoost &&
+           eyeHighlightTint == o.eyeHighlightTint &&
+           eyeTintOverride == o.eyeTintOverride &&
+           eyeTintColor == o.eyeTintColor &&
            morphWeights == o.morphWeights && blendShapes == o.blendShapes;
   }
 };
@@ -112,9 +120,14 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
   prof.morphWeights.clear();
   prof.blendShapes.clear();
   prof.emotionMapEnabled = false;
+  prof.emotionIndex = 1.f;
+  prof.emotionBlend = 1.f;
   prof.eyeHighlightOverride = false;
   prof.eyeHighlightEnable = 1.f;
   prof.eyeHighlightBoost = 1.f;
+  prof.eyeHighlightTint = {1.f, 1.f, 1.f};
+  prof.eyeTintOverride = false;
+  prof.eyeTintColor = {1.f, 1.f, 1.f};
 
   if (preset == Preset::None) {
     prof.enabled = false;
@@ -164,15 +177,17 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
 
   switch (preset) {
     case Preset::Blush:
+      // Verified live: _EmotionIndex=1 is pink cheek blush!
+      // Keep eyes OPEN & soft (never use eye_shy_a which shuts eyelids completely).
       prof.emotionMapEnabled = true;
       prof.emotionIndex = 1.f;
-      prof.emotionBlend = 1.f;
-      if (!setExactPair("eye_shy_a_L_ctrl", "eye_shy_a_R_ctrl", 0.75f))
-        matchMorph({"eye_"}, {"shy", "favour"}, 0.75f, 2);
-      if (!setExactPair("brow_shy_a_L_ctrl", "brow_shy_a_R_ctrl", 0.75f))
-        matchMorph({"brow_"}, {"shy", "sad", "worried"}, 0.75f, 2);
-      if (!setExactMorph("mouth_shy_a_ctrl", 0.70f))
-        matchMorph({"mouth_"}, {"shy", "favour", "happy_s"}, 0.70f, 1);
+      prof.emotionBlend = 0.95f;
+      if (!setExactPair("eye_favour_a_L_ctrl", "eye_favour_a_R_ctrl", 0.25f))
+        matchMorph({"eye_"}, {"favour", "happy_s"}, 0.25f, 2);
+      if (!setExactPair("brow_shy_a_L_ctrl", "brow_shy_a_R_ctrl", 0.55f))
+        matchMorph({"brow_"}, {"shy", "worried"}, 0.55f, 2);
+      if (!setExactMorph("mouth_shy_a_ctrl", 0.50f))
+        matchMorph({"mouth_"}, {"shy", "favour", "happy_s"}, 0.50f, 1);
       matchShape({"blush", "cheek", "shy"}, 100.f, 2);
       break;
 
@@ -217,39 +232,69 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
       break;
 
     case Preset::HeartEye:
+      // Fixed: use _EmotionIndex=1 (pink blush, NOT 2 which is black gloom shadow!)
+      // + vivid pink-magenta eye highlight glow + dilated pupils + enlarged 3D highlight meshes!
       prof.emotionMapEnabled = true;
-      prof.emotionIndex = 2.f;
-      prof.emotionBlend = 1.f;
+      prof.emotionIndex = 1.f;
+      prof.emotionBlend = 0.90f;
       prof.eyeHighlightOverride = true;
       prof.eyeHighlightEnable = 1.f;
-      prof.eyeHighlightBoost = 1.8f;
-      if (!setExactPair("eye_favour_a_L_ctrl", "eye_favour_a_R_ctrl", 0.90f))
-        matchMorph({"eye_"}, {"favour", "happy_l"}, 0.90f, 2);
-      if (!setExactPair("brow_favour_a_L_ctrl", "brow_favour_a_R_ctrl", 0.80f))
-        matchMorph({"brow_"}, {"favour", "shy"}, 0.80f, 2);
-      if (!setExactMorph("mouth_favour_a_ctrl", 0.85f))
-        matchMorph({"mouth_"}, {"favour", "happy_l", "a_happy"}, 0.85f, 1);
+      prof.eyeHighlightBoost = 2.6f;
+      prof.eyeHighlightTint = {1.50f, 0.38f, 0.92f};
+      prof.eyeTintOverride = true;
+      prof.eyeTintColor = {1.22f, 0.86f, 1.12f};
+      if (!setExactPair("eye_favour_a_L_ctrl", "eye_favour_a_R_ctrl", 0.85f))
+        matchMorph({"eye_"}, {"favour", "happy_l"}, 0.85f, 2);
+      setExactPair("eye_scale_u_L_ctrl", "eye_scale_u_R_ctrl", 0.65f);
+      setExactPair("eye_highlighscale_u_L_ctrl", "eye_highlighscale_u_R_ctrl", 1.10f);
+      if (!setExactPair("brow_favour_a_L_ctrl", "brow_favour_a_R_ctrl", 0.75f))
+        matchMorph({"brow_"}, {"favour", "shy"}, 0.75f, 2);
+      if (!setExactMorph("mouth_favour_a_ctrl", 0.80f))
+        matchMorph({"mouth_"}, {"favour", "happy_l", "a_happy"}, 0.80f, 1);
       matchShape({"heart", "star", "blush"}, 100.f, 2);
       break;
 
     case Preset::Ahegao:
+      // Fixed: deep pink blush + zero eye highlight + strong upward cross-eyed pupil roll
+      // + half-lidded dazed eyelids (NO eye_pain_a which squeezed eyes shut!) + wide-open slack mouth!
       prof.emotionMapEnabled = true;
       prof.emotionIndex = 1.f;
-      prof.emotionBlend = 1.f;
+      prof.emotionBlend = 1.0f;
       prof.eyeHighlightOverride = true;
       prof.eyeHighlightEnable = 0.f;
-      prof.eyeHighlightBoost = 0.25f;
-      // Roll pupils up + half-closed dazed lids + worried/pain brows + wide open mouth!
-      setExactPair("eye_offset_u_L_ctrl", "eye_offset_u_R_ctrl", 1.15f);
-      setExactPair("eye_lowereyelid_a_L_ctrl", "eye_lowereyelid_a_R_ctrl", 0.75f);
-      if (!setExactPair("eye_pain_a_L_ctrl", "eye_pain_a_R_ctrl", 0.55f))
-        matchMorph({"eye_"}, {"vertigo", "thinkclose", "pain", "sad"}, 0.55f, 2);
-      if (!setExactPair("brow_pain_a_L_ctrl", "brow_pain_a_R_ctrl", 0.95f))
-        matchMorph({"brow_"}, {"pain", "worried", "sad_l", "shy"}, 0.95f, 2);
-      if (!setExactMorph("mouth_a_surprised_ctrl", 1.15f))
-        if (!setExactMorph("mouth_a_normal_ctrl", 1.15f))
-          matchMorph({"mouth_"}, {"_a_", "surprised", "pain", "open"}, 1.15f, 1);
+      prof.eyeHighlightBoost = 0.08f;
+      prof.eyeHighlightTint = {1.f, 1.f, 1.f};
+      setExactPair("eye_offset_u_L_ctrl", "eye_offset_u_R_ctrl", 1.85f);
+      setExactMorph("eye_offset_r_L_ctrl", 0.42f);
+      setExactMorph("eye_offset_l_R_ctrl", 0.42f);
+      setExactPair("eye_scale_d_L_ctrl", "eye_scale_d_R_ctrl", 0.35f);
+      setExactPair("eye_highlighscale_d_L_ctrl", "eye_highlighscale_d_R_ctrl", 1.0f);
+      setExactMorph("eye_vertigo_a_ctrl", 0.45f);
+      setExactPair("eye_despise_a_L_ctrl", "eye_despise_a_R_ctrl", 0.35f);
+      setExactPair("eye_lowereyelid_a_L_ctrl", "eye_lowereyelid_a_R_ctrl", 0.65f);
+      if (!setExactPair("brow_worried_a_L_ctrl", "brow_worried_a_R_ctrl", 0.90f))
+        matchMorph({"brow_"}, {"worried", "sad_l", "shy"}, 0.90f, 2);
+      setExactPair("brow_shy_a_L_ctrl", "brow_shy_a_R_ctrl", 0.40f);
+      setExactMorph("mouth_surprised_l_a_ctrl", 0.95f);
+      setExactMorph("mouth_a_happy_ctrl", 0.65f);
+      setExactMorph("mouth_scale_u_M_ctrl", 0.50f);
       matchShape({"ahegao", "tongue", "blush", "open", "ah"}, 100.f, 4);
+      break;
+
+    case Preset::Gloom:
+      // Verified live: _EmotionIndex=2 is Endfield's dark gloom / horror face shadow!
+      prof.emotionMapEnabled = true;
+      prof.emotionIndex = 2.f;
+      prof.emotionBlend = 1.0f;
+      prof.eyeHighlightOverride = true;
+      prof.eyeHighlightEnable = 0.f;
+      prof.eyeHighlightBoost = 0.08f;
+      setExactPair("eye_highlighscale_d_L_ctrl", "eye_highlighscale_d_R_ctrl", 1.0f);
+      if (!setExactPair("eye_despise_a_L_ctrl", "eye_despise_a_R_ctrl", 0.70f))
+        matchMorph({"eye_"}, {"despise", "disdain", "contempt"}, 0.70f, 2);
+      if (!setExactPair("brow_despise_a_L_ctrl", "brow_despise_a_R_ctrl", 0.70f))
+        matchMorph({"brow_"}, {"despise", "serious", "sad"}, 0.70f, 2);
+      setExactMorph("mouth_despise_a_ctrl", 0.65f);
       break;
 
     default:
@@ -306,17 +351,31 @@ inline void CompileMaterialOverrides(const Config& cfg,
       en.characterOnly = true;
       out.push_back(std::move(en));
 
-      if (!EiemGlobalMaterials::Nearly(prof.eyeHighlightBoost, 1.f)) {
+      const float mr = prof.eyeHighlightBoost * prof.eyeHighlightTint[0];
+      const float mg = prof.eyeHighlightBoost * prof.eyeHighlightTint[1];
+      const float mb = prof.eyeHighlightBoost * prof.eyeHighlightTint[2];
+      if (!EiemGlobalMaterials::Nearly(mr, 1.f) || !EiemGlobalMaterials::Nearly(mg, 1.f) || !EiemGlobalMaterials::Nearly(mb, 1.f)) {
         MO col;
         col.shader = "HGRP/CharacterNPR_Eye";
         col.property = "_EyeHighLightColor";
         col.character = charId;
         col.kind = MO::Color;
         col.op = MO::Multiply;
-        col.values = {prof.eyeHighlightBoost, prof.eyeHighlightBoost, prof.eyeHighlightBoost, 1.f};
+        col.values = {mr, mg, mb, 1.f};
         col.characterOnly = true;
         out.push_back(std::move(col));
       }
+    }
+    if (prof.eyeTintOverride) {
+      MO tint;
+      tint.shader = "HGRP/CharacterNPR_Eye";
+      tint.property = "_EyeTintColor";
+      tint.character = charId;
+      tint.kind = MO::Color;
+      tint.op = MO::Multiply;
+      tint.values = {prof.eyeTintColor[0], prof.eyeTintColor[1], prof.eyeTintColor[2], 1.f};
+      tint.characterOnly = true;
+      out.push_back(std::move(tint));
     }
   };
   emitProfile("", cfg.global);
@@ -372,6 +431,9 @@ inline Config LoadConfigFile(const std::filesystem::path& path) {
         else if (key == "eye_highlight_override") curProf->eyeHighlightOverride = ParseBool(val, curProf->eyeHighlightOverride);
         else if (key == "eye_highlight_enable") curProf->eyeHighlightEnable = ParseFloat(val, curProf->eyeHighlightEnable);
         else if (key == "eye_highlight_boost") curProf->eyeHighlightBoost = ParseFloat(val, curProf->eyeHighlightBoost);
+        else if (key == "eye_highlight_tint") curProf->eyeHighlightTint = EiemGlobalMaterials::ParseVec3(val, curProf->eyeHighlightTint);
+        else if (key == "eye_tint_override") curProf->eyeTintOverride = ParseBool(val, curProf->eyeTintOverride);
+        else if (key == "eye_tint_color") curProf->eyeTintColor = EiemGlobalMaterials::ParseVec3(val, curProf->eyeTintColor);
       } else if (sub == "Morphs") {
         const float w = ParseFloat(val, 0.f);
         if (std::fabs(w) > 1e-4f) curProf->morphWeights[key] = w;
@@ -393,7 +455,10 @@ inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, c
   ss << "emotion_blend=" << prof.emotionBlend << "\n";
   ss << "eye_highlight_override=" << (prof.eyeHighlightOverride ? "true" : "false") << "\n";
   ss << "eye_highlight_enable=" << prof.eyeHighlightEnable << "\n";
-  ss << "eye_highlight_boost=" << prof.eyeHighlightBoost << "\n\n";
+  ss << "eye_highlight_boost=" << prof.eyeHighlightBoost << "\n";
+  ss << "eye_highlight_tint=" << prof.eyeHighlightTint[0] << "," << prof.eyeHighlightTint[1] << "," << prof.eyeHighlightTint[2] << "\n";
+  ss << "eye_tint_override=" << (prof.eyeTintOverride ? "true" : "false") << "\n";
+  ss << "eye_tint_color=" << prof.eyeTintColor[0] << "," << prof.eyeTintColor[1] << "," << prof.eyeTintColor[2] << "\n\n";
   if (!prof.morphWeights.empty()) {
     ss << "[" << prefix << "Morphs]\n";
     for (const auto& [k, v] : prof.morphWeights) {

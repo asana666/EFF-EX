@@ -666,8 +666,7 @@ void ScanLiveShaders() noexcept {
             if(s.name.rfind("HGRP/Character",0)!=0&&s.name.find("Character")==std::string::npos)continue;
             dump<<"=== "<<s.name<<" (slots="<<s.rendererCount<<", props="<<s.properties.size()<<") ===\n";
             for(const auto& p:s.properties){
-              if(p.type==EiemGlobalMaterials::ShaderProp::Texture)continue;
-              const char* tn=p.type==0?"Color":p.type==1?"Vec4":p.type==2?"Float":p.type==3?"Range":"Int";
+              const char* tn=p.type==0?"Color":p.type==1?"Vec4":p.type==2?"Float":p.type==3?"Range":p.type==4?"Texture":"Int";
               dump<<"  ["<<tn<<"] "<<p.name;
               if(p.hasSample){
                 if(p.type==2||p.type==3)dump<<" = "<<p.sample[0];

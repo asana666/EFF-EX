@@ -269,16 +269,21 @@ void OnFaceUpdated(void* core) noexcept {
     }
     RuntimeBones::BindMethods();
 
-    for (const auto& [boneId, offset] : blendedByBone) {
-      auto bit = entry.bones.find(boneId);
-      if (bit == entry.bones.end()) continue;
-      auto& bone = bit->second;
+    // Write active morphed bones AND restore any bone that was touched by a previous preset but not this one!
+    for (auto& [boneId, bone] : entry.bones) {
       void* t = bone.transform.Get();
       if (!Alive(t)) continue;
-      if (!bone.before) bone.before = DirectFacePose::Current(t);
-      const auto target = GameFaceAnimation::ComposeFaceBone(bone.rest, offset);
-      bone.applied = target;
-      RuntimeBones::Write(t, target);
+      auto bit = blendedByBone.find(boneId);
+      if (bit != blendedByBone.end()) {
+        if (!bone.before) bone.before = DirectFacePose::Current(t);
+        const auto target = GameFaceAnimation::ComposeFaceBone(bone.rest, bit->second);
+        bone.applied = target;
+        RuntimeBones::Write(t, target);
+      } else if (bone.before && bone.applied) {
+        RuntimeBones::Write(t, *bone.before);
+        bone.before.reset();
+        bone.applied.reset();
+      }
     }
     entry.appliedLastFrame = true;
   } catch (const std::exception& e) {

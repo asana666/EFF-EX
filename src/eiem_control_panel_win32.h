@@ -1418,10 +1418,11 @@ class Window {
     presetBtn(Localized(u8"脸红害羞","Blush"),P::Blush,true);
     presetBtn(Localized(u8"微笑","Smile"),P::Smile,true);
     presetBtn(Localized(u8"眯眼笑","Squint"),P::Squint,true);
-    presetBtn(Localized(u8"张嘴惊讶","Open"),P::OpenMouth,false);
-    presetBtn(Localized(u8"Wink 眨眼","Wink"),P::Wink,true);
-    presetBtn(Localized(u8"心动/爱心眼","Heart"),P::HeartEye,true);
+    presetBtn(Localized(u8"张嘴惊讶","Open"),P::OpenMouth,true);
+    presetBtn(Localized(u8"Wink 眨眼","Wink"),P::Wink,false);
+    presetBtn(Localized(u8"桃粉心动眼","Heart"),P::HeartEye,true);
     presetBtn(Localized(u8"迷离/阿嘿颜","Ahegao"),P::Ahegao,true);
+    presetBtn(Localized(u8"黑脸阴影","Gloom"),P::Gloom,true);
 
     if(ImGui::BeginTabBar("##face-studio-tabs")){
       if(ImGui::BeginTabItem(Localized(u8"表情贴图 & 瞳光 (Shader)###face-shader","EmotionMap & Eyes###face-shader"))){
@@ -1430,12 +1431,18 @@ class Window {
           changed=true;
         }
         if(workProf.emotionMapEnabled){
-          if(ImGui::SliderFloat(Localized(u8"表情通道索引 (_EmotionIndex)","Emotion Index (_EmotionIndex)"),&workProf.emotionIndex,0.f,16.f,"%.1f")){
+          ImGui::TextDisabled("%s",Localized(u8"实机通道：1 = 粉红脸红 · 2 = 黑脸阴影","Live slots: 1 = Pink Blush · 2 = Dark Gloom Shadow"));
+          if(ImGui::SliderFloat(Localized(u8"表情通道索引 (_EmotionIndex)","Emotion Index (_EmotionIndex)"),&workProf.emotionIndex,0.f,8.f,"%.0f")){
+            workProf.emotionIndex=std::round(workProf.emotionIndex);
             workProf.enabled=true;changed=true;
           }
+          if(ImGui::SmallButton(Localized(u8"1: 粉红脸红","1: Blush"))){workProf.emotionIndex=1.f;workProf.enabled=true;changed=true;}
+          ImGui::SameLine();
+          if(ImGui::SmallButton(Localized(u8"2: 黑脸阴影","2: Gloom"))){workProf.emotionIndex=2.f;workProf.enabled=true;changed=true;}
+          ImGui::SameLine();
           if(ImGui::SmallButton("-1")){workProf.emotionIndex=std::max(0.f,std::floor(workProf.emotionIndex-1.f));workProf.enabled=true;changed=true;}
           ImGui::SameLine();
-          if(ImGui::SmallButton("+1")){workProf.emotionIndex=std::min(16.f,std::floor(workProf.emotionIndex+1.f));workProf.enabled=true;changed=true;}
+          if(ImGui::SmallButton("+1")){workProf.emotionIndex=std::min(8.f,std::floor(workProf.emotionIndex+1.f));workProf.enabled=true;changed=true;}
           if(ImGui::SliderFloat(Localized(u8"贴图混合强度 (_EmotionBlend)","Emotion Blend (_EmotionBlend)"),&workProf.emotionBlend,0.f,1.f,"%.2f")){
             workProf.enabled=true;changed=true;
           }
@@ -1449,7 +1456,19 @@ class Window {
           if(ImGui::SliderFloat(Localized(u8"瞳光开关 (0=失神 / 1=开启)","Eye Highlight (0=Off / 1=On)"),&workProf.eyeHighlightEnable,0.f,1.f,"%.2f")){
             workProf.enabled=true;changed=true;
           }
-          if(ImGui::SliderFloat(Localized(u8"瞳光亮度倍率","Highlight Boost"),&workProf.eyeHighlightBoost,0.f,3.f,"%.2fx")){
+          if(ImGui::SliderFloat(Localized(u8"瞳光亮度倍率","Highlight Boost"),&workProf.eyeHighlightBoost,0.f,4.f,"%.2fx")){
+            workProf.enabled=true;changed=true;
+          }
+          if(ImGui::ColorEdit3(Localized(u8"瞳光染色 (_EyeHighLightColor)","Highlight Tint"),workProf.eyeHighlightTint.data())){
+            workProf.enabled=true;changed=true;
+          }
+        }
+        if(ImGui::Checkbox(Localized(u8"覆写瞳孔底色微调 (_EyeTintColor)","Override Eye Tint"),&workProf.eyeTintOverride)){
+          if(workProf.eyeTintOverride)workProf.enabled=true;
+          changed=true;
+        }
+        if(workProf.eyeTintOverride){
+          if(ImGui::ColorEdit3(Localized(u8"瞳孔染色","Eye Tint"),workProf.eyeTintColor.data())){
             workProf.enabled=true;changed=true;
           }
         }
@@ -1475,7 +1494,7 @@ class Window {
             if(auto it=workProf.morphWeights.find(name);it!=workProf.morphWeights.end())val=it->second;
             if(morphActiveOnly&&std::fabs(val)<=1e-4f)continue;
             ImGui::PushID(int(i));
-            if(ImGui::SliderFloat(name.c_str(),&val,0.f,1.5f,"%.2f")){
+            if(ImGui::SliderFloat(name.c_str(),&val,-0.5f,2.5f,"%.2f")){
               workProf.enabled=true;
               if(std::fabs(val)<=1e-4f)workProf.morphWeights.erase(name);
               else workProf.morphWeights[name]=val;

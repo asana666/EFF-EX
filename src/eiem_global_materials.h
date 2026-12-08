@@ -157,6 +157,70 @@ inline std::string ExtractCharacterCode(const std::string& text) {
   return {};
 }
 
+// Fallback stem extractor for any character prefab/GameObject ending with _postmodel / _uimodel
+// even if it does not follow the chr_<digits>_<code> naming convention.
+inline std::string ExtractModelStemCode(const std::string& text) {
+  if (auto ch = ExtractCharacterCode(text); !ch.empty()) return ch;
+  auto low = LowerAscii(text);
+  if (auto slash = low.find_last_of("/\\"); slash != std::string::npos) low = low.substr(slash + 1);
+  for (const char* tag : {"_postmodel", "_uimodel"}) {
+    if (auto p = low.find(tag); p != std::string::npos && p > 0) {
+      auto stem = low.substr(0, p);
+      if (auto u = stem.rfind('_'); u != std::string::npos && u + 1 < stem.size()) stem = stem.substr(u + 1);
+      bool ok = !stem.empty() && stem.rfind("wpn", 0) != 0;
+      for (char c : stem) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) { ok = false; break; }
+      }
+      if (ok) return stem;
+    }
+  }
+  return {};
+}
+
+inline const char* KnownCharacterZhName(const std::string& code) {
+  static const std::pair<const char*, const char*> kMap[] = {
+    {"endminf", u8"女管理员"},
+    {"endminm", u8"男管理员"},
+    {"pelica", u8"佩丽卡"},
+    {"chen", u8"陈千语"},
+    {"wulfa", u8"狼卫"},
+    {"wolfgd", u8"狼卫"},
+    {"seraph", u8"赛希"},
+    {"xaihi", u8"赛希"},
+    {"aglina", u8"洁尔佩塔"},
+    {"avywen", u8"艾维文娜"},
+    {"aurora", u8"昼雪"},
+    {"lifeng", u8"黎风"},
+    {"laevat", u8"莱万汀"},
+    {"yvonne", u8"伊冯"},
+    {"dapan", u8"大潘"},
+    {"bounda", u8"余烬"},
+    {"ember", u8"余烬"},
+    {"antal", u8"安塔尔"},
+    {"lastrite", u8"别礼"},
+    {"tangtang", u8"汤汤"},
+    {"zhuangfy", u8"庄方宜"},
+    {"lizhiyan", u8"李芷妍"},
+    {"liino", u8"里诺"},
+    {"jsspsi", u8"巳/祀"},
+    {"minghe", u8"明赫"},
+  };
+  for (const auto& [k, v] : kMap) {
+    if (code == k) return v;
+  }
+  return nullptr;
+}
+
+inline std::string FormatCharacterLabel(const std::string& code, bool zh) {
+  if (code.empty()) return {};
+  if (zh) {
+    if (const char* name = KnownCharacterZhName(code)) {
+      return std::string(name) + " (" + code + ")";
+    }
+  }
+  return code;
+}
+
 inline bool ShaderMatchesPattern(const std::string& pattern, const std::string& shaderName) {
   if (pattern.empty() || pattern == "*") return true;
   if (pattern.back() == '*') {

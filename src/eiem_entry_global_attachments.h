@@ -261,7 +261,7 @@ void RebuildEffectiveRules() {
 
 void ScanCatalog() noexcept {
   try {
-    RuntimeBodySculpt::RefreshLiveRigs();
+    RuntimeBodySculpt::RefreshLiveRigs(true);
     auto cat = std::make_shared<EiemGlobalAttachments::Catalog>();
     cat->generation = ++catalogGeneration;
     std::set<std::string> chars;
@@ -292,6 +292,12 @@ void Frame() noexcept {
   try {
     if (RuntimeControls::panel.globalAttachments.scanRequested.exchange(false, std::memory_order_acq_rel)) {
       ScanCatalog();
+    } else if (RuntimeControls::panel.open.load(std::memory_order_relaxed)) {
+      static uint64_t autoScanOwnerRev = ~uint64_t(0);
+      static ULONGLONG autoScanAt = 0;
+      const uint64_t curRev = FullResourceReload::ownerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+      if (autoScanOwnerRev != curRev) { autoScanOwnerRev = curRev; autoScanAt = GetTickCount64() + 550; }
+      if (autoScanAt && GetTickCount64() >= autoScanAt) { autoScanAt = 0; ScanCatalog(); }
     }
 
     const bool hidden = !active.load(std::memory_order_relaxed) ||

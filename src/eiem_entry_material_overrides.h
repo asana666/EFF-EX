@@ -1,5 +1,238 @@
 #pragma once
 
+namespace RuntimeCharacterScanner {
+using RuntimeShapes::Alive;
+using RuntimeShapes::Call;
+using RuntimeShapes::Ref;
+using RuntimeShapes::Scalar;
+
+struct SceneOwner {
+  Ref root;
+  std::string character;
+  bool isPreview = false;
+};
+
+struct ScannerApi {
+  Ref animatorType;
+  void* findObjects2 = nullptr; // UnityEngine.Object.FindObjectsOfType(Type, bool)
+  void* findObjects1 = nullptr; // UnityEngine.Object.FindObjectsOfType(Type)
+  bool initialized = false;
+} scannerApi;
+
+std::unordered_map<void*, SceneOwner> sceneOwners;
+int lastSceneScanFrame = -9999;
+uint64_t sceneOwnerRevision = 0;
+
+void EnsureScannerApi() noexcept {
+  if (scannerApi.initialized) return;
+  scannerApi.initialized = true;
+  try {
+    size_t count = 0;
+    auto domain = il2cpp_domain_get();
+    auto assemblies = domain ? il2cpp_domain_get_assemblies(domain, &count) : nullptr;
+    if (!assemblies || !count) return;
+    if (auto animClass = FindClass("UnityEngine", "Animator", assemblies, count)) {
+      scannerApi.animatorType = FullResourceReload::Type(animClass);
+    }
+    if (auto objClass = FindClass("UnityEngine", "Object", assemblies, count)) {
+      scannerApi.findObjects2 = Exact(objClass, "FindObjectsOfType", {"System.Type", "System.Boolean"}, "UnityEngine.Object[]", true);
+      if (!scannerApi.findObjects2) {
+        scannerApi.findObjects1 = Exact(objClass, "FindObjectsOfType", {"System.Type"}, "UnityEngine.Object[]", true);
+      }
+    }
+  } catch (...) {}
+}
+
+inline bool LooksLikePreviewName(const std::string& text) {
+  const auto low = EiemGlobalMaterials::LowerAscii(text);
+  return low.find("uimodel") != std::string::npos || low.find("/uimodels/") != std::string::npos;
+}
+
+std::string ResolveCharacterCodeDeep(void* root, const std::string& path) noexcept {
+  namespace R = FullResourceReload;
+  try {
+    if (!path.empty()) {
+      const auto norm = R::NormalizeAssetPath(path);
+      if (auto ch = EiemCharacterMods::Character(norm); !ch.empty()) return ch;
+      if (auto ch = EiemGlobalMaterials::ExtractModelStemCode(norm); !ch.empty()) return ch;
+    }
+    if (!Alive(root)) return {};
+    if (auto ch = EiemGlobalMaterials::ExtractModelStemCode(String(Call(RuntimeShapes::api.name, root))); !ch.empty())
+      return ch;
+
+    // Climb up to 3 parent GameObjects in case Animator/Helper sits on a child node under chr_XXXX_...
+    if (R::api.goTransform && R::api.parent && R::api.componentGo) {
+      void* t = Call(R::api.goTransform, root);
+      for (int d = 0; d < 3 && Alive(t); ++d) {
+        t = Call(R::api.parent, t);
+        if (!Alive(t)) break;
+        void* pgo = Call(R::api.componentGo, t);
+        if (!Alive(pgo)) break;
+        if (auto ch = EiemGlobalMaterials::ExtractModelStemCode(String(Call(RuntimeShapes::api.name, pgo))); !ch.empty())
+          return ch;
+      }
+    }
+
+    // Inspect child Renderers (GameObject name, sharedMesh name, sharedMaterials names)
+    size_t inspected = 0;
+    for (const auto& comp : R::Components(root)) {
+      void* rObj = comp.Get();
+      if (!Alive(rObj) || !RuntimeShapes::RendererKind(rObj)) continue;
+      if (++inspected > 12) break;
+      if (auto ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, rObj))); !ch.empty())
+        return ch;
+      if (void* mesh = RuntimeShapes::SourceMesh(rObj); Alive(mesh)) {
+        if (auto ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, mesh))); !ch.empty())
+          return ch;
+      }
+      if (RuntimeMaterials::api.materials) {
+        auto mats = Ref::Make(Call(RuntimeMaterials::api.materials, rObj), false);
+        if (mats.Get()) {
+          for (auto mat : R::ReferenceArray(mats.Get())) {
+            if (!Alive(mat)) continue;
+            if (auto ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, mat))); !ch.empty())
+              return ch;
+          }
+        }
+      }
+    }
+  } catch (...) {}
+  return {};
+}
+
+void PruneSceneOwners() noexcept {
+  for (auto it = sceneOwners.begin(); it != sceneOwners.end();) {
+    if (it->second.root.Get() != it->first || !Alive(it->first)) {
+      it = sceneOwners.erase(it);
+      ++sceneOwnerRevision;
+    } else {
+      ++it;
+    }
+  }
+}
+
+void ScanSceneAnimators(bool force = false, std::vector<std::string>* unresolvedOut = nullptr) noexcept {
+  namespace R = FullResourceReload;
+  if (!RuntimeShapes::enabled || !RuntimeShapes::Main()) return;
+  PruneSceneOwners();
+  const int frame = RuntimeShapes::lastFrame;
+  if (!force && frame == lastSceneScanFrame) return;
+  lastSceneScanFrame = frame;
+  EnsureScannerApi();
+  if (!scannerApi.animatorType.Get() || !R::api.componentGo) return;
+
+  try {
+    void* arrObj = nullptr;
+    bool usedAllResources = false;
+    if (scannerApi.findObjects2) {
+      unsigned char includeInactive = 1;
+      void* args[] = {scannerApi.animatorType.Get(), &includeInactive};
+      arrObj = Call(scannerApi.findObjects2, nullptr, args);
+    } else if (scannerApi.findObjects1) {
+      void* args[] = {scannerApi.animatorType.Get()};
+      arrObj = Call(scannerApi.findObjects1, nullptr, args);
+    } else if (EffectDebug::api.allBundles) {
+      void* args[] = {scannerApi.animatorType.Get()};
+      arrObj = Call(EffectDebug::api.allBundles, nullptr, args);
+      usedAllResources = true;
+    }
+    if (!arrObj) return;
+
+    auto animArr = Ref::Make(arrObj, false);
+    const auto animators = R::ReferenceArray(animArr.Get());
+    size_t addedOrUpdated = 0;
+    size_t unresolvedLogged = 0;
+
+    for (void* anim : animators) {
+      if (!Alive(anim)) continue;
+      void* go = Call(R::api.componentGo, anim);
+      if (!Alive(go)) continue;
+
+      if (usedAllResources) {
+        bool isSceneObj = false;
+        if (RuntimeShapes::api.activeInHierarchy && Scalar<unsigned char>(RuntimeShapes::api.activeInHierarchy, go))
+          isSceneObj = true;
+        if (!isSceneObj && R::api.goTransform && R::api.parent) {
+          void* t = Call(R::api.goTransform, go);
+          if (Alive(t) && Alive(Call(R::api.parent, t))) isSceneObj = true;
+        }
+        if (!isSceneObj) {
+          const auto n = String(Call(RuntimeShapes::api.name, go));
+          if (n.find("(Clone)") != std::string::npos) isSceneObj = true;
+        }
+        if (!isSceneObj) continue;
+      }
+
+      // Climb up to 3 parents to anchor on the highest character-named root (e.g. chr_0011_seraph_postmodel)
+      void* anchor = go;
+      std::string anchorName = String(Call(RuntimeShapes::api.name, anchor));
+      if (R::api.goTransform && R::api.parent) {
+        void* t = Call(R::api.goTransform, anchor);
+        for (int d = 0; d < 3 && Alive(t); ++d) {
+          void* pt = Call(R::api.parent, t);
+          if (!Alive(pt)) break;
+          void* pgo = Call(R::api.componentGo, pt);
+          if (!Alive(pgo)) break;
+          const auto pn = String(Call(RuntimeShapes::api.name, pgo));
+          if (!EiemGlobalMaterials::ExtractModelStemCode(pn).empty()) {
+            anchor = pgo;
+            anchorName = pn;
+          }
+          t = pt;
+        }
+      }
+
+      const auto ch = ResolveCharacterCodeDeep(anchor, {});
+      if (!ch.empty()) {
+        bool preview = LooksLikePreviewName(anchorName) || (R::liveUIModels.count(anchor) != 0);
+        auto it = sceneOwners.find(anchor);
+        if (it == sceneOwners.end() || it->second.character != ch || it->second.isPreview != preview) {
+          sceneOwners.insert_or_assign(anchor, SceneOwner{Ref::Make(anchor, true), ch, preview});
+          ++sceneOwnerRevision;
+          ++addedOrUpdated;
+        }
+      } else if (unresolvedOut && unresolvedLogged < 16) {
+        // Record any humanoid Animator whose character code was not recognized for quick diagnostics
+        bool hasBip = false;
+        if (R::api.goTransform && R::api.childCount && R::api.getChild) {
+          void* t = Call(R::api.goTransform, anchor);
+          const int cc = Alive(t) ? Scalar<int>(R::api.childCount, t) : 0;
+          for (int i = 0; i < cc && i < 16; ++i) {
+            int idx = i;
+            void* a[] = {&idx};
+            void* c = Call(R::api.getChild, t, a);
+            if (!Alive(c)) continue;
+            const auto cn = EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name, c)));
+            if (cn == "bip001" || cn == "root") { hasBip = true; break; }
+          }
+        }
+        if (hasBip) {
+          unresolvedOut->push_back(anchorName);
+          ++unresolvedLogged;
+        }
+      }
+    }
+
+    if (force) {
+      std::set<std::string> chSet;
+      for (const auto& [ptr, so] : sceneOwners) if (!so.character.empty()) chSet.insert(so.character);
+      std::string joined;
+      for (const auto& c : chSet) { if (!joined.empty()) joined += ','; joined += c; }
+      Log("[CHAR-SCAN] animators=%zu sceneOwners=%zu updated=%zu chars=[%s]",
+          animators.size(), sceneOwners.size(), addedOrUpdated, joined.c_str());
+      if (unresolvedOut && !unresolvedOut->empty()) {
+        std::string u;
+        for (const auto& name : *unresolvedOut) { if (!u.empty()) u += ','; u += name; }
+        Log("[CHAR-SCAN-UNRESOLVED] count=%zu roots=[%s]", unresolvedOut->size(), u.c_str());
+      }
+    }
+  } catch (const std::exception& e) {
+    static unsigned failures = 0;
+    if (failures++ < 5) Log("[CHAR-SCAN-GAP] reason=%s", e.what());
+  }
+}
+} // namespace RuntimeCharacterScanner
+
 namespace RuntimeMaterialOverrides {
 using RuntimeMaterials::Call;
 using RuntimeMaterials::Ref;
@@ -38,7 +271,7 @@ std::map<std::tuple<std::string,std::string,int>,SavedProp> canonicalOriginals;
 // Keep dummy symbol `renderers` so eiem_entry_reload.h memory log continues compiling cleanly.
 std::unordered_map<void*,TrackedMaterial>& renderers=tracked;
 std::atomic<DWORD> gameThread{0};
-uint64_t ruleRevision=0,ownerRevision=0,cloneRevision=0,controlRevision=0;
+uint64_t ruleRevision=0,ownerRevision=0,cloneRevision=0,controlRevision=0,sceneRev=0;
 uint64_t catalogGeneration=0;
 ULONGLONG nextTextureKeepAlive=0,nextDirtyScan=0;
 bool dirty=false;
@@ -205,16 +438,14 @@ void ScanLiveShaders() noexcept {
     const bool icallRefl=(api.shaderPropCountIcall&&api.shaderPropNameIcall&&api.shaderPropTypeIcall);
     const bool matNamesRefl=(api.materialPropNamesIcall!=nullptr);
     catalog->reflectionAvailable=(managedRefl||icallRefl||matNamesRefl);
+    RuntimeCharacterScanner::ScanSceneAnimators(true);
     std::set<void*> seenRoots;
     std::vector<std::pair<Ref,std::string>> liveRoots;
     std::set<std::string> detectedChars;
     const auto collectRoot=[&](const Ref& ref,const std::string& path){
       auto root=ref.Get();
       if(!root||!RuntimeShapes::Alive(root)||!seenRoots.insert(root).second)return;
-      std::string ch=!path.empty()?EiemCharacterMods::Character(R::NormalizeAssetPath(path)):std::string();
-      if(ch.empty()){
-        try{ch=EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name,root)));}catch(...){}
-      }
+      std::string ch=RuntimeCharacterScanner::ResolveCharacterCodeDeep(root,path);
       if(!ch.empty())detectedChars.insert(ch);
       liveRoots.emplace_back(ref,std::move(ch));
     };
@@ -223,6 +454,7 @@ void ScanLiveShaders() noexcept {
     for(const auto& [key,clone]:R::liveControlledClones)collectRoot(clone.root,clone.path);
     for(const auto& [key,clone]:R::liveMaterialClones)collectRoot(clone.root,clone.path);
     for(const auto& [key,model]:R::liveHelperModels)if(model.helper.Get())collectRoot(model.root,{});
+    for(const auto& [key,so]:RuntimeCharacterScanner::sceneOwners)collectRoot(so.root,{});
     std::set<void*> seenRenderers;
     std::map<std::string,EiemGlobalMaterials::ShaderInfo> byName;
     for(const auto& [rootRef,rootChar]:liveRoots){
@@ -373,6 +605,12 @@ void Frame() noexcept {
   if(!RuntimeMaterials::enabled||!R::api.shader)return;
   if(panel.globalMaterials.scanRequested.exchange(false,std::memory_order_acq_rel)){
     ScanLiveShaders();
+  }else if(panel.open.load(std::memory_order_relaxed)){
+    static uint64_t autoScanOwnerRev=~uint64_t(0);
+    static ULONGLONG autoScanAt=0;
+    const uint64_t curRev=R::ownerRevision+RuntimeCharacterScanner::sceneOwnerRevision;
+    if(autoScanOwnerRev!=curRev){autoScanOwnerRev=curRev;autoScanAt=GetTickCount64()+450;}
+    if(autoScanAt&&GetTickCount64()>=autoScanAt){autoScanAt=0;ScanLiveShaders();}
   }
   const auto now=GetTickCount64();
   if(!materialOverrides.empty()&&now>=nextTextureKeepAlive){
@@ -387,7 +625,8 @@ void Frame() noexcept {
     if(!appliedRules.empty()){appliedRules.clear();roots.clear();dirty=false;}
     return;
   }
-  const bool ownersChanged=ownerRevision!=R::ownerRevision||cloneRevision!=R::materialCloneRevision;
+  const bool ownersChanged=ownerRevision!=R::ownerRevision||cloneRevision!=R::materialCloneRevision||
+                           sceneRev!=RuntimeCharacterScanner::sceneOwnerRevision;
   const bool controlsChanged=controlRevision!=revision;
   const bool dirtyReady=dirty&&now>=nextDirtyScan;
   if(ruleRevision==materialOverrideRevision&&!ownersChanged&&!controlsChanged&&!dirtyReady)return;
@@ -396,6 +635,7 @@ void Frame() noexcept {
     ruleRevision=materialOverrideRevision;
     ownerRevision=R::ownerRevision;
     cloneRevision=R::materialCloneRevision;
+    sceneRev=RuntimeCharacterScanner::sceneOwnerRevision;
     controlRevision=revision;
     if(dirtyReady){dirty=false;nextDirtyScan=now+250;}
     appliedRules=materialOverrides;
@@ -426,10 +666,8 @@ void Frame() noexcept {
         if(!ch.empty()){info.isCharacter=true;if(info.character.empty())info.character=ch;}
       }
       if(info.character.empty()){
-        try{
-          const auto ch=EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name,root)));
-          if(!ch.empty()){info.character=ch;info.isCharacter=true;}
-        }catch(...){}
+        const auto ch=RuntimeCharacterScanner::ResolveCharacterCodeDeep(root,path);
+        if(!ch.empty()){info.character=ch;info.isCharacter=true;}
       }
     };
     for(const auto& [key,part]:R::liveParts)if(part.part.Get())add(part.root,part.path);
@@ -437,6 +675,7 @@ void Frame() noexcept {
     for(const auto& [key,clone]:R::liveControlledClones)add(clone.root,clone.path);
     for(const auto& [key,clone]:R::liveMaterialClones)add(clone.root,clone.path);
     for(const auto& [key,model]:R::liveHelperModels)if(model.helper.Get())add(model.root,{});
+    for(const auto& [key,so]:RuntimeCharacterScanner::sceneOwners)add(so.root,{});
     for(auto it=roots.begin();it!=roots.end();)
       if(!owners.count(it->first))it=roots.erase(it);else ++it;
 

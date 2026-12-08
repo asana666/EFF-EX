@@ -92,6 +92,8 @@ class Window {
   std::string selectedAttachTarget;
   ULONGLONG saveAttachAt=0,attachNoticeUntil=0;
   std::string attachNotice;
+  ULONGLONG globalScanNoticeUntil=0;
+  std::string globalScanNotice;
   int quickAttachBoneIdx=0,quickAttachModIdx=0;
   char newGamePrefabPath[256]="game:assets/beyond/";
   std::string savedCharacter,selectedTab="appearance";
@@ -708,11 +710,12 @@ class Window {
       selectedMatTarget=catalog->detectedCharacters.front();
       matTargetAutoPicked=true;
     }
-    // Build combined character list: live detected characters + any saved per-char profiles
-    std::set<std::string> charSet;
-    if(catalog)charSet.insert(catalog->detectedCharacters.begin(),catalog->detectedCharacters.end());
-    for(const auto& [cid,prof]:matCfg.perChar)if(!cid.empty())charSet.insert(cid);
-    if(!selectedMatTarget.empty())charSet.insert(selectedMatTarget);
+    // Build combined character list: live detected characters (order preserved) + any saved per-char profiles
+    std::vector<std::string> charList;
+    std::set<std::string> charSeen;
+    if(catalog)for(const auto& cid:catalog->detectedCharacters)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
+    for(const auto& [cid,prof]:matCfg.perChar)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
+    if(!selectedMatTarget.empty()&&charSeen.insert(selectedMatTarget).second)charList.push_back(selectedMatTarget);
 
     bool topChanged=false,profChanged=false;
     if(ImGui::Checkbox(Localized(u8"启用材质覆写","Enable Material Overrides"),&matCfg.masterEnabled))topChanged=true;
@@ -736,7 +739,7 @@ class Window {
         if(matCfg.global.HasAnyActive())s+=" [*]";
         return s;
       }
-      std::string s=std::string(Localized(u8"角色: ","Character: "))+id;
+      std::string s=std::string(Localized(u8"角色: ","Character: "))+EiemGlobalMaterials::FormatCharacterLabel(id,!english);
       auto it=matCfg.perChar.find(id);
       if(it!=matCfg.perChar.end()&&it->second.HasAnyActive())s+=" [*]";
       return s;
@@ -744,15 +747,15 @@ class Window {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(Localized(u8"编辑目标","Target"));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(220);
+    ImGui::SetNextItemWidth(245);
     if(ImGui::BeginCombo("##mat-target",targetLabel(selectedMatTarget).c_str())){
-      for(const auto& cid:charSet){
+      for(const auto& cid:charList){
         if(ImGui::Selectable(targetLabel(cid).c_str(),selectedMatTarget==cid)){
           selectedMatTarget=cid;
           matTargetAutoPicked=true;
         }
       }
-      if(!charSet.empty())ImGui::Separator();
+      if(!charList.empty())ImGui::Separator();
       if(ImGui::Selectable(targetLabel("").c_str(),selectedMatTarget.empty())){
         selectedMatTarget.clear();
         matTargetAutoPicked=true;
@@ -1068,7 +1071,7 @@ class Window {
         if(bodyCfg.global.HasAnyActive())s+=" [*]";
         return s;
       }
-      std::string s=std::string(Localized(u8"角色: ","Character: "))+id;
+      std::string s=std::string(Localized(u8"角色: ","Character: "))+EiemGlobalMaterials::FormatCharacterLabel(id,!english);
       auto it=bodyCfg.perChar.find(id);
       if(it!=bodyCfg.perChar.end()&&it->second.HasAnyActive())s+=" [*]";
       return s;
@@ -1076,7 +1079,7 @@ class Window {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(Localized(u8"编辑目标","Target"));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(210);
+    ImGui::SetNextItemWidth(245);
     if(ImGui::BeginCombo("##body-target",targetLabel(selectedBodyTarget).c_str())){
       for(const auto& cid:charList){
         if(ImGui::Selectable(targetLabel(cid).c_str(),selectedBodyTarget==cid)){
@@ -1123,9 +1126,10 @@ class Window {
         for(const auto& c:catalog->characters)if(c.character==selectedBodyTarget){selRig=&c;break;}
       }
       if(selRig){
+        const auto dispName=EiemGlobalMaterials::FormatCharacterLabel(selRig->character,!english);
         ImGui::TextDisabled(Localized(u8"当前目标 %s：胸骨=%zu · 臀骨=%zu（无则自动臀胯回退）· 腰=%s · 腿=%s",
           "Target %s: bust=%zu · glute=%zu (auto fallback) · waist=%s · legs=%s"),
-          selRig->character.c_str(),selRig->bustBones,selRig->gluteBones,
+          dispName.c_str(),selRig->bustBones,selRig->gluteBones,
           selRig->hasWaist?"OK":"-",selRig->hasLegs?"OK":"-");
         if(selRig->bustBones==0){
           ImGui::TextColored({1.f,0.78f,0.35f,1.f},"%s",
@@ -1329,7 +1333,7 @@ class Window {
         if(faceCfg.global.HasAnyActive())s+=" [*]";
         return s;
       }
-      std::string s=std::string(Localized(u8"角色: ","Character: "))+id;
+      std::string s=std::string(Localized(u8"角色: ","Character: "))+EiemGlobalMaterials::FormatCharacterLabel(id,!english);
       auto it=faceCfg.perChar.find(id);
       if(it!=faceCfg.perChar.end()&&it->second.HasAnyActive())s+=" [*]";
       return s;
@@ -1337,7 +1341,7 @@ class Window {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(Localized(u8"编辑目标","Target"));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(210);
+    ImGui::SetNextItemWidth(245);
     if(ImGui::BeginCombo("##face-target",targetLabel(selectedFaceTarget).c_str())){
       for(const auto& cid:charList){
         if(ImGui::Selectable(targetLabel(cid).c_str(),selectedFaceTarget==cid)){
@@ -1538,10 +1542,11 @@ class Window {
       selectedAttachTarget=catalog->detectedCharacters.front();
       attachTargetAutoPicked=true;
     }
-    std::set<std::string> charSet;
-    if(catalog)charSet.insert(catalog->detectedCharacters.begin(),catalog->detectedCharacters.end());
-    for(const auto& [cid,prof]:attachCfg.perChar)if(!cid.empty())charSet.insert(cid);
-    if(!selectedAttachTarget.empty())charSet.insert(selectedAttachTarget);
+    std::vector<std::string> charList;
+    std::set<std::string> charSeen;
+    if(catalog)for(const auto& cid:catalog->detectedCharacters)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
+    for(const auto& [cid,prof]:attachCfg.perChar)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
+    if(!selectedAttachTarget.empty()&&charSeen.insert(selectedAttachTarget).second)charList.push_back(selectedAttachTarget);
 
     bool topChanged=false,profChanged=false;
     if(ImGui::Checkbox(Localized(u8"启用跨角色挂饰","Enable Global Attachments"),&attachCfg.masterEnabled))topChanged=true;
@@ -1565,22 +1570,22 @@ class Window {
         if(attachCfg.global.HasAnyActive())s+=" [*]";
         return s;
       }
-      std::string s=std::string(Localized(u8"角色: ","Character: "))+id;
+      std::string s=std::string(Localized(u8"角色: ","Character: "))+EiemGlobalMaterials::FormatCharacterLabel(id,!english);
       auto it=attachCfg.perChar.find(id);
-      if(it!=attachCfg.perChar.end()&&it->second.HasAnyActive())s+=" [*]";
+      if(it!=attachCfg.perChar.end()&&!it->second.rules.empty())s+=" [*]";
       return s;
     };
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(Localized(u8"编辑目标","Target"));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(210);
+    ImGui::SetNextItemWidth(245);
     if(ImGui::BeginCombo("##attach-target",targetLabel(selectedAttachTarget).c_str())){
-      for(const auto& cid:charSet){
+      for(const auto& cid:charList){
         if(ImGui::Selectable(targetLabel(cid).c_str(),selectedAttachTarget==cid)){
           selectedAttachTarget=cid;attachTargetAutoPicked=true;
         }
       }
-      if(!charSet.empty())ImGui::Separator();
+      if(!charList.empty())ImGui::Separator();
       if(ImGui::Selectable(targetLabel("").c_str(),selectedAttachTarget.empty())){
         selectedAttachTarget.clear();attachTargetAutoPicked=true;
       }
@@ -1735,6 +1740,28 @@ class Window {
     ImGui::SameLine();
     navBtn(Localized(u8"设置###settings","Settings###settings"),StudioPage::Settings,false);
     Item(Action::BrowseCharacter,"settings");
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button,{0.18f,0.52f,0.44f,1.f});
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{0.24f,0.64f,0.54f,1.f});
+    if(ImGui::Button(Localized(u8"扫描角色###scan-all-chars","Scan Chars###scan-all-chars"))){
+      store.globalMaterials.RequestScan();
+      store.bodySculpt.RequestScan();
+      store.faceStudio.RequestScan();
+      store.globalAttachments.RequestScan();
+      globalScanNotice=Localized(u8"已全场景扫描角色（同步刷新 材质 / 身材 / 表情 / 挂饰）",
+                                 "Global scene character scan triggered (Materials / Body / Face / Attach)");
+      globalScanNoticeUntil=GetTickCount64()+3000;
+    }
+    ImGui::PopStyleColor(2);
+    if(!globalScanNotice.empty()&&GetTickCount64()<globalScanNoticeUntil){
+      auto bcat=store.bodySculpt.ReadCatalog();
+      if(bcat&&!bcat->detectedCharacters.empty()){
+        ImGui::TextColored({0.42f,0.92f,0.68f,1.f},Localized(u8"%s · 已发现 %zu 名角色","%s · Found %zu chars"),
+                           globalScanNotice.c_str(),bcat->detectedCharacters.size());
+      }else{
+        ImGui::TextColored({0.42f,0.92f,0.68f,1.f},"%s",globalScanNotice.c_str());
+      }
+    }
     if(store.modsHidden.load())ImGui::TextUnformatted(Localized(u8"所有 Mod 已临时隐藏","All Mods are temporarily hidden"));
     std::pair<std::string,std::string> nextHold;
     if(studioPage==StudioPage::Settings)Settings();

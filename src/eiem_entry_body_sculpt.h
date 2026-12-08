@@ -99,6 +99,9 @@ uint64_t lastStudioRev = 0;
 uint64_t lastIniRev = 0;
 uint64_t lastOwnerRev = ~uint64_t(0);
 uint64_t lastCloneRev = ~uint64_t(0);
+uint64_t lastSceneRev = ~uint64_t(0);
+uint64_t autoScanOwnerRev = ~uint64_t(0);
+ULONGLONG autoScanAt = 0;
 uint64_t combinedPlanRev = 1;
 uint64_t lastLoggedPlanRev = 0;
 bool lastHidden = false;
@@ -860,18 +863,18 @@ void AfterCloth() noexcept {
   ApplyActivePlans();
 }
 
-void RefreshLiveRigs() {
+void RefreshLiveRigs(bool includeSceneScan = false, std::vector<std::string>* unresolvedOut = nullptr) {
   namespace R = FullResourceReload;
+  if (includeSceneScan) RuntimeCharacterScanner::ScanSceneAnimators(true, unresolvedOut);
+  else RuntimeCharacterScanner::PruneSceneOwners();
+
   struct OwnerMeta { Ref root; std::string character; bool isPreview = false; };
   std::unordered_map<void*, OwnerMeta> live;
 
   const auto add = [&](const Ref& ref, const std::string& path, bool preview) {
     auto root = ref.Get();
     if (!Alive(root)) return;
-    std::string ch = !path.empty() ? EiemCharacterMods::Character(R::NormalizeAssetPath(path)) : std::string();
-    if (ch.empty()) {
-      try { ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, root))); } catch (...) {}
-    }
+    std::string ch = RuntimeCharacterScanner::ResolveCharacterCodeDeep(root, path);
     if (ch.empty()) return;
     auto it = live.find(root);
     if (it == live.end()) live.emplace(root, OwnerMeta{ref, std::move(ch), preview});
@@ -882,7 +885,21 @@ void RefreshLiveRigs() {
   for (const auto& [k, clone] : R::liveControlledClones) add(clone.root, clone.path, false);
   for (const auto& [k, clone] : R::liveMaterialClones) add(clone.root, clone.path, false);
   for (const auto& [k, perf] : RuntimeGlobalCloth::performance) add(perf.root, perf.path, false);
+  for (const auto& [k, animRef] : RuntimeGlobalCloth::timelineActors) {
+    auto anim = animRef.Get();
+    if (Alive(anim) && R::api.componentGo) {
+      auto go = Call(R::api.componentGo, anim);
+      if (Alive(go)) add(Ref::Make(go, true), {}, false);
+    }
+  }
   for (const auto& [k, model] : R::liveHelperModels) if (model.helper.Get()) add(model.root, {}, false);
+  for (const auto& [k, so] : RuntimeCharacterScanner::sceneOwners) {
+    if (Alive(so.root.Get()) && !so.character.empty()) {
+      auto it = live.find(so.root.Get());
+      if (it == live.end()) live.emplace(so.root.Get(), OwnerMeta{so.root, so.character, so.isPreview});
+      else it->second.isPreview = it->second.isPreview || so.isPreview;
+    }
+  }
 
   for (auto it = rigs.begin(); it != rigs.end();) {
     if (!live.count(it->first) || it->second.root.Get() != it->first || !Alive(it->first)) {
@@ -902,7 +919,8 @@ void RefreshLiveRigs() {
 void ScanLiveBones() noexcept {
   if (!EnsureApi()) return;
   try {
-    RefreshLiveRigs();
+    std::vector<std::string> unresolved;
+    RefreshLiveRigs(true, &unresolved);
     auto catalog = std::make_shared<EiemBodySculpt::BoneCatalog>();
     catalog->generation = ++catalogGeneration;
     std::set<std::string> dumpedChars;
@@ -992,6 +1010,18 @@ void Frame() noexcept {
   try {
     if (RuntimeControls::panel.bodySculpt.scanRequested.exchange(false, std::memory_order_acq_rel)) {
       ScanLiveBones();
+      autoScanOwnerRev = FullResourceReload::ownerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+      autoScanAt = 0;
+    } else if (RuntimeControls::panel.open.load(std::memory_order_relaxed)) {
+      const uint64_t curRev = FullResourceReload::ownerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+      if (autoScanOwnerRev != curRev) {
+        autoScanOwnerRev = curRev;
+        autoScanAt = GetTickCount64() + 450;
+      }
+      if (autoScanAt && GetTickCount64() >= autoScanAt) {
+        autoScanAt = 0;
+        ScanLiveBones();
+      }
     }
 
     const bool hidden = !active.load(std::memory_order_relaxed) ||
@@ -1026,11 +1056,13 @@ void Frame() noexcept {
     }
 
     namespace R = FullResourceReload;
-    const bool ownersChanged = lastOwnerRev != R::ownerRevision || lastCloneRev != R::materialCloneRevision;
+    const bool ownersChanged = lastOwnerRev != R::ownerRevision || lastCloneRev != R::materialCloneRevision ||
+                               lastSceneRev != RuntimeCharacterScanner::sceneOwnerRevision;
     if (ownersChanged || rigs.empty()) {
       lastOwnerRev = R::ownerRevision;
       lastCloneRev = R::materialCloneRevision;
-      RefreshLiveRigs();
+      lastSceneRev = RuntimeCharacterScanner::sceneOwnerRevision;
+      RefreshLiveRigs(false);
     }
 
     ApplyActivePlans();

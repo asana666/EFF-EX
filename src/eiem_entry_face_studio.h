@@ -78,11 +78,13 @@ std::string ResolveCharacterForCore(void* core) {
             if (!ch.empty()) return ch;
           }
         }
-        ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, pgo)));
+        ch = EiemGlobalMaterials::ExtractModelStemCode(String(Call(RuntimeShapes::api.name, pgo)));
         if (!ch.empty()) return ch;
       }
       t = Call(R::api.parent, t);
     }
+    ch = RuntimeCharacterScanner::ResolveCharacterCodeDeep(go, {});
+    if (!ch.empty()) return ch;
   } catch (...) {}
   return {};
 }
@@ -327,22 +329,25 @@ void ScanLiveFaces() noexcept {
       ++it;
     }
 
-    // 2. Collect BlendShapes & EmotionShader flags from all live character renderers
+    // 2. Collect BlendShapes & EmotionShader flags from all live character renderers (including scene scan!)
+    RuntimeCharacterScanner::ScanSceneAnimators(false);
     struct OwnerMeta { Ref root; std::string character; };
     std::unordered_map<void*, OwnerMeta> live;
     const auto add = [&](const Ref& ref, const std::string& path) {
       auto root = ref.Get();
       if (!Alive(root)) return;
-      std::string ch = !path.empty() ? EiemCharacterMods::Character(R::NormalizeAssetPath(path)) : std::string();
-      if (ch.empty()) {
-        try { ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, root))); } catch (...) {}
-      }
+      std::string ch = RuntimeCharacterScanner::ResolveCharacterCodeDeep(root, path);
       if (!ch.empty()) live.try_emplace(root, OwnerMeta{ref, std::move(ch)});
     };
     for (const auto& [k, part] : R::liveParts) if (part.part.Get()) add(part.root, part.path);
     for (const auto& [k, model] : R::liveUIModels) if (model.loader.Get()) add(model.root, model.path);
     for (const auto& [k, clone] : R::liveControlledClones) add(clone.root, clone.path);
     for (const auto& [k, clone] : R::liveMaterialClones) add(clone.root, clone.path);
+    for (const auto& [k, perf] : RuntimeGlobalCloth::performance) add(perf.root, perf.path);
+    for (const auto& [k, model] : R::liveHelperModels) if (model.helper.Get()) add(model.root, {});
+    for (const auto& [k, so] : RuntimeCharacterScanner::sceneOwners) {
+      if (Alive(so.root.Get()) && !so.character.empty()) live.try_emplace(so.root.Get(), OwnerMeta{so.root, so.character});
+    }
 
     for (const auto& [rootPtr, meta] : live) {
       auto& info = byChar[meta.character];
@@ -413,6 +418,12 @@ void Frame() noexcept {
   try {
     if (RuntimeControls::panel.faceStudio.scanRequested.exchange(false, std::memory_order_acq_rel)) {
       ScanLiveFaces();
+    } else if (RuntimeControls::panel.open.load(std::memory_order_relaxed)) {
+      static uint64_t autoScanOwnerRev = ~uint64_t(0);
+      static ULONGLONG autoScanAt = 0;
+      const uint64_t curRev = FullResourceReload::ownerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+      if (autoScanOwnerRev != curRev) { autoScanOwnerRev = curRev; autoScanAt = GetTickCount64() + 500; }
+      if (autoScanAt && GetTickCount64() >= autoScanAt) { autoScanAt = 0; ScanLiveFaces(); }
     }
     SyncConfigIfNeeded();
 
@@ -481,6 +492,8 @@ void Frame() noexcept {
     for (const auto& [k, model] : R::liveUIModels) if (model.loader.Get()) processRoot(model.root.Get(), model.path);
     for (const auto& [k, clone] : R::liveControlledClones) processRoot(clone.root.Get(), clone.path);
     for (const auto& [k, clone] : R::liveMaterialClones) processRoot(clone.root.Get(), clone.path);
+    for (const auto& [k, model] : R::liveHelperModels) if (model.helper.Get()) processRoot(model.root.Get(), {});
+    for (const auto& [k, so] : RuntimeCharacterScanner::sceneOwners) processRoot(so.root.Get(), {});
 
     // Restore deactivated BlendShape channels
     for (auto it = trackedShapes.begin(); it != trackedShapes.end();) {

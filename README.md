@@ -1,3 +1,7 @@
+> [!CAUTION]
+> ### ⚠️ 警告：此 Mod 可能造成既有 Mod 損毀（未確認）
+> **如果你不懂得如何修復 Mod，或不清楚如何使用 EFF，請勿安裝！**
+
 # EFF-EX (EFF Custom)
 
 [English](README_EN.md) · 基於 [ssice-a/EFF](https://github.com/ssice-a/EFF)（GNU AGPL-3.0）深度擴充的《明日方舟：終末地》資源替換、即時材質、身材調整、表情工坊、骨骼掛件與 EFMI 橋接疊圖框架。

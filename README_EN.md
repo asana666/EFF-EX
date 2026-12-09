@@ -1,3 +1,7 @@
+> [!CAUTION]
+> ### ⚠️ WARNING: This Mod may cause existing Mod corruption (unconfirmed)
+> **Do NOT install if you do not know how to repair Mods or are unfamiliar with how to use EFF!**
+
 # EFF-EX (EFF Custom)
 
 [繁體中文](README.md) · A custom fork of [ssice-a/EFF](https://github.com/ssice-a/EFF) (GNU AGPL-3.0) for *Arknights: Endfield*, extending the framework with Tier 1 Material Studio, Tier 2 Body Sculpt / Expression Studio / Bone Attachments, Live Overlays, and EFMI Bridge export.

@@ -27,7 +27,7 @@
 ### 即時疊圖與 EFMI 橋接（Live Overlays & EFMI Bridge）
 - **身體即時疊圖（三層獨立控制）**：內建「身體牛奶」、「身體塗鴉」與「身體自訂 `.png`/`.dds`」各自獨立勾選啟用，並可分別調整濃淡、縮放、OX/OY 偏移、旋轉角度、上下翻轉與平鋪重複（因各角色 / Mod 身體 UV 差異大，面板內附手動微調提示）。
 - **臉部與頭髮即時疊圖**：支援內建牛奶 / 塗鴉及自訂透明貼圖即時合成至 `_BaseMap`。
-- **EFMI 橋接匯出（`EFF_Overlay_Bridge`）**：以純 CPU 路徑獨立產生 `eff_hair_overlay.dds`、`eff_face_overlay.dds`、`eff_body_overlay.dds`，不受遊戲原貼圖弱引用生命週期影響，讓 EFMI 角色 Mod 也能同步套用即時疊圖。
+- **EFMI 橋接匯出（`EFF_Overlay_Bridge`）**：以純 CPU 路徑獨立產生 `eff_hair_overlay.dds`、`eff_face_overlay.dds`、`eff_body_overlay.dds`，不受遊戲原貼圖弱引用生命週期影響，讓 EFMI 角色 Mod 也能同步套用疊圖(疊圖功能需f10才會生效 其他可實時生效)。
 
 ## 基本操作與安裝
 

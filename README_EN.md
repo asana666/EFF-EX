@@ -1,26 +1,37 @@
-# EFF Custom
+# EFF-EX (EFF Custom)
 
-[繁體中文](README.md) · A custom fork of [ssice-a/EFF](https://github.com/ssice-a/EFF) (GNU AGPL-3.0) for *Arknights: Endfield* with live material overrides, independent overlay layers, and EFMI bridge support.
+[繁體中文](README.md) · A custom fork of [ssice-a/EFF](https://github.com/ssice-a/EFF) (GNU AGPL-3.0) for *Arknights: Endfield*, extending the framework with Tier 1 Material Studio, Tier 2 Body Sculpt / Expression Studio / Bone Attachments, Live Overlays, and EFMI Bridge export.
 
-## Fork Highlights
+## Core Extensions
 
-- **Live Overlay System (Body / Face / Hair)**
-  - **Independent Body Layers**: Built-in Milk, Graffiti, and Custom `.png`/`.dds` overlays each have an independent toggle and independent transform parameters (opacity, scale, X/Y offset, rotation, flip Y, and tile repeat). *Note: Body UVs vary across characters and mods; manual tuning is required.*
-  - **Face & Hair Overlays**: Real-time compositing onto `_BaseMap` for built-in and custom transparent textures.
-- **EFMI Bridge Export (`EFF_Overlay_Bridge`)**
-  - Decoupled CPU DDS export for `eff_hair_overlay.dds`, `eff_face_overlay.dds`, and `eff_body_overlay.dds`, allowing EFMI character mods to render EFF overlays simultaneously.
-- **Skin, Outline & Face Studio**
-  - Live skin tone, shadow tint, smoothness/specular multipliers, outline toggle/width/color overrides, Face Studio controls, and body/attachment tools.
-- **Stability Fixes**
-  - Fixed white-face restoration on `F11` caused by expired original texture weak references writing `nullptr` to `_BaseMap`.
+### Tier 1 (T1) — Material Studio
+- **Global & Per-Character Overrides**: Non-destructive in-place material overrides globally or per character, cleanly restorable at any time.
+- **Skin & Gloss Controls**: One-click presets (Fair, Tan, Bronze, Blush, Oil Gloss) plus live Skin Tint, Hue/Saturation/Brightness, Shadow Tint, `_Smoothness`, and `_Specular` multipliers.
+- **Outline Overrides**: One-click outline disable, width multiplier, and custom outline color.
+- **Hair & Custom Properties**: Independent Hair Dye (Hue/Saturation/Brightness/Tint), custom shader property overrides, and local DDS texture replacement.
+- **Live Character Scanner**: Scene `Animator` scanner that filters out NPCs, props, UI widgets, and enemies, with localized character labels and a top-bar `Scan Chars` trigger.
+- **`F11` Safe Restore Fix**: Prevents `RestoreProp` from writing `nullptr` to `_BaseMap` when original texture weak references expire (fixing white-face bugs on `F11`).
+
+### Tier 2 (T2) — Body Sculpt, Expression Studio & Attachments
+- **Body Sculpt**: Live bone tree scanning and per-bone scaling/axis adjustments, automatically reapplied after `ClothUpdate` so cloth simulation does not overwrite sculpts.
+- **Expression Studio**: Combines `SkeletalMorph`, `BlendShape`, and `EmotionMap`:
+  - **Presets**: Blush, Gloom, Ahegao, and `EmotionIndex` controls.
+  - **Universal Sliders**: Eye Roll, Mouth Open, Tongue Out (aligned to lip opening), and 3D Eye Highlight control.
+  - **Eye Color & Heart-Eye**: Eye tinting plus side-angle-stable Heart-Eye via runtime GPU `_BaseMap` compositing and `_EmissionMap`.
+- **Global Bone Attachments**: Manual import of game/custom prefabs attached to skeleton bones, with collider neutralization and an in-UI attachment picker.
+
+### Live Overlays & EFMI Bridge
+- **Independent Body Overlay Layers**: Separate enable toggles and independent transform controls (opacity, scale, OX/OY offset, rotation, flip Y, tile repeat) for Built-in Milk, Built-in Graffiti, and Custom `.png`/`.dds` textures (with an in-UI UV alignment notice).
+- **Face & Hair Overlays**: Real-time `_BaseMap` compositing for built-in and custom transparent overlays.
+- **EFMI Bridge Export (`EFF_Overlay_Bridge`)**: Pure-CPU standalone export of `eff_hair_overlay.dds`, `eff_face_overlay.dds`, and `eff_body_overlay.dds`, decoupled from Unity texture lifetimes so EFMI character mods render EFF overlays simultaneously.
 
 ## Controls & Layout
 
 - **`Ins`**: Toggle the EFF control panel.
-- **`F10`**: Reload mods in `plugin/mods/` and material overrides.
-- **`F11`**: Suspend / restore all mods and material overrides.
+- **`F10`**: Reload `plugin/mods/` and overrides.
+- **`F11`**: Suspend / restore all mods and overrides.
 
-Place the built files next to `Endfield.exe`:
+Place build outputs next to `Endfield.exe`:
 
 ```text
 d3dcompiler_47.dll
@@ -40,7 +51,7 @@ Requires MSVC x64 (Visual Studio C++ Build Tools) and Python 3:
 build.bat
 ```
 
-Build artifacts are output to `bin\resource-directory-entry-format3\`.
+Artifacts are written to `bin\resource-directory-entry-format3\`.
 
 ## License
 

@@ -882,6 +882,7 @@ class Window {
         }
         ImGui::Separator();
         ImGui::TextDisabled("%s",Localized(u8"身体即时叠图：牛奶 / 涂鸦 / 自订 独立启用与参数","Body Live Overlay: Independent Milk / Graffiti / Custom"));
+        ImGui::TextColored({1.f,0.78f,0.35f,1.f},"%s",Localized(u8"提示：需要手动微调，很可能对不上","Note: Manual tuning required; likely will not align."));
         auto drawBodyLayerControls=[&](const char* idTag,EiemGlobalMaterials::QuickStudio::BodyOverlayLayer& ly){
           ImGui::PushID(idTag);
           if(ImGui::SliderFloat(Localized(u8"叠图浓淡","Opacity"),&ly.alpha,0.05f,1.5f,"%.2f"))changed=true;

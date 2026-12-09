@@ -140,7 +140,7 @@ struct Profile {
   std::vector<CustomOverride> custom;
 
   bool HasAnyActive() const {
-    if (quick.skinEnabled || quick.skinShadowEnabled || quick.skinGlossEnabled || quick.HasActiveBodyOverlay() ||
+    if (quick.skinEnabled || quick.skinShadowEnabled || quick.skinGlossEnabled || quick.bodyMilk.enabled || quick.bodyGraffiti.enabled || quick.bodyCustom.enabled ||
         quick.outlineEnabled || quick.hairEnabled || quick.hairOverlayEnabled || quick.eyeEnabled) {
       return true;
     }

@@ -1,3 +1,4 @@
+#include "eiem_face_overlay_assets.h"
 #pragma once
 // Included in Entry after RuntimeShapes and native owner helpers.
 namespace RuntimeCharacterSurface {void MaterialsChanged(void*) noexcept;}
@@ -677,6 +678,23 @@ struct HeartCompositeEntry {
   std::string params;
 };
 std::unordered_map<void*,HeartCompositeEntry> heartComposites;
+std::unordered_map<void*,HeartCompositeEntry> faceComposites;
+std::unordered_map<void*,Ref> compositeToTrueOrig;
+
+void* UnwrapOriginalBaseMap(void* tex) noexcept {
+  void* cur=tex;
+  for(int depth=0;depth<8&&cur;++depth){
+    auto it=compositeToTrueOrig.find(cur);
+    if(it==compositeToTrueOrig.end())break;
+    void* orig=it->second.Get();
+    if(!orig||orig==cur||!RuntimeShapes::Alive(orig))break;
+    cur=orig;
+  }
+  return cur;
+}
+bool IsCompositedBaseMap(void* tex) noexcept {
+  return tex&&compositeToTrueOrig.find(tex)!=compositeToTrueOrig.end();
+}
 
 bool EnsureCompositeApi() noexcept {
   if(compositeApi.initialized)return compositeApi.ready;
@@ -721,7 +739,8 @@ bool EnsureCompositeApi() noexcept {
 
 // GPU-blits any character's native eye _BaseMap into a temporary RenderTexture, reads back RGBA8 pixels,
 // alpha-blends a plump 3D-shaded anime heart right into the universal (0.50, 0.50) iris UV, and caches the result!
-void* CompositeHeartOnBaseMap(void* origTex,const std::string& spec) noexcept {
+__declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::string& spec) noexcept {
+  origTex=UnwrapOriginalBaseMap(origTex);
   if(!RuntimeShapes::Alive(origTex)||!EnsureCompositeApi())return nullptr;
   // Prune dead original textures
   for(auto it=heartComposites.begin();it!=heartComposites.end();){
@@ -737,20 +756,33 @@ void* CompositeHeartOnBaseMap(void* origTex,const std::string& spec) noexcept {
      found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())){
     return found->second.composited.Get();
   }
-  // Parse size / alpha / flip from spec ("procedural:heart_basemap?size=0.38&alpha=1.00&flip=0")
-  float heartScale=0.38f,alphaMul=1.0f;
-  bool flipY=false;
+  // Parse size / alpha / flip / ox / oy / pat / cr,cg,cb / tex from spec
   auto parseParam=[&](const char* key,float fallback){
     const std::string k=std::string(key)+"=";
-    auto p=spec.find(k);
-    if(p==std::string::npos)return fallback;
-    p+=k.size();
-    auto e=spec.find('&',p);
-    return EiemGlobalMaterials::ParseFloat(spec.substr(p,e==std::string::npos?e:e-p),fallback);
+    size_t pos=0;
+    while((pos=spec.find(k,pos))!=std::string::npos){
+      if(pos==0||spec[pos-1]=='?'||spec[pos-1]=='&'){
+        const size_t vs=pos+k.size();
+        const size_t e=spec.find('&',vs);
+        return EiemGlobalMaterials::ParseFloat(spec.substr(vs,e==std::string::npos?e:e-vs),fallback);
+      }
+      ++pos;
+    }
+    return fallback;
   };
-  heartScale=std::clamp(parseParam("size",0.38f),0.15f,0.65f);
-  alphaMul=std::clamp(parseParam("alpha",1.0f),0.1f,2.0f);
-  flipY=(parseParam("flip",0.f)>0.5f);
+  const float heartScale=std::clamp(parseParam("size",0.38f),0.15f,0.65f);
+  const float alphaMul=std::clamp(parseParam("alpha",1.0f),0.1f,2.0f);
+  const bool flipY=(parseParam("flip",0.f)>0.5f);
+  const float ox=std::clamp(parseParam("ox",0.f),-0.35f,0.35f);
+  const float oy=std::clamp(parseParam("oy",0.f),-0.35f,0.35f);
+  const int pat=std::clamp(int(std::lround(parseParam("pat",0.f))),0,6);
+  const float cr=std::clamp(parseParam("cr",0.96f),0.f,1.f);
+  const float cg=std::clamp(parseParam("cg",0.24f),0.f,1.f);
+  const float cb=std::clamp(parseParam("cb",0.54f),0.f,1.f);
+  std::string customTexPath;
+  if(auto tp=spec.find("&tex=");tp!=std::string::npos){
+    customTexPath=spec.substr(tp+5);
+  }
 
   void* rt=nullptr;
   void* prevRt=nullptr;
@@ -842,29 +874,281 @@ void* CompositeHeartOnBaseMap(void* origTex,const std::string& spec) noexcept {
       return nullptr;
     }
 
-    // Alpha-blend crisp plump 3D-shaded anime heart right into universal (0.50, 0.50) iris UV!
+    // Optional: load & cache local custom PNG/DDS overlay texture (top-down RGBA8) when pat == 5
+    struct CachedCustomPupil {
+      std::string path;
+      uint64_t stamp=0;
+      int w=0,h=0;
+      std::vector<unsigned char> rgba;
+    };
+    static CachedCustomPupil customCache;
+    const std::vector<unsigned char>* customRgba=nullptr;
+    int customW=0,customH=0;
+    if(pat==5&&!customTexPath.empty()){
+      try{
+        int wlen=MultiByteToWideChar(CP_UTF8,0,customTexPath.c_str(),int(customTexPath.size()),nullptr,0);
+        std::wstring wpath(size_t(std::max(0,wlen)),L'\0');
+        if(wlen>0)MultiByteToWideChar(CP_UTF8,0,customTexPath.c_str(),int(customTexPath.size()),wpath.data(),wlen);
+        std::filesystem::path fpath(wpath);
+        std::error_code ec;
+        if(std::filesystem::is_regular_file(fpath,ec)){
+          const auto fsz=std::filesystem::file_size(fpath,ec);
+          const auto fwt=std::filesystem::last_write_time(fpath,ec);
+          const uint64_t stamp=uint64_t(fsz)^(uint64_t(fwt.time_since_epoch().count())*1315423911ULL);
+          if(customCache.path==customTexPath&&customCache.stamp==stamp&&!customCache.rgba.empty()){
+            customRgba=&customCache.rgba;customW=customCache.w;customH=customCache.h;
+          }else if(fsz>0&&fsz<=24*1024*1024){
+            std::ifstream in(fpath,std::ios::binary);
+            std::vector<unsigned char> fdata(static_cast<size_t>(fsz));
+            if(in.read(reinterpret_cast<char*>(fdata.data()),std::streamsize(fsz))){
+              std::vector<unsigned char> decoded;
+              int dw=0,dh=0;
+              if(fdata.size()>=4&&std::memcmp(fdata.data(),"DDS ",4)==0){
+                // Decode any DDS (BC7/BC3/BC1/RGBA8) via temporary Unity Texture2D + GPU Blit + ReadPixels
+                auto layout=EiemDdsTexture::ParseAny(fdata,fdata.size());
+                if(layout.width>0&&layout.height>0&&layout.offset<fdata.size()){
+                  auto ddsTex=Ref::Make(il2cpp_object_new(api.textureClass),false);
+                  if(ddsTex.Get()){
+                    int dfmt=layout.format,dmips=1;
+                    unsigned char dlin=0,duninit=0;
+                    if(api.textureCtor6){void* a[]={&layout.width,&layout.height,&dfmt,&dmips,&dlin,&duninit};Call(api.textureCtor6,ddsTex.Get(),a);}
+                    else{void* a[]={&layout.width,&layout.height,&dfmt,&dmips,&dlin};Call(api.textureCtor,ddsTex.Get(),a);}
+                    void* dptr=fdata.data()+layout.offset;
+                    int dsz=int(fdata.size()-layout.offset);
+                    void* la[]={&dptr,&dsz};Call(api.textureRaw,ddsTex.Get(),la);
+                    unsigned char dr=0,dd=1;void* aa[]={&dr,&dd};Call(api.textureApply,ddsTex.Get(),aa);
+                    dw=std::clamp(int(layout.width),16,512);
+                    dh=std::clamp(int(layout.height),16,512);
+                    int ddepth=0,drtFmt=0,drtRw=2;
+                    void* drt=nullptr;
+                    if(compositeApi.rtGetTemp5){void* a[]={&dw,&dh,&ddepth,&drtFmt,&drtRw};drt=Call(compositeApi.rtGetTemp5,nullptr,a);}
+                    else if(compositeApi.rtGetTemp3){void* a[]={&dw,&dh,&ddepth};drt=Call(compositeApi.rtGetTemp3,nullptr,a);}
+                    else{void* a[]={&dw,&dh};drt=Call(compositeApi.rtGetTemp2,nullptr,a);}
+                    if(RuntimeShapes::Alive(drt)){
+                      void* ba[]={ddsTex.Get(),drt};Call(compositeApi.gfxBlit,nullptr,ba);
+                      void* pRt=Call(compositeApi.rtGetActive,nullptr);
+                      void* sa[]={drt};Call(compositeApi.rtSetActive,nullptr,sa);
+                      auto tmp=Ref::Make(il2cpp_object_new(api.textureClass),false);
+                      if(tmp.Get()){
+                        int tfmt=4,tmips=1;unsigned char tlin=0,tu=0;
+                        if(api.textureCtor6){void* a[]={&dw,&dh,&tfmt,&tmips,&tlin,&tu};Call(api.textureCtor6,tmp.Get(),a);}
+                        else{void* a[]={&dw,&dh,&tfmt,&tmips,&tlin};Call(api.textureCtor,tmp.Get(),a);}
+                        struct URect{float x,y,w,h;} r2{0.f,0.f,float(dw),float(dh)};
+                        int rx=0,ry=0;unsigned char rm=0;
+                        if(compositeApi.texReadPixels4){void* a[]={&r2,&rx,&ry,&rm};Call(compositeApi.texReadPixels4,tmp.Get(),a);}
+                        else{void* a[]={&r2,&rx,&ry};Call(compositeApi.texReadPixels3,tmp.Get(),a);}
+                        std::vector<unsigned char> rawDds(size_t(dw)*size_t(dh)*4);
+                        bool okDds=false;
+                        if(compositeApi.texGetRaw){
+                          auto arr2=Ref::Make(Call(compositeApi.texGetRaw,tmp.Get()),false);
+                          size_t l2=0;
+                          if(arr2.Get()&&ArrayLength(arr2.Get(),&l2)&&l2>=rawDds.size())
+                            okDds=CopyRaw((char*)arr2.Get()+32,rawDds.data(),rawDds.size());
+                        }
+                        if(okDds){
+                          // Flip bottom-up Unity ReadPixels rows into top-down order to match WIC
+                          decoded.resize(rawDds.size());
+                          for(int row=0;row<dh;++row)
+                            std::memcpy(decoded.data()+size_t(row)*size_t(dw)*4,
+                                        rawDds.data()+size_t(dh-1-row)*size_t(dw)*4,size_t(dw)*4);
+                        }
+                        if(api.objectDestroy){void* d[]={tmp.Get()};Call(api.objectDestroy,nullptr,d);}
+                      }
+                      void* ra[]={pRt};Call(compositeApi.rtSetActive,nullptr,ra);
+                      void* rel[]={drt};Call(compositeApi.rtReleaseTemp,nullptr,rel);
+                    }
+                    if(api.objectDestroy){void* d[]={ddsTex.Get()};Call(api.objectDestroy,nullptr,d);}
+                  }
+                }
+              }else{
+                // Decode PNG/JPEG/BMP/GIF/TIFF via Win32 WIC to top-down 32bpp RGBA
+                struct ComGuard{
+                  HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+                  ~ComGuard(){if(SUCCEEDED(hr))CoUninitialize();}
+                } com;
+                Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+                if(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)))){
+                  Microsoft::WRL::ComPtr<IWICStream> stream;
+                  Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+                  Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+                  Microsoft::WRL::ComPtr<IWICFormatConverter> conv;
+                  UINT iw=0,ih=0;
+                  if(SUCCEEDED(factory->CreateStream(&stream))&&
+                     SUCCEEDED(stream->InitializeFromMemory(fdata.data(),DWORD(fdata.size())))&&
+                     SUCCEEDED(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnDemand,&decoder))&&
+                     SUCCEEDED(decoder->GetFrame(0,&frame))&&
+                     SUCCEEDED(frame->GetSize(&iw,&ih))&&iw>0&&ih>0&&iw<=2048&&ih<=2048&&
+                     SUCCEEDED(factory->CreateFormatConverter(&conv))&&
+                     SUCCEEDED(conv->Initialize(frame.Get(),GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))){
+                    dw=int(iw);dh=int(ih);
+                    decoded.resize(size_t(dw)*size_t(dh)*4);
+                    if(FAILED(conv->CopyPixels(nullptr,UINT(dw*4),UINT(decoded.size()),decoded.data())))decoded.clear();
+                  }
+                }
+              }
+              if(!decoded.empty()&&dw>0&&dh>0){
+                customCache={customTexPath,stamp,dw,dh,std::move(decoded)};
+                customRgba=&customCache.rgba;customW=customCache.w;customH=customCache.h;
+              }
+            }
+          }
+        }
+      }catch(...){}
+    }else if(pat==6){
+      static bool opaqueHeartInit=false;
+      static int opaqueHeartW=0,opaqueHeartH=0;
+      static std::vector<unsigned char> opaqueHeartRgba;
+      if(!opaqueHeartInit){
+        opaqueHeartInit=true;
+        try{
+          auto pngData=EiemFaceOverlayAssets::DecodeEyeHeartOpaquePng();
+          if(!pngData.empty()){
+            struct ComGuard{
+              HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+              ~ComGuard(){if(SUCCEEDED(hr))CoUninitialize();}
+            } com;
+            Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+            if(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)))){
+              Microsoft::WRL::ComPtr<IWICStream> stream;
+              Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+              Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+              Microsoft::WRL::ComPtr<IWICFormatConverter> conv;
+              UINT iw=0,ih=0;
+              if(SUCCEEDED(factory->CreateStream(&stream))&&
+                 SUCCEEDED(stream->InitializeFromMemory(pngData.data(),DWORD(pngData.size())))&&
+                 SUCCEEDED(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnDemand,&decoder))&&
+                 SUCCEEDED(decoder->GetFrame(0,&frame))&&
+                 SUCCEEDED(frame->GetSize(&iw,&ih))&&iw>0&&ih>0&&iw<=2048&&ih<=2048&&
+                 SUCCEEDED(factory->CreateFormatConverter(&conv))&&
+                 SUCCEEDED(conv->Initialize(frame.Get(),GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))){
+                opaqueHeartW=int(iw);opaqueHeartH=int(ih);
+                opaqueHeartRgba.resize(size_t(opaqueHeartW)*size_t(opaqueHeartH)*4);
+                if(FAILED(conv->CopyPixels(nullptr,UINT(opaqueHeartW*4),UINT(opaqueHeartRgba.size()),opaqueHeartRgba.data()))){
+                  opaqueHeartRgba.clear();opaqueHeartW=0;opaqueHeartH=0;
+                }
+              }
+            }
+          }
+        }catch(...){}
+      }
+      if(!opaqueHeartRgba.empty()&&opaqueHeartW>0&&opaqueHeartH>0){
+        customRgba=&opaqueHeartRgba;customW=opaqueHeartW;customH=opaqueHeartH;
+      }
+    }
+
+    auto evalHeartSdf=[](float hx,float hy)->float{
+      const float a=hx*hx+hy*hy-1.f;
+      const float f=a*a*a-hx*hx*hy*hy*hy;
+      const float gx=6.f*hx*a*a-2.f*hx*hy*hy*hy;
+      const float gy=6.f*hy*a*a-3.f*hx*hx*hy*hy;
+      return f/(std::sqrt(gx*gx+gy*gy)+1e-4f);
+    };
+
+    const bool exportEyeBridge=EiemEfmiBridge::ShouldExportEye(spec);
+    std::vector<unsigned char> eyeBridgeCanvas;
+    if(exportEyeBridge)eyeBridgeCanvas.assign(size_t(cw)*size_t(ch)*4,0);
+    // Alpha-blend procedural pupil pattern (0..4) or custom PNG/DDS (5) into character _BaseMap!
     for(int py=0;py<ch;++py){
       const float v=(float(py)+0.5f)/float(ch)*2.f-1.f;
-      const float y=(flipY?-v:v-0.02f)/heartScale;
+      const float vy=v-oy*2.f;
+      const float y=(flipY?-vy:(vy-0.02f))/heartScale;
       for(int px=0;px<cw;++px){
         const float u=(float(px)+0.5f)/float(cw)*2.f-1.f;
-        const float x=u/heartScale;
-        const float a=x*x+y*y-1.f;
-        const float f=a*a*a-x*x*y*y*y;
-        const float gx=6.f*x*a*a-2.f*x*y*y*y;
-        const float gy=6.f*y*a*a-3.f*x*x*y*y;
-        const float grad=std::sqrt(gx*gx+gy*gy)+1e-4f;
-        const float sd=f/grad;
-        if(sd<0.04f){
-          const float edge=std::clamp((0.04f-sd)/0.07f,0.f,1.f);
-          const float blend=std::clamp(edge*alphaMul,0.f,1.f);
-          const float depth=std::clamp(-sd/0.55f,0.f,1.f);
-          // Rich 3D anime pillow-shaded heart matching reference E2.dds:
-          // deep saturated rose outline -> vivid pink mid -> glowing pastel pink-white core
-          const float core=std::pow(depth,0.72f);
-          const float hr=std::clamp(0.76f+0.24f*core,0.f,1.f);
-          const float hg=std::clamp(0.14f+0.72f*core*core,0.f,1.f);
-          const float hb=std::clamp(0.42f+0.50f*core,0.f,1.f);
+        const float x=(u-ox*2.f)/heartScale;
+        float blend=0.f,hr=cr,hg=cg,hb=cb;
+        if(pat==5||pat==6){
+          if(customRgba&&customW>0&&customH>0){
+            const float uvScale=(pat==6)?0.32f:0.5f;
+            const float su=0.5f+x*uvScale;
+            const float sv=0.5f-y*uvScale;
+            if(su>=0.f&&su<=1.f&&sv>=0.f&&sv<=1.f){
+              const float fx=std::clamp(su*float(customW)-0.5f,0.f,float(customW-1));
+              const float fy=std::clamp(sv*float(customH)-0.5f,0.f,float(customH-1));
+              const int x0=int(fx),y0=int(fy);
+              const int x1=std::min(x0+1,customW-1),y1=std::min(y0+1,customH-1);
+              const float tx=fx-float(x0),ty=fy-float(y0);
+              auto sampleC=[&](int chIdx)->float{
+                const float c00=(*customRgba)[(size_t(y0)*size_t(customW)+size_t(x0))*4+chIdx];
+                const float c10=(*customRgba)[(size_t(y0)*size_t(customW)+size_t(x1))*4+chIdx];
+                const float c01=(*customRgba)[(size_t(y1)*size_t(customW)+size_t(x0))*4+chIdx];
+                const float c11=(*customRgba)[(size_t(y1)*size_t(customW)+size_t(x1))*4+chIdx];
+                return ((c00*(1.f-tx)+c10*tx)*(1.f-ty)+(c01*(1.f-tx)+c11*tx)*ty)/255.f;
+              };
+              const float ta=sampleC(3);
+              if(ta>1e-3f){
+                blend=std::clamp(ta*alphaMul,0.f,1.f);
+                hr=std::clamp(sampleC(0)*cr,0.f,1.f);
+                hg=std::clamp(sampleC(1)*cg,0.f,1.f);
+                hb=std::clamp(sampleC(2)*cb,0.f,1.f);
+              }
+            }
+          }
+        }else if(pat==2){
+          // 2: Hypno Swirl (double-arm smooth anime spiral)
+          const float r=std::sqrt(x*x+y*y);
+          if(r<1.15f){
+            const float ang=std::atan2(y,x);
+            const float w=std::sin(r*15.f-ang*2.f);
+            const float ring=std::clamp((w+0.18f)/0.52f,0.f,1.f);
+            const float mask=std::clamp((1.12f-r)/0.22f,0.f,1.f);
+            const float edge=ring*mask;
+            if(edge>1e-3f){
+              blend=std::clamp(edge*alphaMul,0.f,1.f);
+              const float core=std::pow(std::clamp((w+0.18f)/1.18f,0.f,1.f)*mask,0.75f);
+              const float shade=0.74f+0.26f*core;
+              const float glow=0.62f*core*core;
+              hr=std::clamp(cr*shade*(1.f-glow)+glow,0.f,1.f);
+              hg=std::clamp(cg*shade*(1.f-glow)+glow,0.f,1.f);
+              hb=std::clamp(cb*shade*(1.f-glow)+glow,0.f,1.f);
+            }
+          }
+        }else{
+          float sd=10.f;
+          if(pat==0){
+            // 0: Classic Anime Heart
+            sd=evalHeartSdf(x,y);
+          }else if(pat==1){
+            // 1: 5-Point Star (IQ exact star SDF)
+            constexpr float k1x=0.809016994f,k1y=-0.587785252f;
+            constexpr float k2x=-0.809016994f,k2y=-0.587785252f;
+            float sx=std::fabs(x),sy=y;
+            const float d1=2.f*std::max(k1x*sx+k1y*sy,0.f);
+            sx-=d1*k1x;sy-=d1*k1y;
+            const float d2=2.f*std::max(k2x*sx+k2y*sy,0.f);
+            sx-=d2*k2x;sy-=d2*k2y;
+            sx=std::fabs(sx);sy-=1.08f;
+            constexpr float rf=0.46f;
+            const float bax=rf*(-k1y),bay=rf*k1x-1.f;
+            const float h=std::clamp((sx*bax+sy*bay)/(bax*bax+bay*bay),0.f,1.08f);
+            const float dx=sx-bax*h,dy=sy-bay*h;
+            sd=std::sqrt(dx*dx+dy*dy)*((sy*bax-sx*bay<0.f)?-1.f:1.f);
+          }else if(pat==3){
+            // 3: 4-Point Cross Sparkle
+            const float ax=std::fabs(x)/1.12f,ay=std::fabs(y)/1.12f;
+            sd=(std::pow(ax+1e-5f,0.58f)+std::pow(ay+1e-5f,0.58f)-1.f)*0.65f;
+          }else{
+            // 4: Twin Mini Hearts (two cute tilted hearts)
+            constexpr float c1=0.96126f,s1=0.27564f; // +16 deg
+            const float x1=((x+0.26f)*c1-(y-0.15f)*s1)/0.62f;
+            const float y1=((x+0.26f)*s1+(y-0.15f)*c1)/0.62f;
+            constexpr float c2=0.93969f,s2=-0.34202f; // -20 deg
+            const float x2=((x-0.38f)*c2-(y+0.26f)*s2)/0.44f;
+            const float y2=((x-0.38f)*s2+(y+0.26f)*c2)/0.44f;
+            sd=std::min(evalHeartSdf(x1,y1)*0.62f,evalHeartSdf(x2,y2)*0.44f);
+          }
+          if(sd<0.04f){
+            const float edge=std::clamp((0.04f-sd)/0.07f,0.f,1.f);
+            blend=std::clamp(edge*alphaMul,0.f,1.f);
+            const float depth=std::clamp(-sd/0.55f,0.f,1.f);
+            const float core=std::pow(depth,0.72f);
+            const float shade=0.74f+0.26f*core;
+            const float glow=0.68f*core*core;
+            hr=std::clamp(cr*shade*(1.f-glow)+glow,0.f,1.f);
+            hg=std::clamp(cg*shade*(1.f-glow)+glow,0.f,1.f);
+            hb=std::clamp(cb*shade*(1.f-glow)+glow,0.f,1.f);
+          }
+        }
+        if(blend>1e-3f){
           const size_t idx=(size_t(py)*size_t(cw)+size_t(px))*4;
           const float br=rgba[idx+0]/255.f;
           const float bg=rgba[idx+1]/255.f;
@@ -873,9 +1157,16 @@ void* CompositeHeartOnBaseMap(void* origTex,const std::string& spec) noexcept {
           rgba[idx+1]=static_cast<unsigned char>(std::lround((bg*(1.f-blend)+hg*blend)*255.f));
           rgba[idx+2]=static_cast<unsigned char>(std::lround((bb*(1.f-blend)+hb*blend)*255.f));
           // Preserve original alpha mask untouched!
+          if(exportEyeBridge){
+            eyeBridgeCanvas[idx+0]=static_cast<unsigned char>(std::lround(std::clamp(hr,0.f,1.f)*255.f));
+            eyeBridgeCanvas[idx+1]=static_cast<unsigned char>(std::lround(std::clamp(hg,0.f,1.f)*255.f));
+            eyeBridgeCanvas[idx+2]=static_cast<unsigned char>(std::lround(std::clamp(hb,0.f,1.f)*255.f));
+            eyeBridgeCanvas[idx+3]=static_cast<unsigned char>(std::lround(std::clamp(blend,0.f,1.f)*255.f));
+          }
         }
       }
     }
+    if(exportEyeBridge)EiemEfmiBridge::ExportEyeOverlay(spec,cw,ch,eyeBridgeCanvas.data(),true);
 
     if(api.textureName){
       auto name=Ref::Make(il2cpp_string_new("EFF_HeartEyeBaseMap"),false);
@@ -905,6 +1196,7 @@ void* CompositeHeartOnBaseMap(void* origTex,const std::string& spec) noexcept {
       heartComposites.erase(oldest);
     }
     void* outPtr=tex.Get();
+    compositeToTrueOrig.insert_or_assign(outPtr,Ref::Make(origTex,true));
     heartComposites.insert_or_assign(origTex,HeartCompositeEntry{Ref::Make(origTex,true),std::move(tex),spec});
     Log("[HEART-BASEMAP-COMPOSITE] orig=%p out=%p %dx%d scale=%.2f alpha=%.2f flip=%d",
         origTex,outPtr,cw,ch,heartScale,alphaMul,int(flipY));
@@ -917,6 +1209,688 @@ void* CompositeHeartOnBaseMap(void* origTex,const std::string& spec) noexcept {
     return nullptr;
   }
 }
+
+// GPU-blits any character's native face _BaseMap (up to 1024x1024) into a temporary RenderTexture,
+// reads back RGBA8 pixels, alpha-blends built-in (Milk / Graffiti) and/or custom PNG/DDS layers onto it, and caches the result!
+
+// Standalone pure-CPU EFMI bridge DDS exporter (1024x1024) — completely decoupled from Unity origTex lifetime!
+// Guarantees eff_{hair,face,body}_overlay.dds ALWAYS exports immediately whenever a rule is active,
+// even if Unity's native _BaseMap weak ref was unloaded or no vanilla renderer matched.
+__declspec(noinline) void ExportOverlayBridgeStandalone(const std::string& spec) noexcept {
+  const bool isHairSpec=(spec.find("procedural:hair_basemap")==0);
+  const bool isBodySpec=(spec.find("procedural:body_basemap")==0);
+  const bool isFaceSpec=(spec.find("procedural:face_basemap")==0);
+  if(!isHairSpec&&!isBodySpec&&!isFaceSpec)return;
+  const bool needBridge=isHairSpec?EiemEfmiBridge::ShouldExportHair(spec)
+                       :isBodySpec?EiemEfmiBridge::ShouldExportBody(spec)
+                                  :EiemEfmiBridge::ShouldExportFace(spec);
+  if(!needBridge)return;
+  auto parseParam=[&](const char* key,float fallback){
+    const std::string k=std::string(key)+"=";
+    size_t pos=0;
+    while((pos=spec.find(k,pos))!=std::string::npos){
+      if(pos==0||spec[pos-1]=='?'||spec[pos-1]=='&'){
+        pos+=k.size();
+        auto e=spec.find('&',pos);
+        return EiemGlobalMaterials::ParseFloat(spec.substr(pos,e==std::string::npos?e:e-pos),fallback);
+      }
+      pos+=1;
+    }
+    return fallback;
+  };
+  const float scale=std::clamp(parseParam("size",1.0f),0.05f,2.0f);
+  const float alphaMul=std::clamp(parseParam("alpha",1.0f),0.05f,1.5f);
+  const bool flipY=(parseParam("flip",0.f)>0.5f);
+  const float ox=std::clamp(parseParam("ox",0.f),-0.50f,0.50f);
+  const float oy=std::clamp(parseParam("oy",0.f),-0.50f,0.50f);
+  const float rotDeg=std::clamp(parseParam("rot",0.f),-180.f,180.f);
+  const bool useGraf=(parseParam("graf",0.f)>0.5f);
+  const bool useMilk=(parseParam("milk",0.f)>0.5f);
+  const bool useHairMilk=(parseParam("hmilk",0.f)>0.5f);
+  const bool useBodyMilk=(parseParam("bmilk",0.f)>0.5f);
+  const bool useBodyGraf=(parseParam("bgraf",0.f)>0.5f);
+  const bool tileWrap=(parseParam("tile",0.f)>0.5f);
+  std::string customTexPath;
+  if(auto tp=spec.find("&tex=");tp!=std::string::npos)customTexPath=spec.substr(tp+5);
+  if(!useGraf&&!useMilk&&!useHairMilk&&!useBodyMilk&&!useBodyGraf&&customTexPath.empty())return;
+
+  auto decodePngMem=[](const unsigned char* bytes,size_t len,int& outW,int& outH,std::vector<unsigned char>& outRgba)->bool{
+    outW=0;outH=0;outRgba.clear();
+    if(!bytes||len==0)return false;
+    struct ComGuard{
+      HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+      ~ComGuard(){if(SUCCEEDED(hr))CoUninitialize();}
+    } com;
+    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+    if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))))return false;
+    Microsoft::WRL::ComPtr<IWICStream> stream;
+    Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+    Microsoft::WRL::ComPtr<IWICFormatConverter> conv;
+    UINT iw=0,ih=0;
+    if(SUCCEEDED(factory->CreateStream(&stream))&&
+       SUCCEEDED(stream->InitializeFromMemory(const_cast<BYTE*>(bytes),DWORD(len)))&&
+       SUCCEEDED(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnDemand,&decoder))&&
+       SUCCEEDED(decoder->GetFrame(0,&frame))&&
+       SUCCEEDED(frame->GetSize(&iw,&ih))&&iw>0&&ih>0&&iw<=2048&&ih<=2048&&
+       SUCCEEDED(factory->CreateFormatConverter(&conv))&&
+       SUCCEEDED(conv->Initialize(frame.Get(),GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))){
+      outW=int(iw);outH=int(ih);
+      outRgba.resize(size_t(outW)*size_t(outH)*4);
+      if(SUCCEEDED(conv->CopyPixels(nullptr,UINT(outW*4),UINT(outRgba.size()),outRgba.data())))return true;
+      outRgba.clear();
+    }
+    return false;
+  };
+
+  struct LayerView {
+    const std::vector<unsigned char>* rgba=nullptr;
+    int w=0,h=0;
+    float alphaMul=1.f,scale=1.f,ox=0.f,oy=0.f,rotDeg=0.f;
+    bool flipY=false,tileWrap=false;
+  };
+  auto makeLayer=[&](const std::vector<unsigned char>* buf,int lw,int lh,const char* pfx)->LayerView{
+    LayerView lv{buf,lw,lh,alphaMul,scale,ox,oy,rotDeg,flipY,tileWrap};
+    if(pfx&&*pfx){
+      const std::string p(pfx);
+      lv.alphaMul=std::clamp(parseParam((p+"_a").c_str(),alphaMul),0.05f,1.5f);
+      lv.scale=std::clamp(parseParam((p+"_s").c_str(),scale),0.05f,2.0f);
+      lv.ox=std::clamp(parseParam((p+"_ox").c_str(),ox),-0.50f,0.50f);
+      lv.oy=std::clamp(parseParam((p+"_oy").c_str(),oy),-0.50f,0.50f);
+      lv.rotDeg=std::clamp(parseParam((p+"_r").c_str(),rotDeg),-180.f,180.f);
+      lv.flipY=(parseParam((p+"_f").c_str(),flipY?1.f:0.f)>0.5f);
+      lv.tileWrap=(parseParam((p+"_t").c_str(),tileWrap?1.f:0.f)>0.5f);
+    }
+    return lv;
+  };
+  std::vector<LayerView> layers;
+  if(useMilk){
+    static bool loaded=false; static int lw=0,lh=0; static std::vector<unsigned char> buf;
+    if(!loaded){loaded=true;auto b=EiemFaceOverlayAssets::DecodeFaceMilkPng();decodePngMem(b.data(),b.size(),lw,lh,buf);}
+    if(!buf.empty()&&lw>0&&lh>0)layers.push_back(makeLayer(&buf,lw,lh,nullptr));
+  }
+  if(useGraf){
+    static bool loaded=false; static int lw=0,lh=0; static std::vector<unsigned char> buf;
+    if(!loaded){loaded=true;auto b=EiemFaceOverlayAssets::DecodeFaceGraffitiPng();decodePngMem(b.data(),b.size(),lw,lh,buf);}
+    if(!buf.empty()&&lw>0&&lh>0)layers.push_back(makeLayer(&buf,lw,lh,nullptr));
+  }
+  if(useHairMilk){
+    static bool loaded=false; static int lw=0,lh=0; static std::vector<unsigned char> buf;
+    if(!loaded){loaded=true;auto b=EiemFaceOverlayAssets::DecodeHairMilkPng();decodePngMem(b.data(),b.size(),lw,lh,buf);}
+    if(!buf.empty()&&lw>0&&lh>0)layers.push_back(makeLayer(&buf,lw,lh,nullptr));
+  }
+  if(useBodyGraf){
+    static bool loaded=false; static int lw=0,lh=0; static std::vector<unsigned char> buf;
+    if(!loaded){loaded=true;auto b=EiemFaceOverlayAssets::DecodeBodyGraffitiPng();decodePngMem(b.data(),b.size(),lw,lh,buf);}
+    if(!buf.empty()&&lw>0&&lh>0)layers.push_back(makeLayer(&buf,lw,lh,"bg"));
+  }
+  if(useBodyMilk){
+    static bool loaded=false; static int lw=0,lh=0; static std::vector<unsigned char> buf;
+    if(!loaded){loaded=true;auto b=EiemFaceOverlayAssets::DecodeBodyMilkPng();decodePngMem(b.data(),b.size(),lw,lh,buf);}
+    if(!buf.empty()&&lw>0&&lh>0)layers.push_back(makeLayer(&buf,lw,lh,"bm"));
+  }
+  std::vector<unsigned char> customBuf;
+  int customW=0,customH=0;
+  if(!customTexPath.empty()){
+    try{
+      int wlen=MultiByteToWideChar(CP_UTF8,0,customTexPath.c_str(),int(customTexPath.size()),nullptr,0);
+      std::wstring wpath(size_t(std::max(0,wlen)),L'\0');
+      if(wlen>0)MultiByteToWideChar(CP_UTF8,0,customTexPath.c_str(),int(customTexPath.size()),wpath.data(),wlen);
+      std::filesystem::path fpath(wpath);
+      std::error_code ec;
+      if(std::filesystem::is_regular_file(fpath,ec)){
+        const auto fsz=std::filesystem::file_size(fpath,ec);
+        if(fsz>0&&fsz<=32*1024*1024){
+          std::ifstream in(fpath,std::ios::binary);
+          std::vector<unsigned char> fdata(static_cast<size_t>(fsz));
+          if(in.read(reinterpret_cast<char*>(fdata.data()),std::streamsize(fsz))){
+            // Non-DDS images (PNG/JPG/etc.) decoded via pure CPU WIC; DDS falls back to Unity path
+            if(fdata.size()>=4&&std::memcmp(fdata.data(),"DDS ",4)!=0){
+              if(decodePngMem(fdata.data(),fdata.size(),customW,customH,customBuf)&&!customBuf.empty()){
+                layers.push_back(makeLayer(&customBuf,customW,customH,isBodySpec?"bc":nullptr));
+              }
+            }else{
+              return; // let GPU DDS decoder inside CompositeFaceOverlayOnBaseMap handle custom .dds
+            }
+          }
+        }
+      }
+    }catch(...){}
+  }
+  if(layers.empty())return;
+
+  constexpr int cw=1024,ch=1024;
+  std::vector<unsigned char> bridgeCanvas(size_t(cw)*size_t(ch)*4,0);
+  for(const auto& lv:layers){
+    const float rad=lv.rotDeg*3.14159265f/180.f;
+    const float cs=std::cos(rad),sn=std::sin(rad);
+    const float aspect=float(lv.w)/float(std::max(1,lv.h));
+    for(int y=0;y<ch;++y){
+      const float vNorm=(float(y)+0.5f)/float(ch);
+      const float dy=(vNorm-0.5f-lv.oy)/lv.scale;
+      for(int x=0;x<cw;++x){
+        const float uNorm=(float(x)+0.5f)/float(cw);
+        const float dx=(uNorm-0.5f-lv.ox)/lv.scale;
+        float su=dx*cs+dy*sn;
+        float sv=-dx*sn+dy*cs;
+        su=su/aspect+0.5f;
+        sv=sv+0.5f;
+        if(lv.flipY)sv=1.f-sv;
+        if(lv.tileWrap){
+          su=su-std::floor(su);
+          sv=sv-std::floor(sv);
+        }else if(su<0.f||su>=1.f||sv<0.f||sv>=1.f){
+          continue;
+        }
+        const float fx=su*float(lv.w)-0.5f;
+        const float fy=(1.f-sv)*float(lv.h)-0.5f;
+        int x0=int(std::floor(fx)),y0=int(std::floor(fy));
+        const float tx=fx-float(x0),ty=fy-float(y0);
+        int x1=x0+1,y1=y0+1;
+        if(lv.tileWrap){
+          x0=(x0%lv.w+lv.w)%lv.w; x1=(x1%lv.w+lv.w)%lv.w;
+          y0=(y0%lv.h+lv.h)%lv.h; y1=(y1%lv.h+lv.h)%lv.h;
+        }else{
+          x0=std::clamp(x0,0,lv.w-1); x1=std::clamp(x1,0,lv.w-1);
+          y0=std::clamp(y0,0,lv.h-1); y1=std::clamp(y1,0,lv.h-1);
+        }
+        const auto& src=*lv.rgba;
+        const size_t i00=(size_t(y0)*size_t(lv.w)+size_t(x0))*4;
+        const size_t i10=(size_t(y0)*size_t(lv.w)+size_t(x1))*4;
+        const size_t i01=(size_t(y1)*size_t(lv.w)+size_t(x0))*4;
+        const size_t i11=(size_t(y1)*size_t(lv.w)+size_t(x1))*4;
+        auto bilerp=[&](int chIdx){
+          const float v0=src[i00+chIdx]*(1.f-tx)+src[i10+chIdx]*tx;
+          const float v1=src[i01+chIdx]*(1.f-tx)+src[i11+chIdx]*tx;
+          return (v0*(1.f-ty)+v1*ty)/255.f;
+        };
+        const float ha=bilerp(3);
+        const float blend=std::clamp(ha*lv.alphaMul,0.f,1.f);
+        if(blend<=1e-4f)continue;
+        const float hr=bilerp(0),hg=bilerp(1),hb=bilerp(2);
+        const size_t idx=(size_t(y)*size_t(cw)+size_t(x))*4;
+        const float da=bridgeCanvas[idx+3]/255.f;
+        const float outA=blend+da*(1.f-blend);
+        if(outA>1e-4f){
+          const float dr=bridgeCanvas[idx+0]/255.f;
+          const float dg=bridgeCanvas[idx+1]/255.f;
+          const float db=bridgeCanvas[idx+2]/255.f;
+          bridgeCanvas[idx+0]=static_cast<unsigned char>(std::lround(std::clamp((hr*blend+dr*da*(1.f-blend))/outA,0.f,1.f)*255.f));
+          bridgeCanvas[idx+1]=static_cast<unsigned char>(std::lround(std::clamp((hg*blend+dg*da*(1.f-blend))/outA,0.f,1.f)*255.f));
+          bridgeCanvas[idx+2]=static_cast<unsigned char>(std::lround(std::clamp((hb*blend+db*da*(1.f-blend))/outA,0.f,1.f)*255.f));
+          bridgeCanvas[idx+3]=static_cast<unsigned char>(std::lround(std::clamp(outA,0.f,1.f)*255.f));
+        }
+      }
+    }
+  }
+  if(isHairSpec)EiemEfmiBridge::ExportHairOverlay(spec,cw,ch,bridgeCanvas.data(),true);
+  else if(isBodySpec)EiemEfmiBridge::ExportBodyOverlay(spec,cw,ch,bridgeCanvas.data(),true);
+  else EiemEfmiBridge::ExportFaceOverlay(spec,cw,ch,bridgeCanvas.data(),true);
+}
+
+__declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std::string& spec) noexcept {
+  ExportOverlayBridgeStandalone(spec);
+  origTex=UnwrapOriginalBaseMap(origTex);
+  if(!RuntimeShapes::Alive(origTex)||!EnsureCompositeApi())return nullptr;
+  for(auto it=faceComposites.begin();it!=faceComposites.end();){
+    if(it->second.origWeak.Get()!=it->first||!RuntimeShapes::Alive(it->first)){
+      if(it->second.composited.Get()&&RuntimeShapes::Alive(it->second.composited.Get())&&api.objectDestroy){
+        try{void* d[]={it->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
+      }
+      it=faceComposites.erase(it);
+    }else ++it;
+  }
+  const bool isHairSpecEarly=(spec.find("procedural:hair_basemap")==0);
+  const bool isBodySpecEarly=(spec.find("procedural:body_basemap")==0);
+  const bool needBridgeEarly=isHairSpecEarly?EiemEfmiBridge::ShouldExportHair(spec)
+                            :isBodySpecEarly?EiemEfmiBridge::ShouldExportBody(spec)
+                                            :EiemEfmiBridge::ShouldExportFace(spec);
+  auto found=faceComposites.find(origTex);
+  if(!needBridgeEarly&&found!=faceComposites.end()&&found->second.params==spec&&
+     found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())){
+    return found->second.composited.Get();
+  }
+  auto parseParam=[&](const char* key,float fallback){
+    const std::string k=std::string(key)+"=";
+    size_t pos=0;
+    while((pos=spec.find(k,pos))!=std::string::npos){
+      if(pos==0||spec[pos-1]=='?'||spec[pos-1]=='&'){
+        pos+=k.size();
+        auto e=spec.find('&',pos);
+        return EiemGlobalMaterials::ParseFloat(spec.substr(pos,e==std::string::npos?e:e-pos),fallback);
+      }
+      pos+=1;
+    }
+    return fallback;
+  };
+  const float scale=std::clamp(parseParam("size",1.0f),0.05f,2.0f);
+  const float alphaMul=std::clamp(parseParam("alpha",1.0f),0.05f,1.5f);
+  const bool flipY=(parseParam("flip",0.f)>0.5f);
+  const float ox=std::clamp(parseParam("ox",0.f),-0.50f,0.50f);
+  const float oy=std::clamp(parseParam("oy",0.f),-0.50f,0.50f);
+  const float rotDeg=std::clamp(parseParam("rot",0.f),-180.f,180.f);
+  const bool useGraf=(parseParam("graf",0.f)>0.5f);
+  const bool useMilk=(parseParam("milk",0.f)>0.5f);
+  const bool useHairMilk=(parseParam("hmilk",0.f)>0.5f);
+  const bool useBodyMilk=(parseParam("bmilk",0.f)>0.5f);
+  const bool useBodyGraf=(parseParam("bgraf",0.f)>0.5f);
+  const bool tileWrap=(parseParam("tile",0.f)>0.5f);
+  std::string customTexPath;
+  if(auto tp=spec.find("&tex=");tp!=std::string::npos){
+    customTexPath=spec.substr(tp+5);
+  }
+  if(!useGraf&&!useMilk&&!useHairMilk&&!useBodyMilk&&!useBodyGraf&&customTexPath.empty())return nullptr;
+
+  auto decodePngMem=[](const unsigned char* bytes,size_t len,int& outW,int& outH,std::vector<unsigned char>& outRgba)->bool{
+    outW=0;outH=0;outRgba.clear();
+    if(!bytes||len==0)return false;
+    struct ComGuard{
+      HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+      ~ComGuard(){if(SUCCEEDED(hr))CoUninitialize();}
+    } com;
+    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+    if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))))return false;
+    Microsoft::WRL::ComPtr<IWICStream> stream;
+    Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+    Microsoft::WRL::ComPtr<IWICFormatConverter> conv;
+    UINT iw=0,ih=0;
+    if(SUCCEEDED(factory->CreateStream(&stream))&&
+       SUCCEEDED(stream->InitializeFromMemory(const_cast<BYTE*>(bytes),DWORD(len)))&&
+       SUCCEEDED(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnDemand,&decoder))&&
+       SUCCEEDED(decoder->GetFrame(0,&frame))&&
+       SUCCEEDED(frame->GetSize(&iw,&ih))&&iw>0&&ih>0&&iw<=2048&&ih<=2048&&
+       SUCCEEDED(factory->CreateFormatConverter(&conv))&&
+       SUCCEEDED(conv->Initialize(frame.Get(),GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))){
+      outW=int(iw);outH=int(ih);
+      outRgba.resize(size_t(outW)*size_t(outH)*4);
+      if(SUCCEEDED(conv->CopyPixels(nullptr,UINT(outW*4),UINT(outRgba.size()),outRgba.data())))return true;
+      outRgba.clear();
+    }
+    return false;
+  };
+
+  struct LayerView {
+    const std::vector<unsigned char>* rgba=nullptr;
+    int w=0,h=0;
+    float alphaMul=1.f,scale=1.f,ox=0.f,oy=0.f,rotDeg=0.f;
+    bool flipY=false,tileWrap=false;
+  };
+  auto makeLayer=[&](const std::vector<unsigned char>* buf,int lw,int lh,const char* pfx)->LayerView{
+    LayerView lv{buf,lw,lh,alphaMul,scale,ox,oy,rotDeg,flipY,tileWrap};
+    if(pfx&&*pfx){
+      const std::string p(pfx);
+      lv.alphaMul=std::clamp(parseParam((p+"_a").c_str(),alphaMul),0.05f,1.5f);
+      lv.scale=std::clamp(parseParam((p+"_s").c_str(),scale),0.05f,2.0f);
+      lv.ox=std::clamp(parseParam((p+"_ox").c_str(),ox),-0.50f,0.50f);
+      lv.oy=std::clamp(parseParam((p+"_oy").c_str(),oy),-0.50f,0.50f);
+      lv.rotDeg=std::clamp(parseParam((p+"_r").c_str(),rotDeg),-180.f,180.f);
+      lv.flipY=(parseParam((p+"_f").c_str(),flipY?1.f:0.f)>0.5f);
+      lv.tileWrap=(parseParam((p+"_t").c_str(),tileWrap?1.f:0.f)>0.5f);
+    }
+    return lv;
+  };
+  std::vector<LayerView> layers;
+
+  if(useMilk){
+    static bool milkLoaded=false;
+    static int milkW=0,milkH=0;
+    static std::vector<unsigned char> milkRgba;
+    if(!milkLoaded){
+      milkLoaded=true;
+      auto mb=EiemFaceOverlayAssets::DecodeFaceMilkPng();decodePngMem(mb.data(),mb.size(),milkW,milkH,milkRgba);
+    }
+    if(!milkRgba.empty()&&milkW>0&&milkH>0)layers.push_back(makeLayer(&milkRgba,milkW,milkH,nullptr));
+  }
+  if(useGraf){
+    static bool grafLoaded=false;
+    static int grafW=0,grafH=0;
+    static std::vector<unsigned char> grafRgba;
+    if(!grafLoaded){
+      grafLoaded=true;
+      auto gb=EiemFaceOverlayAssets::DecodeFaceGraffitiPng();decodePngMem(gb.data(),gb.size(),grafW,grafH,grafRgba);
+    }
+    if(!grafRgba.empty()&&grafW>0&&grafH>0)layers.push_back(makeLayer(&grafRgba,grafW,grafH,nullptr));
+  }
+  if(useHairMilk){
+    static bool hairMilkLoaded=false;
+    static int hairMilkW=0,hairMilkH=0;
+    static std::vector<unsigned char> hairMilkRgba;
+    if(!hairMilkLoaded){
+      hairMilkLoaded=true;
+      auto hmb=EiemFaceOverlayAssets::DecodeHairMilkPng();decodePngMem(hmb.data(),hmb.size(),hairMilkW,hairMilkH,hairMilkRgba);
+    }
+    if(!hairMilkRgba.empty()&&hairMilkW>0&&hairMilkH>0)layers.push_back(makeLayer(&hairMilkRgba,hairMilkW,hairMilkH,nullptr));
+  }
+  if(useBodyGraf){
+    static bool bodyGrafLoaded=false;
+    static int bodyGrafW=0,bodyGrafH=0;
+    static std::vector<unsigned char> bodyGrafRgba;
+    if(!bodyGrafLoaded){
+      bodyGrafLoaded=true;
+      auto bgb=EiemFaceOverlayAssets::DecodeBodyGraffitiPng();decodePngMem(bgb.data(),bgb.size(),bodyGrafW,bodyGrafH,bodyGrafRgba);
+    }
+    if(!bodyGrafRgba.empty()&&bodyGrafW>0&&bodyGrafH>0)layers.push_back(makeLayer(&bodyGrafRgba,bodyGrafW,bodyGrafH,"bg"));
+  }
+  if(useBodyMilk){
+    static bool bodyMilkLoaded=false;
+    static int bodyMilkW=0,bodyMilkH=0;
+    static std::vector<unsigned char> bodyMilkRgba;
+    if(!bodyMilkLoaded){
+      bodyMilkLoaded=true;
+      auto bmb=EiemFaceOverlayAssets::DecodeBodyMilkPng();decodePngMem(bmb.data(),bmb.size(),bodyMilkW,bodyMilkH,bodyMilkRgba);
+    }
+    if(!bodyMilkRgba.empty()&&bodyMilkW>0&&bodyMilkH>0)layers.push_back(makeLayer(&bodyMilkRgba,bodyMilkW,bodyMilkH,"bm"));
+  }
+
+  void* rt=nullptr;
+  void* prevRt=nullptr;
+  bool activeChanged=false;
+  try{
+    namespace R=FullResourceReload;
+    int origW=1024,origH=1024;
+    if(R::api.width&&R::api.height){
+      origW=Scalar<int>(R::api.width,origTex);
+      origH=Scalar<int>(R::api.height,origTex);
+    }
+    int cw=std::clamp(origW,128,1024);
+    int ch=std::clamp(origH,128,1024);
+    if(origW>0&&origH>0&&(origW>1024||origH>1024)){
+      const float sc=1024.f/float(std::max(origW,origH));
+      cw=std::clamp(int(std::lround(float(origW)*sc)),128,1024);
+      ch=std::clamp(int(std::lround(float(origH)*sc)),128,1024);
+    }
+
+    if(!customTexPath.empty()){
+      struct CachedFaceOverlay {
+        std::string path;
+        uint64_t stamp=0;
+        int w=0,h=0;
+        std::vector<unsigned char> rgba;
+      };
+      static CachedFaceOverlay faceOverlayCache;
+      try{
+        int wlen=MultiByteToWideChar(CP_UTF8,0,customTexPath.c_str(),int(customTexPath.size()),nullptr,0);
+        std::wstring wpath(size_t(std::max(0,wlen)),L'\0');
+        if(wlen>0)MultiByteToWideChar(CP_UTF8,0,customTexPath.c_str(),int(customTexPath.size()),wpath.data(),wlen);
+        std::filesystem::path fpath(wpath);
+        std::error_code ec;
+        if(std::filesystem::is_regular_file(fpath,ec)){
+          const auto fsz=std::filesystem::file_size(fpath,ec);
+          const auto fwt=std::filesystem::last_write_time(fpath,ec);
+          const uint64_t stamp=uint64_t(fsz)^(uint64_t(fwt.time_since_epoch().count())*1315423911ULL);
+          if(faceOverlayCache.path==customTexPath&&faceOverlayCache.stamp==stamp&&!faceOverlayCache.rgba.empty()){
+            layers.push_back(makeLayer(&faceOverlayCache.rgba,faceOverlayCache.w,faceOverlayCache.h,isBodySpecEarly?"bc":nullptr));
+          }else if(fsz>0&&fsz<=32*1024*1024){
+            std::ifstream in(fpath,std::ios::binary);
+            std::vector<unsigned char> fdata(static_cast<size_t>(fsz));
+            if(in.read(reinterpret_cast<char*>(fdata.data()),std::streamsize(fsz))){
+              std::vector<unsigned char> decoded;
+              int dw=0,dh=0;
+              if(fdata.size()>=4&&std::memcmp(fdata.data(),"DDS ",4)==0){
+                auto layout=EiemDdsTexture::ParseAny(fdata,fdata.size());
+                if(layout.width>0&&layout.height>0&&layout.offset<fdata.size()){
+                  auto ddsTex=Ref::Make(il2cpp_object_new(api.textureClass),false);
+                  if(ddsTex.Get()){
+                    int dfmt=layout.format,dmips=1;
+                    unsigned char dlin=0,duninit=0;
+                    if(api.textureCtor6){void* a[]={&layout.width,&layout.height,&dfmt,&dmips,&dlin,&duninit};Call(api.textureCtor6,ddsTex.Get(),a);}
+                    else{void* a[]={&layout.width,&layout.height,&dfmt,&dmips,&dlin};Call(api.textureCtor,ddsTex.Get(),a);}
+                    void* dptr=fdata.data()+layout.offset;
+                    int dsz=int(fdata.size()-layout.offset);
+                    void* la[]={&dptr,&dsz};Call(api.textureRaw,ddsTex.Get(),la);
+                    unsigned char dr=0,dd=1;void* aa[]={&dr,&dd};Call(api.textureApply,ddsTex.Get(),aa);
+                    dw=std::clamp(int(layout.width),16,1024);
+                    dh=std::clamp(int(layout.height),16,1024);
+                    int ddepth=0,drtFmt=0,drtRw=2;
+                    void* drt=nullptr;
+                    if(compositeApi.rtGetTemp5){void* a[]={&dw,&dh,&ddepth,&drtFmt,&drtRw};drt=Call(compositeApi.rtGetTemp5,nullptr,a);}
+                    else if(compositeApi.rtGetTemp3){void* a[]={&dw,&dh,&ddepth};drt=Call(compositeApi.rtGetTemp3,nullptr,a);}
+                    else{void* a[]={&dw,&dh};drt=Call(compositeApi.rtGetTemp2,nullptr,a);}
+                    if(RuntimeShapes::Alive(drt)){
+                      void* ba[]={ddsTex.Get(),drt};Call(compositeApi.gfxBlit,nullptr,ba);
+                      void* pRt=Call(compositeApi.rtGetActive,nullptr);
+                      void* sa[]={drt};Call(compositeApi.rtSetActive,nullptr,sa);
+                      auto tmp=Ref::Make(il2cpp_object_new(api.textureClass),false);
+                      if(tmp.Get()){
+                        int tfmt=4,tmips=1;unsigned char tlin=0,tu=0;
+                        if(api.textureCtor6){void* a[]={&dw,&dh,&tfmt,&tmips,&tlin,&tu};Call(api.textureCtor6,tmp.Get(),a);}
+                        else{void* a[]={&dw,&dh,&tfmt,&tmips,&tlin};Call(api.textureCtor,tmp.Get(),a);}
+                        struct URect{float x,y,w,h;} r2{0.f,0.f,float(dw),float(dh)};
+                        int rx=0,ry=0;unsigned char rm=0;
+                        if(compositeApi.texReadPixels4){void* a[]={&r2,&rx,&ry,&rm};Call(compositeApi.texReadPixels4,tmp.Get(),a);}
+                        else{void* a[]={&r2,&rx,&ry};Call(compositeApi.texReadPixels3,tmp.Get(),a);}
+                        std::vector<unsigned char> rawDds(size_t(dw)*size_t(dh)*4);
+                        bool okDds=false;
+                        if(compositeApi.texGetRaw){
+                          auto arr2=Ref::Make(Call(compositeApi.texGetRaw,tmp.Get()),false);
+                          size_t l2=0;
+                          if(arr2.Get()&&ArrayLength(arr2.Get(),&l2)&&l2>=rawDds.size())
+                            okDds=CopyRaw((char*)arr2.Get()+32,rawDds.data(),rawDds.size());
+                        }
+                        if(okDds){
+                          decoded.resize(rawDds.size());
+                          for(int row=0;row<dh;++row)
+                            std::memcpy(decoded.data()+size_t(row)*size_t(dw)*4,
+                                        rawDds.data()+size_t(dh-1-row)*size_t(dw)*4,size_t(dw)*4);
+                        }
+                        if(api.objectDestroy){void* d[]={tmp.Get()};Call(api.objectDestroy,nullptr,d);}
+                      }
+                      void* ra[]={pRt};Call(compositeApi.rtSetActive,nullptr,ra);
+                      void* rel[]={drt};Call(compositeApi.rtReleaseTemp,nullptr,rel);
+                    }
+                    if(api.objectDestroy){void* d[]={ddsTex.Get()};Call(api.objectDestroy,nullptr,d);}
+                  }
+                }
+              }else{
+                decodePngMem(fdata.data(),fdata.size(),dw,dh,decoded);
+              }
+              if(!decoded.empty()&&dw>0&&dh>0){
+                faceOverlayCache={customTexPath,stamp,dw,dh,std::move(decoded)};
+                layers.push_back(makeLayer(&faceOverlayCache.rgba,faceOverlayCache.w,faceOverlayCache.h,isBodySpecEarly?"bc":nullptr));
+              }
+            }
+          }
+        }
+      }catch(...){}
+    }
+    if(layers.empty())return nullptr;
+
+    int depth=0,rtFmt=0,rtRw=2;
+    if(compositeApi.rtGetTemp5){
+      void* a[]={&cw,&ch,&depth,&rtFmt,&rtRw};
+      rt=Call(compositeApi.rtGetTemp5,nullptr,a);
+    }else if(compositeApi.rtGetTemp3){
+      void* a[]={&cw,&ch,&depth};
+      rt=Call(compositeApi.rtGetTemp3,nullptr,a);
+    }else{
+      void* a[]={&cw,&ch};
+      rt=Call(compositeApi.rtGetTemp2,nullptr,a);
+    }
+    if(!RuntimeShapes::Alive(rt))return nullptr;
+
+    void* blitArgs[]={origTex,rt};
+    Call(compositeApi.gfxBlit,nullptr,blitArgs);
+
+    prevRt=Call(compositeApi.rtGetActive,nullptr);
+    void* setRtArgs[]={rt};
+    Call(compositeApi.rtSetActive,nullptr,setRtArgs);
+    activeChanged=true;
+
+    auto tex=Ref::Make(il2cpp_object_new(api.textureClass),false);
+    if(!tex.Get()){
+      void* restoreArgs[]={prevRt};Call(compositeApi.rtSetActive,nullptr,restoreArgs);
+      void* relArgs[]={rt};Call(compositeApi.rtReleaseTemp,nullptr,relArgs);
+      return nullptr;
+    }
+    int fmt=4,mips=1;
+    unsigned char linear=0,uninit=0;
+    if(api.textureCtor6){
+      void* a[]={&cw,&ch,&fmt,&mips,&linear,&uninit};
+      Call(api.textureCtor6,tex.Get(),a);
+    }else{
+      void* a[]={&cw,&ch,&fmt,&mips,&linear};
+      Call(api.textureCtor,tex.Get(),a);
+    }
+    struct UnityRect { float x,y,w,h; } rect{0.f,0.f,float(cw),float(ch)};
+    int dstX=0,dstY=0;
+    unsigned char recalcMips=0;
+    if(compositeApi.texReadPixels4){
+      void* a[]={&rect,&dstX,&dstY,&recalcMips};
+      Call(compositeApi.texReadPixels4,tex.Get(),a);
+    }else{
+      void* a[]={&rect,&dstX,&dstY};
+      Call(compositeApi.texReadPixels3,tex.Get(),a);
+    }
+    void* restoreArgs[]={prevRt};
+    Call(compositeApi.rtSetActive,nullptr,restoreArgs);
+    activeChanged=false;
+    void* relArgs[]={rt};
+    Call(compositeApi.rtReleaseTemp,nullptr,relArgs);
+    rt=nullptr;
+
+    const size_t expectedBytes=size_t(cw)*size_t(ch)*4;
+    std::vector<unsigned char> rgba(expectedBytes);
+    bool gotPixels=false;
+    if(compositeApi.texGetRaw){
+      auto arr=Ref::Make(Call(compositeApi.texGetRaw,tex.Get()),false);
+      size_t len=0;
+      if(arr.Get()&&ArrayLength(arr.Get(),&len)&&len>=expectedBytes){
+        gotPixels=CopyRaw((char*)arr.Get()+32,rgba.data(),expectedBytes);
+      }
+    }
+    if(!gotPixels&&compositeApi.texGetPixels32){
+      auto arr=Ref::Make(Call(compositeApi.texGetPixels32,tex.Get()),false);
+      size_t len=0;
+      if(arr.Get()&&ArrayLength(arr.Get(),&len)&&len>=size_t(cw)*size_t(ch)){
+        gotPixels=CopyRaw((char*)arr.Get()+32,rgba.data(),expectedBytes);
+      }
+    }
+    if(!gotPixels){
+      if(api.objectDestroy){void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}
+      Log("[FACE-BASEMAP-GAP] reason=readback-array-empty");
+      return nullptr;
+    }
+
+    const bool isHairSpec=(spec.find("procedural:hair_basemap")==0);
+    const bool isBodySpec=(spec.find("procedural:body_basemap")==0);
+    const bool exportBridge=isHairSpec?EiemEfmiBridge::ShouldExportHair(spec)
+                           :isBodySpec?EiemEfmiBridge::ShouldExportBody(spec)
+                                      :EiemEfmiBridge::ShouldExportFace(spec);
+    std::vector<unsigned char> bridgeCanvas;
+    if(exportBridge)bridgeCanvas.assign(size_t(cw)*size_t(ch)*4,0);
+    const float canvasAspect=float(cw)/float(ch);
+    for(const auto& layer:layers){
+      const float rad=layer.rotDeg*(3.14159265358979323846f/180.f);
+      const float cosR=std::cos(-rad),sinR=std::sin(-rad);
+      const float invScale=1.f/layer.scale;
+      const int ovW=layer.w,ovH=layer.h;
+      const auto* overlayRgba=layer.rgba;
+      const float aspect=(float(ovW)/float(ovH))/canvasAspect;
+      for(int py=0;py<ch;++py){
+        const float v=(float(py)+0.5f)/float(ch)*2.f-1.f;
+        const float dy=v-layer.oy*2.f;
+        for(int px=0;px<cw;++px){
+          const float u=(float(px)+0.5f)/float(cw)*2.f-1.f;
+          const float dx=u-layer.ox*2.f;
+          const float rx=(dx*cosR-dy*sinR)*invScale;
+          const float ry=(dx*sinR+dy*cosR)*invScale;
+          const float sx=rx;
+          const float sy=(layer.flipY?-ry:ry)*aspect;
+          float su=0.5f+sx*0.5f;
+          float sv=0.5f-sy*0.5f;
+          if(layer.tileWrap){
+            su=su-std::floor(su);
+            sv=sv-std::floor(sv);
+          }else if(su<0.f||su>1.f||sv<0.f||sv>1.f)continue;
+          const float fx=std::clamp(su*float(ovW)-0.5f,0.f,float(ovW-1));
+          const float fy=std::clamp(sv*float(ovH)-0.5f,0.f,float(ovH-1));
+          const int x0=int(fx),y0=int(fy);
+          const int x1=std::min(x0+1,ovW-1),y1=std::min(y0+1,ovH-1);
+          const float tx=fx-float(x0),ty=fy-float(y0);
+          auto sampleC=[&](int chIdx)->float{
+            const float c00=(*overlayRgba)[(size_t(y0)*size_t(ovW)+size_t(x0))*4+chIdx];
+            const float c10=(*overlayRgba)[(size_t(y0)*size_t(ovW)+size_t(x1))*4+chIdx];
+            const float c01=(*overlayRgba)[(size_t(y1)*size_t(ovW)+size_t(x0))*4+chIdx];
+            const float c11=(*overlayRgba)[(size_t(y1)*size_t(ovW)+size_t(x1))*4+chIdx];
+            return ((c00*(1.f-tx)+c10*tx)*(1.f-ty)+(c01*(1.f-tx)+c11*tx)*ty)/255.f;
+          };
+          const float ta=sampleC(3);
+          if(ta<=1e-3f)continue;
+          const float blend=std::clamp(ta*layer.alphaMul,0.f,1.f);
+          const float hr=sampleC(0);
+          const float hg=sampleC(1);
+          const float hb=sampleC(2);
+          const size_t idx=(size_t(py)*size_t(cw)+size_t(px))*4;
+          const float br=rgba[idx+0]/255.f;
+          const float bg=rgba[idx+1]/255.f;
+          const float bb=rgba[idx+2]/255.f;
+          rgba[idx+0]=static_cast<unsigned char>(std::lround((br*(1.f-blend)+hr*blend)*255.f));
+          rgba[idx+1]=static_cast<unsigned char>(std::lround((bg*(1.f-blend)+hg*blend)*255.f));
+          rgba[idx+2]=static_cast<unsigned char>(std::lround((bb*(1.f-blend)+hb*blend)*255.f));
+          if(exportBridge){
+            const float da=bridgeCanvas[idx+3]/255.f;
+            const float outA=blend+da*(1.f-blend);
+            if(outA>1e-4f){
+              const float dr=bridgeCanvas[idx+0]/255.f;
+              const float dg=bridgeCanvas[idx+1]/255.f;
+              const float db=bridgeCanvas[idx+2]/255.f;
+              bridgeCanvas[idx+0]=static_cast<unsigned char>(std::lround(std::clamp((hr*blend+dr*da*(1.f-blend))/outA,0.f,1.f)*255.f));
+              bridgeCanvas[idx+1]=static_cast<unsigned char>(std::lround(std::clamp((hg*blend+dg*da*(1.f-blend))/outA,0.f,1.f)*255.f));
+              bridgeCanvas[idx+2]=static_cast<unsigned char>(std::lround(std::clamp((hb*blend+db*da*(1.f-blend))/outA,0.f,1.f)*255.f));
+              bridgeCanvas[idx+3]=static_cast<unsigned char>(std::lround(std::clamp(outA,0.f,1.f)*255.f));
+            }
+          }
+        }
+      }
+    }
+    if(exportBridge){
+      if(isHairSpec)EiemEfmiBridge::ExportHairOverlay(spec,cw,ch,bridgeCanvas.data(),true);
+      else if(isBodySpec)EiemEfmiBridge::ExportBodyOverlay(spec,cw,ch,bridgeCanvas.data(),true);
+      else EiemEfmiBridge::ExportFaceOverlay(spec,cw,ch,bridgeCanvas.data(),true);
+    }
+
+    if(api.textureName){
+      auto name=Ref::Make(il2cpp_string_new("EFF_FaceOverlayBaseMap"),false);
+      void* a[]={name.Get()};
+      Call(api.textureName,tex.Get(),a);
+    }
+    void* ptr=rgba.data();
+    int sz=int(rgba.size());
+    void* loadArgs[]={&ptr,&sz};
+    Call(api.textureRaw,tex.Get(),loadArgs);
+    if(api.textureFilter){int flt=1;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
+    if(api.textureWrap){int wr=1;void* a[]={&wr};Call(api.textureWrap,tex.Get(),a);}
+    unsigned char recalc=0,discardCpu=1;
+    void* applyArgs[]={&recalc,&discardCpu};
+    Call(api.textureApply,tex.Get(),applyArgs);
+
+    if(found!=faceComposites.end()){
+      if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectDestroy){
+        try{void* d[]={found->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
+      }
+    }else if(faceComposites.size()>=48){
+      auto oldest=faceComposites.begin();
+      if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectDestroy){
+        try{void* d[]={oldest->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
+      }
+      faceComposites.erase(oldest);
+    }
+    void* outPtr=tex.Get();
+    compositeToTrueOrig.insert_or_assign(outPtr,Ref::Make(origTex,true));
+    faceComposites.insert_or_assign(origTex,HeartCompositeEntry{Ref::Make(origTex,true),std::move(tex),spec});
+    Log("[FACE-BASEMAP-COMPOSITE] orig=%p out=%p %dx%d layers=%zu graf=%d milk=%d hmilk=%d scale=%.2f alpha=%.2f",
+        origTex,outPtr,cw,ch,layers.size(),int(useGraf),int(useMilk),int(useHairMilk),scale,alphaMul);
+    return outPtr;
+  }catch(const std::exception& e){
+    if(activeChanged){try{void* a[]={prevRt};Call(compositeApi.rtSetActive,nullptr,a);}catch(...){}}
+    if(rt&&RuntimeShapes::Alive(rt)){try{void* a[]={rt};Call(compositeApi.rtReleaseTemp,nullptr,a);}catch(...){}}
+    static unsigned failures=0;
+    if(failures++<5)Log("[FACE-BASEMAP-GAP] reason=%s",e.what());
+    return nullptr;
+  }
+}
+
 // Share a native asynchronous lease (or local DDS / procedural texture) for each mask/texture requested.
 const FullResourceReload::Lease* RequestDissolveTexture(const std::string& path){
  const auto now=GetTickCount64();

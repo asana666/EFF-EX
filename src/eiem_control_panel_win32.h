@@ -6,6 +6,7 @@
 #include "../deps/imgui/imgui_impl_dx11.h"
 #include <d3d11.h>
 #include <dwmapi.h>
+#include <commdlg.h>
 #include <wrl/client.h>
 #include <limits>
 #include <sstream>
@@ -20,6 +21,7 @@
 #pragma comment(lib,"d3d11.lib")
 #pragma comment(lib,"dwmapi.lib")
 #pragma comment(lib,"gdi32.lib")
+#pragma comment(lib,"comdlg32.lib")
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND,UINT,WPARAM,LPARAM);
 
 // Only the UI thread owns ImGui and its offscreen D3D device. GDI paints the
@@ -817,82 +819,211 @@ class Window {
     }
     bool& changed=profChanged;
     if(ImGui::BeginTabBar("##global-mat-tabs")){
-      // Tab 1: Quick Studio
-      if(ImGui::BeginTabItem(Localized(u8"快捷调参###quick","Quick Studio###quick"))){
+      // Tab 1: Skin & Outline (expanded directly without CollapsingHeader)
+      if(ImGui::BeginTabItem(Localized(u8"皮肤###mat-skin","Skin###mat-skin"))){
         auto& q=workProf.quick;
-        // --- Skin ---
-        if(ImGui::CollapsingHeader(Localized(u8"皮肤：肤色 / 晒黑 / 白皙 / 泛红 / 油亮###skin","Skin: Tone / Tan / Pale / Blush / Gloss###skin"),ImGuiTreeNodeFlags_DefaultOpen)){
-          if(ImGui::Button(Localized(u8"原版","Default"))){
-            q.skinEnabled=false;q.skinShadowEnabled=false;q.skinGlossEnabled=false;
-            q.skinTint={1.f,1.f,1.f};q.skinHue=0.f;q.skinSat=1.f;q.skinVal=1.f;
-            q.skinShadowTint={1.f,1.f,1.f};q.skinRoughMul=1.f;q.skinSpecMul=1.f;
+        ImGui::TextDisabled("%s",Localized(u8"皮肤：肤色 / 晒黑 / 白皙 / 泛红 / 油亮","Skin: Tone / Tan / Pale / Blush / Gloss"));
+        if(ImGui::Button(Localized(u8"原版","Default"))){
+          q.skinEnabled=false;q.skinShadowEnabled=false;q.skinGlossEnabled=false;
+          q.skinTint={1.f,1.f,1.f};q.skinHue=0.f;q.skinSat=1.f;q.skinVal=1.f;
+          q.skinShadowTint={1.f,1.f,1.f};q.skinRoughMul=1.f;q.skinSpecMul=1.f;
+          changed=true;
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"冷白皙","Fair"))){
+          q.skinEnabled=true;q.skinTint={1.08f,1.06f,1.10f};q.skinHue=0.f;q.skinSat=0.82f;q.skinVal=1.10f;changed=true;
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"小麦晒黑","Tan"))){
+          q.skinEnabled=true;q.skinTint={0.86f,0.68f,0.54f};q.skinHue=-0.01f;q.skinSat=1.22f;q.skinVal=0.84f;changed=true;
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"古铜黑皮","Bronze"))){
+          q.skinEnabled=true;q.skinTint={0.66f,0.47f,0.35f};q.skinHue=-0.015f;q.skinSat=1.28f;q.skinVal=0.72f;changed=true;
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"微醺泛红","Blush"))){
+          q.skinEnabled=true;q.skinTint={1.06f,0.90f,0.90f};q.skinSat=1.18f;q.skinVal=1.0f;
+          q.skinShadowEnabled=true;q.skinShadowTint={1.15f,0.78f,0.80f};changed=true;
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"油亮高光","Oil Gloss"))){
+          q.skinGlossEnabled=true;q.skinRoughMul=3.20f;q.skinSpecMul=2.20f;changed=true;
+        }
+        if(ImGui::Checkbox(Localized(u8"启用肤色调整","Enable Skin Tone"),&q.skinEnabled))changed=true;
+        if(q.skinEnabled){
+          if(ImGui::ColorEdit3(Localized(u8"肤色染色 (乘)","Skin Tint (Mul)"),q.skinTint.data()))changed=true;
+          float hueDeg=q.skinHue*360.f;
+          if(ImGui::SliderFloat(Localized(u8"肤色色相 (°)","Skin Hue (°)"),&hueDeg,-60.f,60.f,"%.1f")){q.skinHue=hueDeg/360.f;changed=true;}
+          if(ImGui::SliderFloat(Localized(u8"肤色饱和度","Skin Saturation"),&q.skinSat,0.f,2.f,"%.2f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"肤色明度","Skin Brightness"),&q.skinVal,0.2f,1.8f,"%.2f"))changed=true;
+        }
+        if(ImGui::Checkbox(Localized(u8"启用阴影偏色","Enable Shadow Tint"),&q.skinShadowEnabled))changed=true;
+        if(q.skinShadowEnabled){
+          if(ImGui::ColorEdit3(Localized(u8"阴影染色 (乘)","Shadow Tint (Mul)"),q.skinShadowTint.data()))changed=true;
+        }
+        if(ImGui::Checkbox(Localized(u8"启用高光/油亮调整","Enable Smoothness / Specular"),&q.skinGlossEnabled))changed=true;
+        if(q.skinGlossEnabled){
+          if(ImGui::SliderFloat(Localized(u8"光滑/油亮倍率 (_Smoothness)","Smoothness Mul (_Smoothness)"),&q.skinRoughMul,0.f,4.f,"%.2f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"高光强度倍率 (_Specular)","Specular Mul (_Specular)"),&q.skinSpecMul,0.f,4.f,"%.2f"))changed=true;
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled("%s",Localized(u8"描边：黑边开关 / 粗细 / 颜色","Outline: Toggle / Width / Color"));
+        if(ImGui::Checkbox(Localized(u8"启用描边覆写","Enable Outline Override"),&q.outlineEnabled))changed=true;
+        if(q.outlineEnabled){
+          if(ImGui::Checkbox(Localized(u8"一键去除二次元黑边","Disable Outlines"),&q.outlineDisable))changed=true;
+          if(!q.outlineDisable){
+            if(ImGui::SliderFloat(Localized(u8"描边粗细倍率","Outline Width Mul"),&q.outlineWidthMul,0.f,3.f,"%.2f"))changed=true;
+          }
+          if(ImGui::Checkbox(Localized(u8"自定义描边颜色","Override Outline Color"),&q.outlineColorEnabled))changed=true;
+          if(q.outlineColorEnabled){
+            if(ImGui::ColorEdit3(Localized(u8"描边颜色","Outline Color"),q.outlineColor.data()))changed=true;
+          }
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled("%s",Localized(u8"身体即时叠图：牛奶 / 涂鸦 / 自订 独立启用与参数","Body Live Overlay: Independent Milk / Graffiti / Custom"));
+        auto drawBodyLayerControls=[&](const char* idTag,EiemGlobalMaterials::QuickStudio::BodyOverlayLayer& ly){
+          ImGui::PushID(idTag);
+          if(ImGui::SliderFloat(Localized(u8"叠图浓淡","Opacity"),&ly.alpha,0.05f,1.5f,"%.2f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"叠图缩放","Scale"),&ly.scale,0.05f,2.0f,"%.2f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"水平偏移 (OX)","Offset X"),&ly.offsetX,-0.50f,0.50f,"%.3f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"垂直偏移 (OY)","Offset Y"),&ly.offsetY,-0.50f,0.50f,"%.3f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"旋转角度 (°)","Rotate (°)"),&ly.rotate,-180.f,180.f,"%.1f"))changed=true;
+          if(ImGui::Checkbox(Localized(u8"平铺重复","Tile Repeat"),&ly.tile))changed=true;
+          ImGui::SameLine();
+          if(ImGui::Checkbox(Localized(u8"上下翻转","Flip Y"),&ly.flipY))changed=true;
+          ImGui::SameLine();
+          if(ImGui::SmallButton(Localized(u8"重置参数","Reset"))){
+            ly.alpha=1.0f;ly.scale=1.0f;ly.offsetX=0.f;ly.offsetY=0.f;
+            ly.rotate=0.f;ly.flipY=false;ly.tile=false;
             changed=true;
           }
-          ImGui::SameLine();
-          if(ImGui::Button(Localized(u8"冷白皙","Fair"))){
-            q.skinEnabled=true;q.skinTint={1.08f,1.06f,1.10f};q.skinHue=0.f;q.skinSat=0.82f;q.skinVal=1.10f;changed=true;
+          ImGui::PopID();
+        };
+        if(ImGui::Checkbox(Localized(u8"启用身体牛奶叠图###body-milk-en","Enable Body Milk Overlay###body-milk-en"),&q.bodyMilk.enabled))changed=true;
+        if(q.bodyMilk.enabled){
+          ImGui::Indent(12.f);
+          drawBodyLayerControls("body-milk",q.bodyMilk);
+          ImGui::Unindent(12.f);
+        }
+        if(ImGui::Checkbox(Localized(u8"启用身体涂鸦叠图###body-graf-en","Enable Body Graffiti Overlay###body-graf-en"),&q.bodyGraffiti.enabled))changed=true;
+        if(q.bodyGraffiti.enabled){
+          ImGui::Indent(12.f);
+          drawBodyLayerControls("body-graf",q.bodyGraffiti);
+          ImGui::Unindent(12.f);
+        }
+        if(ImGui::Checkbox(Localized(u8"启用身体自订叠图###body-cust-en","Enable Body Custom Overlay###body-cust-en"),&q.bodyCustom.enabled))changed=true;
+        if(q.bodyCustom.enabled){
+          ImGui::Indent(12.f);
+          char btexBuf[512]{};
+          std::strncpy(btexBuf,q.bodyCustomTex.c_str(),sizeof(btexBuf)-1);
+          ImGui::SetNextItemWidth(-120.f);
+          if(ImGui::InputTextWithHint("##body-cust-tex",Localized(u8"选择本地透明 .png 或 .dds 贴图","Select local transparent .png or .dds"),btexBuf,sizeof(btexBuf))){
+            q.bodyCustomTex=btexBuf;changed=true;
           }
           ImGui::SameLine();
-          if(ImGui::Button(Localized(u8"小麦晒黑","Tan"))){
-            q.skinEnabled=true;q.skinTint={0.86f,0.68f,0.54f};q.skinHue=-0.01f;q.skinSat=1.22f;q.skinVal=0.84f;changed=true;
+          if(ImGui::Button(Localized(u8"浏览...###body-cust-browse","Browse...###body-cust-browse"))){
+            wchar_t fileBuf[MAX_PATH]{};
+            OPENFILENAMEW ofn{};
+            ofn.lStructSize=sizeof(ofn);
+            ofn.hwndOwner=hwnd;
+            ofn.lpstrFilter=L"Overlay Textures (*.png;*.dds)\0*.png;*.dds\0All Files (*.*)\0*.*\0";
+            ofn.lpstrFile=fileBuf;
+            ofn.nMaxFile=MAX_PATH;
+            ofn.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+            if(GetOpenFileNameW(&ofn)){
+              int ulen=WideCharToMultiByte(CP_UTF8,0,fileBuf,-1,nullptr,0,nullptr,nullptr);
+              if(ulen>1){
+                std::string u8(size_t(ulen-1),'\0');
+                WideCharToMultiByte(CP_UTF8,0,fileBuf,-1,u8.data(),ulen,nullptr,nullptr);
+                q.bodyCustomTex=std::move(u8);changed=true;
+              }
+            }
           }
           ImGui::SameLine();
-          if(ImGui::Button(Localized(u8"古铜黑皮","Bronze"))){
-            q.skinEnabled=true;q.skinTint={0.66f,0.47f,0.35f};q.skinHue=-0.015f;q.skinSat=1.28f;q.skinVal=0.72f;changed=true;
+          if(ImGui::SmallButton(Localized(u8"清空###body-cust-clr","Clear###body-cust-clr"))){
+            q.bodyCustomTex.clear();changed=true;
           }
-          ImGui::SameLine();
-          if(ImGui::Button(Localized(u8"微醺泛红","Blush"))){
-            q.skinEnabled=true;q.skinTint={1.06f,0.90f,0.90f};q.skinSat=1.18f;q.skinVal=1.0f;
-            q.skinShadowEnabled=true;q.skinShadowTint={1.15f,0.78f,0.80f};changed=true;
-          }
-          ImGui::SameLine();
-          if(ImGui::Button(Localized(u8"油亮高光","Oil Gloss"))){
-            q.skinGlossEnabled=true;q.skinRoughMul=3.20f;q.skinSpecMul=2.20f;changed=true;
-          }
-          if(ImGui::Checkbox(Localized(u8"启用肤色调整","Enable Skin Tone"),&q.skinEnabled))changed=true;
-          if(q.skinEnabled){
-            if(ImGui::ColorEdit3(Localized(u8"肤色染色 (乘)","Skin Tint (Mul)"),q.skinTint.data()))changed=true;
-            float hueDeg=q.skinHue*360.f;
-            if(ImGui::SliderFloat(Localized(u8"肤色色相 (°)","Skin Hue (°)"),&hueDeg,-60.f,60.f,"%.1f")){q.skinHue=hueDeg/360.f;changed=true;}
-            if(ImGui::SliderFloat(Localized(u8"肤色饱和度","Skin Saturation"),&q.skinSat,0.f,2.f,"%.2f"))changed=true;
-            if(ImGui::SliderFloat(Localized(u8"肤色明度","Skin Brightness"),&q.skinVal,0.2f,1.8f,"%.2f"))changed=true;
-          }
-          if(ImGui::Checkbox(Localized(u8"启用阴影偏色","Enable Shadow Tint"),&q.skinShadowEnabled))changed=true;
-          if(q.skinShadowEnabled){
-            if(ImGui::ColorEdit3(Localized(u8"阴影染色 (乘)","Shadow Tint (Mul)"),q.skinShadowTint.data()))changed=true;
-          }
-          if(ImGui::Checkbox(Localized(u8"启用高光/油亮调整","Enable Smoothness / Specular"),&q.skinGlossEnabled))changed=true;
-          if(q.skinGlossEnabled){
-            if(ImGui::SliderFloat(Localized(u8"光滑/油亮倍率 (_Smoothness)","Smoothness Mul (_Smoothness)"),&q.skinRoughMul,0.f,4.f,"%.2f"))changed=true;
-            if(ImGui::SliderFloat(Localized(u8"高光强度倍率 (_Specular)","Specular Mul (_Specular)"),&q.skinSpecMul,0.f,4.f,"%.2f"))changed=true;
+          drawBodyLayerControls("body-cust",q.bodyCustom);
+          ImGui::Unindent(12.f);
+        }
+        ImGui::EndTabItem();
+      }
+      // Tab 2: Hair Dye & Hair Live Overlay (expanded directly without CollapsingHeader)
+      if(ImGui::BeginTabItem(Localized(u8"头发###mat-hair","Hair###mat-hair"))){
+        auto& q=workProf.quick;
+        ImGui::TextDisabled("%s",Localized(u8"染发：发色色相 / 饱和度 / 明度 / 染色","Hair Dye: Hue / Saturation / Brightness / Tint"));
+        if(ImGui::Checkbox(Localized(u8"启用染发","Enable Hair Dye"),&q.hairEnabled))changed=true;
+        if(q.hairEnabled){
+          float hueDeg=q.hairHue*360.f;
+          if(ImGui::SliderFloat(Localized(u8"发色色相偏移 (°)","Hair Hue Shift (°)"),&hueDeg,-180.f,180.f,"%.1f")){q.hairHue=hueDeg/360.f;changed=true;}
+          if(ImGui::SliderFloat(Localized(u8"发色饱和度","Hair Saturation"),&q.hairSat,0.f,2.5f,"%.2f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"发色明度","Hair Brightness"),&q.hairVal,0.1f,2.5f,"%.2f"))changed=true;
+          if(ImGui::ColorEdit3(Localized(u8"发色染色 (乘)","Hair Tint (Mul)"),q.hairTint.data()))changed=true;
+          if(ImGui::Button(Localized(u8"重置发色","Reset Hair"))){
+            q.hairHue=0.f;q.hairSat=1.f;q.hairVal=1.f;q.hairTint={1.f,1.f,1.f};changed=true;
           }
         }
-        // --- Outline ---
-        if(ImGui::CollapsingHeader(Localized(u8"描边：黑边开关 / 粗细 / 颜色###outline","Outline: Toggle / Width / Color###outline"),ImGuiTreeNodeFlags_DefaultOpen)){
-          if(ImGui::Checkbox(Localized(u8"启用描边覆写","Enable Outline Override"),&q.outlineEnabled))changed=true;
-          if(q.outlineEnabled){
-            if(ImGui::Checkbox(Localized(u8"一键去除二次元黑边","Disable Outlines"),&q.outlineDisable))changed=true;
-            if(!q.outlineDisable){
-              if(ImGui::SliderFloat(Localized(u8"描边粗细倍率","Outline Width Mul"),&q.outlineWidthMul,0.f,3.f,"%.2f"))changed=true;
-            }
-            if(ImGui::Checkbox(Localized(u8"自定义描边颜色","Override Outline Color"),&q.outlineColorEnabled))changed=true;
-            if(q.outlineColorEnabled){
-              if(ImGui::ColorEdit3(Localized(u8"描边颜色","Outline Color"),q.outlineColor.data()))changed=true;
+        ImGui::Separator();
+        ImGui::TextDisabled("%s",Localized(u8"头发即时叠图 (内置牛奶 + 自订 .png / .dds)","Hair Live Overlay (Built-in Milk + Custom .png/.dds)"));
+        if(ImGui::Checkbox(Localized(u8"启用头发即时叠图","Enable Hair Overlay"),&q.hairOverlayEnabled)){
+          if(q.hairOverlayEnabled&&!q.hairOverlayMilk&&q.hairOverlayTex.empty())q.hairOverlayMilk=true;
+          changed=true;
+        }
+        if(q.hairOverlayEnabled){
+          const bool wasHairMilk=q.hairOverlayMilk;
+          if(wasHairMilk){
+            ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(0.18f,0.52f,0.88f,1.f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(0.24f,0.60f,0.96f,1.f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive,ImVec4(0.14f,0.44f,0.78f,1.f));
+          }
+          if(ImGui::Button(wasHairMilk?Localized(u8"[开] 牛奶###hair-milk","[ON] Milk###hair-milk"):Localized(u8"牛奶###hair-milk","Milk###hair-milk"))){
+            q.hairOverlayMilk=!q.hairOverlayMilk;
+            changed=true;
+          }
+          if(wasHairMilk)ImGui::PopStyleColor(3);
+          if(ImGui::SliderFloat(Localized(u8"叠图浓淡###hair-ov-alpha","Opacity###hair-ov-alpha"),&q.hairOverlayAlpha,0.05f,1.5f,"%.2f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"叠图缩放###hair-ov-scale","Scale###hair-ov-scale"),&q.hairOverlayScale,0.20f,2.0f,"%.2f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"水平偏移 (OX)###hair-ov-ox","Offset X###hair-ov-ox"),&q.hairOverlayOffsetX,-0.50f,0.50f,"%.3f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"垂直偏移 (OY)###hair-ov-oy","Offset Y###hair-ov-oy"),&q.hairOverlayOffsetY,-0.50f,0.50f,"%.3f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"旋转角度 (°)###hair-ov-rot","Rotate (°)###hair-ov-rot"),&q.hairOverlayRotate,-180.f,180.f,"%.1f"))changed=true;
+          if(ImGui::Checkbox(Localized(u8"平铺重复 (缩放时填满全发)###hair-ov-tile","Tile Repeat###hair-ov-tile"),&q.hairOverlayTile))changed=true;
+          ImGui::SameLine();
+          if(ImGui::Checkbox(Localized(u8"上下翻转###hair-ov-flip","Flip Y###hair-ov-flip"),&q.hairOverlayFlipY))changed=true;
+          ImGui::SameLine();
+          if(ImGui::SmallButton(Localized(u8"重置位置与缩放###hair-ov-rst","Reset###hair-ov-rst"))){
+            q.hairOverlayAlpha=1.0f;q.hairOverlayScale=1.0f;q.hairOverlayOffsetX=0.f;q.hairOverlayOffsetY=0.f;
+            q.hairOverlayRotate=0.f;q.hairOverlayFlipY=false;q.hairOverlayTile=true;
+            changed=true;
+          }
+          char htexBuf[512]{};
+          std::strncpy(htexBuf,q.hairOverlayTex.c_str(),sizeof(htexBuf)-1);
+          ImGui::SetNextItemWidth(-120.f);
+          if(ImGui::InputTextWithHint("##hair-ov-tex",Localized(u8"可选：额外本地透明 .png 或 .dds","Optional: local transparent .png or .dds"),htexBuf,sizeof(htexBuf))){
+            q.hairOverlayTex=htexBuf;changed=true;
+          }
+          ImGui::SameLine();
+          if(ImGui::Button(Localized(u8"浏览...###hair-ov-browse","Browse...###hair-ov-browse"))){
+            wchar_t fileBuf[MAX_PATH]{};
+            OPENFILENAMEW ofn{};
+            ofn.lStructSize=sizeof(ofn);
+            ofn.hwndOwner=hwnd;
+            ofn.lpstrFilter=L"Overlay Textures (*.png;*.dds)\0*.png;*.dds\0All Files (*.*)\0*.*\0";
+            ofn.lpstrFile=fileBuf;
+            ofn.nMaxFile=MAX_PATH;
+            ofn.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+            if(GetOpenFileNameW(&ofn)){
+              int ulen=WideCharToMultiByte(CP_UTF8,0,fileBuf,-1,nullptr,0,nullptr,nullptr);
+              if(ulen>1){
+                std::string u8(size_t(ulen-1),'\0');
+                WideCharToMultiByte(CP_UTF8,0,fileBuf,-1,u8.data(),ulen,nullptr,nullptr);
+                q.hairOverlayTex=std::move(u8);changed=true;
+              }
             }
           }
-        }
-        // --- Hair ---
-        if(ImGui::CollapsingHeader(Localized(u8"染发：发色色相 / 染色###hair","Hair Dye: Hue / Saturation / Tint###hair"))){
-          if(ImGui::Checkbox(Localized(u8"启用染发","Enable Hair Dye"),&q.hairEnabled))changed=true;
-          if(q.hairEnabled){
-            float hueDeg=q.hairHue*360.f;
-            if(ImGui::SliderFloat(Localized(u8"发色色相偏移 (°)","Hair Hue Shift (°)"),&hueDeg,-180.f,180.f,"%.1f")){q.hairHue=hueDeg/360.f;changed=true;}
-            if(ImGui::SliderFloat(Localized(u8"发色饱和度","Hair Saturation"),&q.hairSat,0.f,2.5f,"%.2f"))changed=true;
-            if(ImGui::SliderFloat(Localized(u8"发色明度","Hair Brightness"),&q.hairVal,0.1f,2.5f,"%.2f"))changed=true;
-            if(ImGui::ColorEdit3(Localized(u8"发色染色 (乘)","Hair Tint (Mul)"),q.hairTint.data()))changed=true;
-            if(ImGui::Button(Localized(u8"重置发色","Reset Hair"))){
-              q.hairHue=0.f;q.hairSat=1.f;q.hairVal=1.f;q.hairTint={1.f,1.f,1.f};changed=true;
-            }
+          ImGui::SameLine();
+          if(ImGui::SmallButton(Localized(u8"清空###hair-ov-clr","Clear###hair-ov-clr"))){
+            q.hairOverlayTex.clear();changed=true;
           }
         }
         ImGui::EndTabItem();
@@ -1410,105 +1541,269 @@ class Window {
     presetBtn(Localized(u8"迷离/阿嘿颜","Ahegao"),P::Ahegao,true);
     presetBtn(Localized(u8"黑脸阴影","Gloom"),P::Gloom,true);
 
-    ImGui::SeparatorText(Localized(u8"快捷表情微调 (全角色通用)","Quick Expression Sliders (Universal)"));
-    if(ImGui::SliderFloat(Localized(u8"翻白眼程度","Eye Roll"),&workProf.eyeRollAmount,0.f,2.f,"%.2f")){
-      if(workProf.eyeRollAmount>1e-3f)workProf.enabled=true;
-      changed=true;
-    }
-    if(ImGui::SliderFloat(Localized(u8"开口程度","Mouth Open"),&workProf.mouthOpenAmount,0.f,2.f,"%.2f")){
-      if(workProf.mouthOpenAmount>1e-3f)workProf.enabled=true;
-      changed=true;
-    }
-    if(ImGui::SliderFloat(Localized(u8"吐舌程度","Tongue Out"),&workProf.tongueOutAmount,0.f,2.f,"%.2f")){
-      if(workProf.tongueOutAmount>1e-3f)workProf.enabled=true;
-      changed=true;
-    }
-
     if(ImGui::BeginTabBar("##face-studio-tabs")){
-      if(ImGui::BeginTabItem(Localized(u8"表情贴图 & 瞳色/瞳光###face-shader","EmotionMap & Eyes###face-shader"))){
-        if(ImGui::Checkbox(Localized(u8"启用脸部表情贴图 (_UseEmotionMap)","Enable _UseEmotionMap"),&workProf.emotionMapEnabled)){
-          if(workProf.emotionMapEnabled)workProf.enabled=true;
-          changed=true;
-        }
-        if(workProf.emotionMapEnabled){
-          ImGui::TextDisabled("%s",Localized(u8"实机通道：1 = 黑脸阴影 · 2 = 粉红脸红","Live slots: 1 = Dark Gloom Shadow · 2 = Pink Blush"));
-          if(ImGui::SliderFloat(Localized(u8"表情通道索引 (_EmotionIndex)","Emotion Index (_EmotionIndex)"),&workProf.emotionIndex,0.f,8.f,"%.0f")){
-            workProf.emotionIndex=std::round(workProf.emotionIndex);
-            workProf.enabled=true;changed=true;
+      if(ImGui::BeginTabItem(Localized(u8"快捷调参 (面部 / 瞳孔)###face-shader","Quick Studio (Face / Pupils)###face-shader"))){
+        // --- Face ---
+        if(ImGui::CollapsingHeader(Localized(u8"面部：开口 / 吐舌 / 脸红与阴影贴图###face-region","Face: Mouth / Tongue / EmotionMap###face-region"),ImGuiTreeNodeFlags_DefaultOpen)){
+          if(ImGui::SliderFloat(Localized(u8"开口程度","Mouth Open"),&workProf.mouthOpenAmount,0.f,2.f,"%.2f")){
+            if(workProf.mouthOpenAmount>1e-3f)workProf.enabled=true;
+            changed=true;
           }
-          if(ImGui::SmallButton(Localized(u8"1: 黑脸阴影","1: Gloom"))){workProf.emotionIndex=1.f;workProf.enabled=true;changed=true;}
-          ImGui::SameLine();
-          if(ImGui::SmallButton(Localized(u8"2: 粉红脸红","2: Blush"))){workProf.emotionIndex=2.f;workProf.enabled=true;changed=true;}
-          ImGui::SameLine();
-          if(ImGui::SmallButton("-1")){workProf.emotionIndex=std::max(0.f,std::floor(workProf.emotionIndex-1.f));workProf.enabled=true;changed=true;}
-          ImGui::SameLine();
-          if(ImGui::SmallButton("+1")){workProf.emotionIndex=std::min(8.f,std::floor(workProf.emotionIndex+1.f));workProf.enabled=true;changed=true;}
-          if(ImGui::SliderFloat(Localized(u8"贴图混合强度 (_EmotionBlend)","Emotion Blend (_EmotionBlend)"),&workProf.emotionBlend,0.f,1.f,"%.2f")){
-            workProf.enabled=true;changed=true;
+          if(ImGui::SliderFloat(Localized(u8"吐舌程度","Tongue Out"),&workProf.tongueOutAmount,0.f,2.f,"%.2f")){
+            if(workProf.tongueOutAmount>1e-3f)workProf.enabled=true;
+            changed=true;
           }
-        }
-        ImGui::Separator();
-        if(ImGui::Checkbox(Localized(u8"爱心眼 (实时融合原版虹膜 _BaseMap，侧面绝对不漂移)","Heart-Eye (UV-Locked _BaseMap Composite)"),&workProf.heartMatcapEnabled)){
-          if(workProf.heartMatcapEnabled)workProf.enabled=true;
-          changed=true;
-        }
-        if(workProf.heartMatcapEnabled){
-          if(!workProf.heartEyeUseMatcap){
-            if(ImGui::SliderFloat(Localized(u8"爱心大小","Heart Size"),&workProf.heartSize,0.18f,0.60f,"%.2f")){
+          ImGui::Separator();
+          if(ImGui::Checkbox(Localized(u8"启用脸部表情贴图 (_UseEmotionMap)","Enable _UseEmotionMap"),&workProf.emotionMapEnabled)){
+            if(workProf.emotionMapEnabled)workProf.enabled=true;
+            changed=true;
+          }
+          if(workProf.emotionMapEnabled){
+            ImGui::TextDisabled("%s",Localized(u8"实机通道：1 = 黑脸阴影 · 2 = 粉红脸红","Live slots: 1 = Dark Gloom Shadow · 2 = Pink Blush"));
+            if(ImGui::SliderFloat(Localized(u8"表情通道索引 (_EmotionIndex)","Emotion Index (_EmotionIndex)"),&workProf.emotionIndex,0.f,8.f,"%.0f")){
+              workProf.emotionIndex=std::round(workProf.emotionIndex);
               workProf.enabled=true;changed=true;
             }
-            if(ImGui::SliderFloat(Localized(u8"爱心浓淡","Heart Opacity"),&workProf.heartMatcapIntensity,0.2f,1.5f,"%.2f")){
-              workProf.enabled=true;changed=true;
-            }
-            if(ImGui::Checkbox(Localized(u8"翻转爱心上下","Flip Heart Y"),&workProf.heartFlipY)){
-              workProf.enabled=true;changed=true;
-            }
-          }else{
-            if(ImGui::SliderFloat(Localized(u8"MatCap 亮度","MatCap Brightness"),&workProf.heartMatcapIntensity,0.2f,3.0f,"%.2f")){
-              workProf.enabled=true;changed=true;
-            }
-            if(ImGui::SliderFloat(Localized(u8"MatCap 贴合度 (_MatcapNormalScale)","MatCap Fit (_MatcapNormalScale)"),&workProf.heartMatcapNormalScale,0.0f,1.5f,"%.2f")){
+            if(ImGui::SmallButton(Localized(u8"1: 黑脸阴影","1: Gloom"))){workProf.emotionIndex=1.f;workProf.enabled=true;changed=true;}
+            ImGui::SameLine();
+            if(ImGui::SmallButton(Localized(u8"2: 粉红脸红","2: Blush"))){workProf.emotionIndex=2.f;workProf.enabled=true;changed=true;}
+            ImGui::SameLine();
+            if(ImGui::SmallButton("-1")){workProf.emotionIndex=std::max(0.f,std::floor(workProf.emotionIndex-1.f));workProf.enabled=true;changed=true;}
+            ImGui::SameLine();
+            if(ImGui::SmallButton("+1")){workProf.emotionIndex=std::min(8.f,std::floor(workProf.emotionIndex+1.f));workProf.enabled=true;changed=true;}
+            if(ImGui::SliderFloat(Localized(u8"贴图混合强度 (_EmotionBlend)","Emotion Blend (_EmotionBlend)"),&workProf.emotionBlend,0.f,1.f,"%.2f")){
               workProf.enabled=true;changed=true;
             }
           }
-          if(ImGui::Checkbox(Localized(u8"切换为视角 MatCap 投影 (实验)","Use View MatCap Mode (Optional)"),&workProf.heartEyeUseMatcap)){
-            workProf.enabled=true;changed=true;
+          ImGui::Separator();
+          if(ImGui::Checkbox(Localized(u8"脸部即时叠图 (内置涂鸦 / 牛奶 + 自订 .png / .dds)","Face Overlay (Built-in Graffiti / Milk + Custom .png/.dds)"),&workProf.faceOverlayEnabled)){
+            if(workProf.faceOverlayEnabled)workProf.enabled=true;
+            changed=true;
+          }
+          if(workProf.faceOverlayEnabled){
+            auto toggleBtn=[&](const char* labelOn,const char* labelOff,bool& flag,const ImVec4& activeCol){
+              const bool wasOn=flag;
+              if(wasOn){
+                ImGui::PushStyleColor(ImGuiCol_Button,activeCol);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(std::min(1.f,activeCol.x+0.08f),std::min(1.f,activeCol.y+0.08f),std::min(1.f,activeCol.z+0.08f),1.f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive,activeCol);
+              }
+              if(ImGui::Button(wasOn?labelOn:labelOff,ImVec2(120.f,0.f))){
+                flag=!flag;
+                workProf.enabled=true;
+                changed=true;
+              }
+              if(wasOn)ImGui::PopStyleColor(3);
+            };
+            toggleBtn(Localized(u8"[开] 涂鸦##face-graf","[ON] Graffiti##face-graf"),
+                      Localized(u8"涂鸦##face-graf","Graffiti##face-graf"),
+                      workProf.faceOverlayGraffiti,ImVec4(0.76f,0.22f,0.44f,1.f));
+            ImGui::SameLine();
+            toggleBtn(Localized(u8"[开] 牛奶##face-milk","[ON] Milk##face-milk"),
+                      Localized(u8"牛奶##face-milk","Milk##face-milk"),
+                      workProf.faceOverlayMilk,ImVec4(0.24f,0.56f,0.88f,1.f));
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s",Localized(u8"(可同时开启，共用下方参数)","(Stackable, shared sliders)"));
+
+            char fTexBuf[512]{};
+            std::strncpy(fTexBuf,workProf.faceOverlayTex.c_str(),sizeof(fTexBuf)-1);
+            ImGui::SetNextItemWidth(-120.f);
+            if(ImGui::InputTextWithHint("##face-overlay-tex",Localized(u8"额外自订透明 .png 或 .dds 路径 (可选)","Optional extra transparent .png or .dds path"),fTexBuf,sizeof(fTexBuf))){
+              workProf.faceOverlayTex=fTexBuf;workProf.enabled=true;changed=true;
+            }
+            ImGui::SameLine();
+            if(ImGui::Button(Localized(u8"浏览...##face-ov","Browse...##face-ov"))){
+              wchar_t fileBuf[MAX_PATH]{};
+              OPENFILENAMEW ofn{};
+              ofn.lStructSize=sizeof(ofn);
+              ofn.hwndOwner=hwnd;
+              ofn.lpstrFilter=L"Face Overlays (*.png;*.dds)\0*.png;*.dds\0All Files (*.*)\0*.*\0";
+              ofn.lpstrFile=fileBuf;
+              ofn.nMaxFile=MAX_PATH;
+              ofn.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+              if(GetOpenFileNameW(&ofn)){
+                int ulen=WideCharToMultiByte(CP_UTF8,0,fileBuf,-1,nullptr,0,nullptr,nullptr);
+                if(ulen>1){
+                  std::string u8(size_t(ulen-1),'\0');
+                  WideCharToMultiByte(CP_UTF8,0,fileBuf,-1,u8.data(),ulen,nullptr,nullptr);
+                  workProf.faceOverlayTex=std::move(u8);
+                  workProf.enabled=true;changed=true;
+                }
+              }
+            }
+            ImGui::SameLine();
+            if(ImGui::SmallButton(Localized(u8"清空##face-ov","Clear##face-ov"))){
+              workProf.faceOverlayTex.clear();changed=true;
+            }
+            if(ImGui::SliderFloat(Localized(u8"脸部叠图浓淡","Overlay Opacity"),&workProf.faceOverlayAlpha,0.05f,1.5f,"%.2f")){
+              workProf.enabled=true;changed=true;
+            }
+            if(ImGui::SliderFloat(Localized(u8"脸部叠图缩放 (1.0=原UV 1:1)","Overlay Scale (1.0=UV 1:1)"),&workProf.faceOverlayScale,0.05f,2.0f,"%.2f")){
+              workProf.enabled=true;changed=true;
+            }
+            if(ImGui::SliderFloat(Localized(u8"脸部水平偏移 (OX)","Face Offset X"),&workProf.faceOverlayOffsetX,-0.50f,0.50f,"%.3f")){
+              workProf.enabled=true;changed=true;
+            }
+            if(ImGui::SliderFloat(Localized(u8"脸部垂直偏移 (OY)","Face Offset Y"),&workProf.faceOverlayOffsetY,-0.50f,0.50f,"%.3f")){
+              workProf.enabled=true;changed=true;
+            }
+            if(ImGui::SliderFloat(Localized(u8"脸部叠图旋转 (°)","Face Overlay Rotate (°)"),&workProf.faceOverlayRotate,-180.f,180.f,"%.1f")){
+              workProf.enabled=true;changed=true;
+            }
+            if(ImGui::SmallButton(Localized(u8"重置位置与缩放##face-ov","Reset Transform##face-ov"))){
+              workProf.faceOverlayAlpha=1.0f;
+              workProf.faceOverlayScale=1.0f;
+              workProf.faceOverlayOffsetX=0.f;
+              workProf.faceOverlayOffsetY=0.f;
+              workProf.faceOverlayRotate=0.f;
+              workProf.faceOverlayFlipY=false;
+              workProf.enabled=true;changed=true;
+            }
+            ImGui::SameLine();
+            if(ImGui::Checkbox(Localized(u8"翻转脸部叠图上下","Flip Face Overlay Y"),&workProf.faceOverlayFlipY)){
+              workProf.enabled=true;changed=true;
+            }
           }
         }
-        ImGui::Separator();
-        if(ImGui::Checkbox(Localized(u8"覆写瞳孔高光 (3D高光骨 + Shader)","Override Eye Highlight (3D Bone + Shader)"),&workProf.eyeHighlightOverride)){
-          if(workProf.eyeHighlightOverride)workProf.enabled=true;
-          changed=true;
-        }
-        if(workProf.eyeHighlightOverride){
-          if(ImGui::SliderFloat(Localized(u8"瞳孔高光 (0=完全失神 / 1=原版 / 2=放大)","Eye Highlight (0=Dead / 1=Native / 2=Big)"),&workProf.eyeHighlightEnable,0.f,2.f,"%.2f")){
-            workProf.enabled=true;changed=true;
+        // --- Pupils ---
+        if(ImGui::CollapsingHeader(Localized(u8"瞳孔：翻白眼 / 瞳纹与爱心眼 / 高光 / 瞳色###pupil-region","Pupils: Eye Roll / Patterns / Highlight / Color###pupil-region"),ImGuiTreeNodeFlags_DefaultOpen)){
+          if(ImGui::SliderFloat(Localized(u8"翻白眼程度","Eye Roll"),&workProf.eyeRollAmount,0.f,2.f,"%.2f")){
+            if(workProf.eyeRollAmount>1e-3f)workProf.enabled=true;
+            changed=true;
           }
-          if(ImGui::ColorEdit3(Localized(u8"高光染色 (_EyeHighLightColor)","Highlight Tint"),workProf.eyeHighlightTint.data())){
-            workProf.enabled=true;changed=true;
+          ImGui::Separator();
+          if(ImGui::Checkbox(Localized(u8"瞳纹 / 爱心眼 (实时融合原版虹膜 _BaseMap，侧面不漂移)","Pupil Pattern / Heart-Eye (UV-Locked _BaseMap)"),&workProf.heartMatcapEnabled)){
+            if(workProf.heartMatcapEnabled)workProf.enabled=true;
+            changed=true;
           }
-        }
-        ImGui::Separator();
-        if(ImGui::Checkbox(Localized(u8"启用变瞳色 (色相 / 饱和度 / 明度 / 染色)","Enable Eye Color (Hue / Sat / Val / Tint)"),&workProf.eyeTintOverride)){
-          if(workProf.eyeTintOverride)workProf.enabled=true;
-          changed=true;
-        }
-        if(workProf.eyeTintOverride){
-          float hueDeg=workProf.eyeHue*360.f;
-          if(ImGui::SliderFloat(Localized(u8"瞳色色相偏移 (°)","Eye Hue Shift (°)"),&hueDeg,-180.f,180.f,"%.1f")){
-            workProf.eyeHue=hueDeg/360.f;workProf.enabled=true;changed=true;
+          if(workProf.heartMatcapEnabled){
+            if(!workProf.heartEyeUseMatcap){
+              const char* patNamesZh[]={u8"爱心眼(晶莹)",u8"爱心眼(不透)",u8"星星 (Star)",u8"漩涡 (Swirl)",u8"十字闪光 (Sparkle)",u8"双重小爱心 (Twin Hearts)",u8"自订透明贴图 (.png / .dds)"};
+              const char* patNamesEn[]={"Heart-Eye (Crystal)","Heart-Eye (Opaque)","Star","Hypno Swirl","Cross Sparkle","Twin Mini Hearts","Custom Texture (.png / .dds)"};
+              const char** patNames=english?patNamesEn:patNamesZh;
+              static constexpr int uiToPat[7]={0,6,1,2,3,4,5};
+              static constexpr int patToUi[7]={0,2,3,4,5,6,1};
+              int curUi=patToUi[std::clamp(workProf.heartPattern,0,6)];
+              if(ImGui::Combo(Localized(u8"瞳纹样式","Pattern"),&curUi,patNames,7)){
+                const bool wasTexColor=(workProf.heartPattern==5||workProf.heartPattern==6);
+                const int newPat=uiToPat[std::clamp(curUi,0,6)];
+                const bool isTexColor=(newPat==5||newPat==6);
+                workProf.heartPattern=newPat;
+                if(isTexColor&&!wasTexColor)workProf.heartColor={1.f,1.f,1.f};
+                else if(!isTexColor&&wasTexColor&&workProf.heartColor[0]>0.99f&&workProf.heartColor[1]>0.99f&&workProf.heartColor[2]>0.99f)
+                  workProf.heartColor={0.96f,0.24f,0.54f};
+                workProf.enabled=true;changed=true;
+              }
+              if(workProf.heartPattern==5){
+                char texBuf[512]{};
+                std::strncpy(texBuf,workProf.heartCustomTex.c_str(),sizeof(texBuf)-1);
+                ImGui::SetNextItemWidth(-120.f);
+                if(ImGui::InputTextWithHint("##pupil-tex",Localized(u8"本地透明 .png 或 .dds 路径","Local transparent .png or .dds path"),texBuf,sizeof(texBuf))){
+                  workProf.heartCustomTex=texBuf;workProf.enabled=true;changed=true;
+                }
+                ImGui::SameLine();
+                if(ImGui::Button(Localized(u8"浏览...","Browse..."))){
+                  wchar_t fileBuf[MAX_PATH]{};
+                  OPENFILENAMEW ofn{};
+                  ofn.lStructSize=sizeof(ofn);
+                  ofn.hwndOwner=hwnd;
+                  ofn.lpstrFilter=L"Pupil Textures (*.png;*.dds)\0*.png;*.dds\0All Files (*.*)\0*.*\0";
+                  ofn.lpstrFile=fileBuf;
+                  ofn.nMaxFile=MAX_PATH;
+                  ofn.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+                  if(GetOpenFileNameW(&ofn)){
+                    int ulen=WideCharToMultiByte(CP_UTF8,0,fileBuf,-1,nullptr,0,nullptr,nullptr);
+                    if(ulen>1){
+                      std::string u8(size_t(ulen-1),'\0');
+                      WideCharToMultiByte(CP_UTF8,0,fileBuf,-1,u8.data(),ulen,nullptr,nullptr);
+                      workProf.heartCustomTex=std::move(u8);
+                      workProf.enabled=true;changed=true;
+                    }
+                  }
+                }
+                ImGui::SameLine();
+                if(ImGui::SmallButton(Localized(u8"清空","Clear"))){
+                  workProf.heartCustomTex.clear();changed=true;
+                }
+              }
+              if(ImGui::ColorEdit3(Localized(u8"瞳纹颜色","Pattern Color"),workProf.heartColor.data())){
+                workProf.enabled=true;changed=true;
+              }
+              auto swatch=[&](const char* lbl,float r,float g,float b,bool same){
+                if(same)ImGui::SameLine();
+                if(ImGui::SmallButton(lbl)){workProf.heartColor={r,g,b};workProf.enabled=true;changed=true;}
+              };
+              swatch(Localized(u8"桃粉","Pink"),0.96f,0.24f,0.54f,false);
+              swatch(Localized(u8"金黄","Gold"),1.00f,0.82f,0.18f,true);
+              swatch(Localized(u8"紫魅","Violet"),0.74f,0.28f,1.00f,true);
+              swatch(Localized(u8"天蓝","Cyan"),0.18f,0.82f,1.00f,true);
+              swatch(Localized(u8"原色白","White"),1.00f,1.00f,1.00f,true);
+              if(ImGui::SliderFloat(Localized(u8"瞳纹大小","Pattern Size"),&workProf.heartSize,0.15f,0.65f,"%.2f")){
+                workProf.enabled=true;changed=true;
+              }
+              if(ImGui::SliderFloat(Localized(u8"瞳纹浓淡","Pattern Opacity"),&workProf.heartMatcapIntensity,0.1f,1.5f,"%.2f")){
+                workProf.enabled=true;changed=true;
+              }
+              if(ImGui::SliderFloat(Localized(u8"水平偏移 (OX)","Offset X (OX)"),&workProf.heartOffsetX,-0.35f,0.35f,"%.3f")){
+                workProf.enabled=true;changed=true;
+              }
+              if(ImGui::SliderFloat(Localized(u8"垂直偏移 (OY)","Offset Y (OY)"),&workProf.heartOffsetY,-0.35f,0.35f,"%.3f")){
+                workProf.enabled=true;changed=true;
+              }
+              if(ImGui::SmallButton(Localized(u8"归零偏移","Reset Offset"))){
+                workProf.heartOffsetX=0.f;workProf.heartOffsetY=0.f;workProf.enabled=true;changed=true;
+              }
+              ImGui::SameLine();
+              if(ImGui::Checkbox(Localized(u8"翻转瞳纹上下","Flip Pattern Y"),&workProf.heartFlipY)){
+                workProf.enabled=true;changed=true;
+              }
+            }else{
+              if(ImGui::SliderFloat(Localized(u8"MatCap 亮度","MatCap Brightness"),&workProf.heartMatcapIntensity,0.2f,3.0f,"%.2f")){
+                workProf.enabled=true;changed=true;
+              }
+              if(ImGui::SliderFloat(Localized(u8"MatCap 贴合度 (_MatcapNormalScale)","MatCap Fit (_MatcapNormalScale)"),&workProf.heartMatcapNormalScale,0.0f,1.5f,"%.2f")){
+                workProf.enabled=true;changed=true;
+              }
+            }
+            if(ImGui::Checkbox(Localized(u8"切换为视角 MatCap 投影 (实验)","Use View MatCap Mode (Optional)"),&workProf.heartEyeUseMatcap)){
+              workProf.enabled=true;changed=true;
+            }
           }
-          if(ImGui::SliderFloat(Localized(u8"瞳色饱和度","Eye Saturation"),&workProf.eyeSat,0.f,2.5f,"%.2f")){
-            workProf.enabled=true;changed=true;
+          ImGui::Separator();
+          if(ImGui::Checkbox(Localized(u8"覆写瞳孔高光 (3D高光骨 + Shader)","Override Eye Highlight (3D Bone + Shader)"),&workProf.eyeHighlightOverride)){
+            if(workProf.eyeHighlightOverride)workProf.enabled=true;
+            changed=true;
           }
-          if(ImGui::SliderFloat(Localized(u8"瞳色明度","Eye Brightness"),&workProf.eyeVal,0.1f,2.5f,"%.2f")){
-            workProf.enabled=true;changed=true;
+          if(workProf.eyeHighlightOverride){
+            if(ImGui::SliderFloat(Localized(u8"瞳孔高光 (0=完全失神 / 1=原版 / 2=放大)","Eye Highlight (0=Dead / 1=Native / 2=Big)"),&workProf.eyeHighlightEnable,0.f,2.f,"%.2f")){
+              workProf.enabled=true;changed=true;
+            }
+            if(ImGui::ColorEdit3(Localized(u8"高光染色 (_EyeHighLightColor)","Highlight Tint"),workProf.eyeHighlightTint.data())){
+              workProf.enabled=true;changed=true;
+            }
           }
-          if(ImGui::ColorEdit3(Localized(u8"瞳色染色 (乘)","Eye Tint (Mul)"),workProf.eyeTintColor.data())){
-            workProf.enabled=true;changed=true;
+          ImGui::Separator();
+          if(ImGui::Checkbox(Localized(u8"启用变瞳色 (色相 / 饱和度 / 明度 / 染色)","Enable Eye Color (Hue / Sat / Val / Tint)"),&workProf.eyeTintOverride)){
+            if(workProf.eyeTintOverride)workProf.enabled=true;
+            changed=true;
           }
-          if(ImGui::SmallButton(Localized(u8"重置瞳色","Reset Eye Color"))){
-            workProf.eyeHue=0.f;workProf.eyeSat=1.f;workProf.eyeVal=1.f;workProf.eyeTintColor={1.f,1.f,1.f};changed=true;
+          if(workProf.eyeTintOverride){
+            float hueDeg=workProf.eyeHue*360.f;
+            if(ImGui::SliderFloat(Localized(u8"瞳色色相偏移 (°)","Eye Hue Shift (°)"),&hueDeg,-180.f,180.f,"%.1f")){
+              workProf.eyeHue=hueDeg/360.f;workProf.enabled=true;changed=true;
+            }
+            if(ImGui::SliderFloat(Localized(u8"瞳色饱和度","Eye Saturation"),&workProf.eyeSat,0.f,2.5f,"%.2f")){
+              workProf.enabled=true;changed=true;
+            }
+            if(ImGui::SliderFloat(Localized(u8"瞳色明度","Eye Brightness"),&workProf.eyeVal,0.1f,2.5f,"%.2f")){
+              workProf.enabled=true;changed=true;
+            }
+            if(ImGui::ColorEdit3(Localized(u8"瞳色染色 (乘)","Eye Tint (Mul)"),workProf.eyeTintColor.data())){
+              workProf.enabled=true;changed=true;
+            }
+            if(ImGui::SmallButton(Localized(u8"重置瞳色","Reset Eye Color"))){
+              workProf.eyeHue=0.f;workProf.eyeSat=1.f;workProf.eyeVal=1.f;workProf.eyeTintColor={1.f,1.f,1.f};changed=true;
+            }
           }
         }
         ImGui::EndTabItem();

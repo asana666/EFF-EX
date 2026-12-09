@@ -24,7 +24,8 @@ struct CachedMorphBone {
 
 struct CachedTongueBone {
   Ref transform;
-  int segment = 0; // 1 = TongueMd01Joint (base), 2 = TongueMd02Joint (tip)
+  int segment = 0; // 1 = TongueMd01Joint (base), 2..4 = TongueMd02..04Joint
+  bool chained = false; // true when parent is a tongue joint (local -X forward, -Y down)
   std::optional<EiemAuthorBoneAnimation::TransformSample> before, applied;
 };
 
@@ -39,6 +40,8 @@ struct ObservedCore {
   // controlName -> list of (boneID, offset)
   std::map<std::string, std::vector<std::pair<int, FaceOffset>>> controlOffsets;
   std::vector<CachedTongueBone> tongueBones;
+  Ref lipUpTransform;
+  Ref lipDnTransform;
   bool appliedLastFrame = false;
 };
 
@@ -101,6 +104,8 @@ void BuildCoreBoneCache(ObservedCore& entry, void* core, void* avatar) {
   entry.bones.clear();
   entry.controlOffsets.clear();
   entry.tongueBones.clear();
+  entry.lipUpTransform = {};
+  entry.lipDnTransform = {};
   entry.boneCacheBuilt = true;
   const auto& dapi = GameFaceAnimation::directFaceApi;
   if (!dapi.complete || !dapi.basePose || !dapi.mappingBones || !dapi.transforms) return;
@@ -149,19 +154,44 @@ void BuildCoreBoneCache(ObservedCore& entry, void* core, void* avatar) {
       }
       if (!list.empty()) entry.controlOffsets.emplace(ctrlName, std::move(list));
     }
-    // Discover native TongueMd01Joint / TongueMd02Joint under face_Head
+    // Discover native TongueMd01..04Joint + lipMupJoint/lipMdnJoint anchors
     std::set<void*> tongueSeen;
-    auto checkTongue = [&](void* tr) {
+    auto checkTongue = [&](auto&& self, void* tr) -> void {
       if (!Alive(tr) || !tongueSeen.insert(tr).second) return;
       auto nm = EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name, tr)));
-      if (nm.find("tonguemd01") != nm.npos || nm == "tongue01" || nm == "tongue_01") {
-        entry.tongueBones.push_back({Ref::Make(tr, true), 1, {}, {}});
-      } else if (nm.find("tonguemd02") != nm.npos || nm == "tongue02" || nm == "tongue_02") {
-        entry.tongueBones.push_back({Ref::Make(tr, true), 2, {}, {}});
+      if (nm == "lipmupjoint" && !entry.lipUpTransform.Get()) {
+        entry.lipUpTransform = Ref::Make(tr, true);
+      } else if (nm == "lipmdnjoint" && !entry.lipDnTransform.Get()) {
+        entry.lipDnTransform = Ref::Make(tr, true);
+      }
+      int seg = 0;
+      if (nm.find("tonguemd01") != nm.npos || nm == "tongue01" || nm == "tongue_01") seg = 1;
+      else if (nm.find("tonguemd02") != nm.npos || nm == "tongue02" || nm == "tongue_02") seg = 2;
+      else if (nm.find("tonguemd03") != nm.npos || nm == "tongue03" || nm == "tongue_03") seg = 3;
+      else if (nm.find("tonguemd04") != nm.npos || nm == "tongue04" || nm == "tongue_04") seg = 4;
+      if (seg > 0) {
+        bool isChained = false;
+        if (FullResourceReload::api.parent) {
+          void* par = Call(FullResourceReload::api.parent, tr);
+          if (Alive(par)) {
+            auto pnm = EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name, par)));
+            if (pnm.find("tongue") != pnm.npos) isChained = true;
+          }
+        }
+        entry.tongueBones.push_back({Ref::Make(tr, true), seg, isChained, {}, {}});
+        if (FullResourceReload::api.childCount && FullResourceReload::api.getChild) {
+          const int cc = Scalar<int>(FullResourceReload::api.childCount, tr);
+          for (int ci = 0; ci < cc && ci < 16; ++ci) {
+            int idx = ci;
+            void* ca[] = {&idx};
+            self(self, Call(FullResourceReload::api.getChild, tr, ca));
+          }
+        }
       }
     };
-    for (void* tr : transforms) checkTongue(tr);
-    if (entry.tongueBones.empty() && !entry.bones.empty() && FullResourceReload::api.parent &&
+    for (void* tr : transforms) checkTongue(checkTongue, tr);
+    if ((entry.tongueBones.empty() || !entry.lipUpTransform.Get() || !entry.lipDnTransform.Get()) &&
+        !entry.bones.empty() && FullResourceReload::api.parent &&
         FullResourceReload::api.childCount && FullResourceReload::api.getChild) {
       void* sampleT = entry.bones.begin()->second.transform.Get();
       void* faceHead = Alive(sampleT) ? Call(FullResourceReload::api.parent, sampleT) : nullptr;
@@ -170,10 +200,12 @@ void BuildCoreBoneCache(ObservedCore& entry, void* core, void* avatar) {
         for (int ci = 0; ci < cc && ci < 256; ++ci) {
           int idx = ci;
           void* ca[] = {&idx};
-          checkTongue(Call(FullResourceReload::api.getChild, faceHead, ca));
+          checkTongue(checkTongue, Call(FullResourceReload::api.getChild, faceHead, ca));
         }
       }
     }
+    std::sort(entry.tongueBones.begin(), entry.tongueBones.end(),
+              [](const CachedTongueBone& a, const CachedTongueBone& b) { return a.segment < b.segment; });
     if (!entry.bones.empty() || !entry.tongueBones.empty()) RuntimeBones::BindMethods();
   } catch (const std::exception& e) {
     Log("[FACE-STUDIO-GAP] buildCache=%s", e.what());
@@ -365,28 +397,141 @@ void OnFaceUpdated(void* core) noexcept {
         bone.applied.reset();
       }
     }
-    // Drive native TongueMd01Joint / TongueMd02Joint (+X down, +Y forward in face_Head local space)
+    // Drive native TongueMd01..04Joint via Lip-Anchored + Inverse-Quaternion Universal Projection:
+    // Works identically for flat siblings (pelica/aglina) and chained rigs with any bind-pose rotation (liino/zhuangfy).
     const float tOut = std::clamp(prof->tongueOutAmount, 0.f, 2.f);
-    for (auto& tb : entry.tongueBones) {
-      void* t = tb.transform.Get();
-      if (!Alive(t)) continue;
-      if (tOut > 1e-3f) {
+    if (tOut > 1e-3f && !entry.tongueBones.empty()) {
+      auto qNorm = [](std::array<float, 4> q) -> std::array<float, 4> {
+        const float len = std::sqrt(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3]);
+        if (len < 1e-6f) return {0.f, 0.f, 0.f, 1.f};
+        return {q[0]/len, q[1]/len, q[2]/len, q[3]/len};
+      };
+      auto qConj = [](const std::array<float, 4>& q) -> std::array<float, 4> {
+        return {-q[0], -q[1], -q[2], q[3]};
+      };
+      auto qMul = [](const std::array<float, 4>& a, const std::array<float, 4>& b) -> std::array<float, 4> {
+        return {
+          a[3]*b[0] + a[0]*b[3] + a[1]*b[2] - a[2]*b[1],
+          a[3]*b[1] - a[0]*b[2] + a[1]*b[3] + a[2]*b[0],
+          a[3]*b[2] + a[0]*b[1] - a[1]*b[0] + a[2]*b[3],
+          a[3]*b[3] - a[0]*b[0] - a[1]*b[1] - a[2]*b[2]
+        };
+      };
+      auto qRot = [](const std::array<float, 4>& q, const std::array<float, 3>& v) -> std::array<float, 3> {
+        const float tx = 2.f * (q[1]*v[2] - q[2]*v[1]);
+        const float ty = 2.f * (q[2]*v[0] - q[0]*v[2]);
+        const float tz = 2.f * (q[0]*v[1] - q[1]*v[0]);
+        return {
+          v[0] + q[3]*tx + (q[1]*tz - q[2]*ty),
+          v[1] + q[3]*ty + (q[2]*tx - q[0]*tz),
+          v[2] + q[3]*tz + (q[0]*ty - q[1]*tx)
+        };
+      };
+
+      const size_t nSeg = entry.tongueBones.size();
+      std::vector<std::array<float, 3>> restHeadPos(nSeg, {0.f, 0.f, 0.f});
+      std::array<float, 3> curPos = {0.f, 0.f, 0.f};
+      std::array<float, 4> curRot = {0.f, 0.f, 0.f, 1.f};
+      std::array<float, 3> curScale = {1.f, 1.f, 1.f};
+      for (size_t i = 0; i < nSeg; ++i) {
+        auto& tb = entry.tongueBones[i];
+        void* t = tb.transform.Get();
+        if (!Alive(t)) continue;
         if (!tb.before) tb.before = DirectFacePose::Current(t);
-        auto target = *tb.before;
-        if (tb.segment == 1) {
-          target[0] -= 0.0010f * tOut; // slightly up to clear lower lip cleanly
-          target[1] += 0.0155f * tOut; // forward out of mouth
+        const auto& b = *tb.before;
+        const std::array<float, 3> lp = {b[0], b[1], b[2]};
+        const auto lr = qNorm({b[3], b[4], b[5], b[6]});
+        if (!tb.chained || i == 0) {
+          curPos = lp;
+          curRot = lr;
         } else {
-          target[0] += 0.0035f * tOut; // gentle downward rest on lower lip
-          target[1] += 0.0235f * tOut; // forward tip extension
-          target[7] *= (1.f + 0.04f * tOut);
-          target[8] *= (1.f + 0.10f * tOut);
-          target[9] *= std::max(0.65f, 1.f - 0.14f * tOut); // taper width for rounder tip
+          const std::array<float, 3> scaled = {lp[0]*curScale[0], lp[1]*curScale[1], lp[2]*curScale[2]};
+          const auto off = qRot(curRot, scaled);
+          curPos = {curPos[0] + off[0], curPos[1] + off[1], curPos[2] + off[2]};
+          curRot = qNorm(qMul(curRot, lr));
         }
+        curScale = {b[7], b[8], b[9]};
+        restHeadPos[i] = curPos;
+      }
+
+      // Compute live mouth opening center & lip plane in head space (after mouth-open morphs)
+      float mouthX = restHeadPos[0][0] - 0.002f;
+      float mouthY = restHeadPos[0][1] + 0.022f;
+      float mouthZ = restHeadPos[0][2];
+      float downSign = 1.f;
+      void* lu = entry.lipUpTransform.Get();
+      void* ld = entry.lipDnTransform.Get();
+      if (Alive(lu) && Alive(ld)) {
+        const auto pup = DirectFacePose::Current(lu);
+        const auto pdn = DirectFacePose::Current(ld);
+        downSign = (pdn[0] >= pup[0]) ? 1.f : -1.f;
+        mouthX = 0.45f * pup[0] + 0.55f * pdn[0];
+        mouthY = 0.50f * pup[1] + 0.50f * pdn[1];
+        mouthZ = 0.50f * pup[2] + 0.50f * pdn[2];
+      }
+
+      const float blend = std::clamp(tOut, 0.f, 1.f);
+      const float baseY = mouthY - 0.014f + 0.003f * tOut;
+      const float tipY = mouthY + 0.004f + 0.007f * tOut;
+      const float maxDrop = 0.0045f * tOut;
+
+      std::array<float, 3> prevHeadPos = {0.f, 0.f, 0.f};
+      std::array<float, 4> prevHeadRot = {0.f, 0.f, 0.f, 1.f};
+      std::array<float, 3> prevScale = {1.f, 1.f, 1.f};
+      for (size_t i = 0; i < nSeg; ++i) {
+        auto& tb = entry.tongueBones[i];
+        void* t = tb.transform.Get();
+        if (!Alive(t) || !tb.before) continue;
+        const float u = (nSeg <= 1) ? 1.f : (float(i) / float(nSeg - 1));
+        const float ty = (1.f - u) * baseY + u * tipY;
+        float tx = mouthX;
+        if (ty > mouthY) {
+          const float outFrac = std::clamp((ty - mouthY) / std::max(0.005f, tipY - mouthY), 0.f, 1.f);
+          tx = mouthX + downSign * (maxDrop * outFrac * outFrac);
+        }
+        const std::array<float, 3> desiredHead = {
+          restHeadPos[i][0] + (tx - restHeadPos[i][0]) * blend,
+          restHeadPos[i][1] + (ty - restHeadPos[i][1]) * blend,
+          restHeadPos[i][2] + (mouthZ - restHeadPos[i][2]) * blend
+        };
+
+        auto target = *tb.before;
+        const auto lr = qNorm({target[3], target[4], target[5], target[6]});
+        if (!tb.chained || i == 0) {
+          target[0] = desiredHead[0];
+          target[1] = desiredHead[1];
+          target[2] = desiredHead[2];
+          prevHeadPos = desiredHead;
+          prevHeadRot = lr;
+        } else {
+          const std::array<float, 3> deltaHead = {
+            desiredHead[0] - prevHeadPos[0],
+            desiredHead[1] - prevHeadPos[1],
+            desiredHead[2] - prevHeadPos[2]
+          };
+          const auto localDelta = qRot(qConj(prevHeadRot), deltaHead);
+          const float sx = std::fabs(prevScale[0]) > 0.01f ? prevScale[0] : 1.f;
+          const float sy = std::fabs(prevScale[1]) > 0.01f ? prevScale[1] : 1.f;
+          const float sz = std::fabs(prevScale[2]) > 0.01f ? prevScale[2] : 1.f;
+          target[0] = localDelta[0] / sx;
+          target[1] = localDelta[1] / sy;
+          target[2] = localDelta[2] / sz;
+          prevHeadPos = desiredHead;
+          prevHeadRot = qNorm(qMul(prevHeadRot, lr));
+        }
+        // Subtle tip taper on leaf segment only so parent scale never distorts children
+        if (i + 1 == nSeg) {
+          target[9] *= std::max(0.75f, 1.f - 0.10f * tOut);
+        }
+        prevScale = {target[7], target[8], target[9]};
         tb.applied = target;
         RuntimeBones::Write(t, target);
-      } else if (tb.before && tb.applied) {
-        RuntimeBones::Write(t, *tb.before);
+      }
+    } else {
+      for (auto& tb : entry.tongueBones) {
+        if (!tb.before || !tb.applied) continue;
+        void* t = tb.transform.Get();
+        if (Alive(t)) RuntimeBones::Write(t, *tb.before);
         tb.before.reset();
         tb.applied.reset();
       }

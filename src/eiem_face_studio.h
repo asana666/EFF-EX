@@ -62,6 +62,24 @@ struct Profile {
   float heartMatcapNormalScale = 0.45f;
   float heartSize = 0.38f;
   bool heartFlipY = false;
+  float heartOffsetX = 0.f; // -0.35 .. +0.35 UV horizontal offset
+  float heartOffsetY = 0.f; // -0.35 .. +0.35 UV vertical offset
+  int heartPattern = 0;     // 0=Heart(Crystal), 1=Star, 2=Swirl, 3=CrossSparkle, 4=DoubleHeart, 5=CustomPNG/DDS, 6=Heart(Opaque)
+  std::array<float, 3> heartColor{0.96f, 0.24f, 0.54f};
+  std::string heartCustomTex; // Local .png / .dds file path for heartPattern == 5
+
+  // Face _BaseMap real-time overlay (same GPU-blit + alpha-blend pipeline as pupil overlay)
+  bool faceOverlayEnabled = false;
+  bool faceOverlayGraffiti = false;
+  bool faceOverlayMilk = false;
+  std::string faceOverlayTex;
+  float faceOverlayAlpha = 1.0f;
+  float faceOverlayScale = 1.0f;
+  float faceOverlayOffsetX = 0.f;
+  float faceOverlayOffsetY = 0.f;
+  float faceOverlayRotate = 0.f;
+  bool faceOverlayFlipY = false;
+  std::array<float, 3> faceOverlayColor{1.f, 1.f, 1.f};
 
   // SkeletalMorphCore facial rig weights (-0.5 .. 2.5)
   std::map<std::string, float> morphWeights;
@@ -70,7 +88,7 @@ struct Profile {
 
   bool HasAnyActive() const {
     if (!enabled) return false;
-    if (emotionMapEnabled || eyeHighlightOverride || eyeTintOverride || heartMatcapEnabled) return true;
+    if (emotionMapEnabled || eyeHighlightOverride || eyeTintOverride || heartMatcapEnabled || faceOverlayEnabled) return true;
     if (eyeRollAmount > 1e-3f || mouthOpenAmount > 1e-3f || tongueOutAmount > 1e-3f) return true;
     for (const auto& [k, v] : morphWeights) if (std::fabs(v) > 1e-4f) return true;
     for (const auto& [k, v] : blendShapes) if (std::fabs(v) > 1e-3f) return true;
@@ -78,7 +96,8 @@ struct Profile {
   }
 
   bool HasShaderActive() const {
-    return enabled && (emotionMapEnabled || eyeHighlightOverride || eyeTintOverride || heartMatcapEnabled);
+    return enabled && (emotionMapEnabled || eyeHighlightOverride || eyeTintOverride || heartMatcapEnabled ||
+                       (faceOverlayEnabled && (faceOverlayGraffiti || faceOverlayMilk || !faceOverlayTex.empty())));
   }
 
   bool operator==(const Profile& o) const {
@@ -101,6 +120,22 @@ struct Profile {
            heartMatcapNormalScale == o.heartMatcapNormalScale &&
            heartSize == o.heartSize &&
            heartFlipY == o.heartFlipY &&
+           heartOffsetX == o.heartOffsetX &&
+           heartOffsetY == o.heartOffsetY &&
+           heartPattern == o.heartPattern &&
+           heartColor == o.heartColor &&
+           heartCustomTex == o.heartCustomTex &&
+           faceOverlayEnabled == o.faceOverlayEnabled &&
+           faceOverlayGraffiti == o.faceOverlayGraffiti &&
+           faceOverlayMilk == o.faceOverlayMilk &&
+           faceOverlayTex == o.faceOverlayTex &&
+           faceOverlayAlpha == o.faceOverlayAlpha &&
+           faceOverlayScale == o.faceOverlayScale &&
+           faceOverlayOffsetX == o.faceOverlayOffsetX &&
+           faceOverlayOffsetY == o.faceOverlayOffsetY &&
+           faceOverlayRotate == o.faceOverlayRotate &&
+           faceOverlayFlipY == o.faceOverlayFlipY &&
+           faceOverlayColor == o.faceOverlayColor &&
            morphWeights == o.morphWeights && blendShapes == o.blendShapes;
   }
 };
@@ -167,6 +202,11 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
   prof.heartMatcapNormalScale = 0.45f;
   prof.heartSize = 0.38f;
   prof.heartFlipY = false;
+  prof.heartOffsetX = 0.f;
+  prof.heartOffsetY = 0.f;
+  prof.heartPattern = 0;
+  prof.heartColor = {0.96f, 0.24f, 0.54f};
+  prof.heartCustomTex.clear();
 
   if (preset == Preset::None) {
     prof.enabled = false;
@@ -287,6 +327,10 @@ inline void ApplyPreset(Profile& prof, Preset preset, const CharacterFaceInfo* i
       prof.heartMatcapNormalScale = 0.45f;
       prof.heartSize = 0.38f;
       prof.heartFlipY = false;
+      prof.heartOffsetX = 0.f;
+      prof.heartOffsetY = 0.f;
+      prof.heartPattern = 0;
+      prof.heartColor = {0.96f, 0.24f, 0.54f};
       setExactPair("eye_happy_s_L_ctrl", "eye_happy_s_R_ctrl", 0.25f);
       setExactPair("eye_scale_u_L_ctrl", "eye_scale_u_R_ctrl", 0.75f);
       if (!setExactPair("brow_shy_a_L_ctrl", "brow_shy_a_R_ctrl", 0.55f))
@@ -446,10 +490,19 @@ inline void CompileMaterialOverrides(const Config& cfg,
         // Default: Runtime GPU-composited Heart directly onto each character's own _BaseMap at universal (0.50, 0.50) iris UV!
         // Preserves original iris art + 100% UV-locked with ZERO side-angle drift + ZERO shader keyword dependency!
         std::ostringstream spec;
-        spec << std::fixed << std::setprecision(2)
+        spec << std::fixed << std::setprecision(3)
              << "procedural:heart_basemap?size=" << std::clamp(prof.heartSize, 0.15f, 0.65f)
              << "&alpha=" << std::clamp(hi, 0.1f, 2.f)
-             << "&flip=" << (prof.heartFlipY ? 1 : 0);
+             << "&flip=" << (prof.heartFlipY ? 1 : 0)
+             << "&ox=" << std::clamp(prof.heartOffsetX, -0.35f, 0.35f)
+             << "&oy=" << std::clamp(prof.heartOffsetY, -0.35f, 0.35f)
+             << "&pat=" << std::clamp(prof.heartPattern, 0, 6)
+             << "&cr=" << std::clamp(prof.heartColor[0], 0.f, 1.f)
+             << "&cg=" << std::clamp(prof.heartColor[1], 0.f, 1.f)
+             << "&cb=" << std::clamp(prof.heartColor[2], 0.f, 1.f);
+        if (prof.heartPattern == 5 && !prof.heartCustomTex.empty()) {
+          spec << "&tex=" << prof.heartCustomTex;
+        }
         MO bm;
         bm.shader = "HGRP/CharacterNPR_Eye";
         bm.property = "_BaseMap";
@@ -500,6 +553,28 @@ inline void CompileMaterialOverrides(const Config& cfg,
         mt.characterOnly = true;
         out.push_back(std::move(mt));
       }
+    }
+    if (prof.faceOverlayEnabled && (prof.faceOverlayGraffiti || prof.faceOverlayMilk || !prof.faceOverlayTex.empty())) {
+      std::ostringstream spec;
+      spec << std::fixed << std::setprecision(3)
+           << "procedural:face_basemap?size=" << std::clamp(prof.faceOverlayScale, 0.05f, 2.0f)
+           << "&alpha=" << std::clamp(prof.faceOverlayAlpha, 0.05f, 1.5f)
+           << "&flip=" << (prof.faceOverlayFlipY ? 1 : 0)
+           << "&ox=" << std::clamp(prof.faceOverlayOffsetX, -0.50f, 0.50f)
+           << "&oy=" << std::clamp(prof.faceOverlayOffsetY, -0.50f, 0.50f)
+           << "&rot=" << std::clamp(prof.faceOverlayRotate, -180.f, 180.f)
+           << "&graf=" << (prof.faceOverlayGraffiti ? 1 : 0)
+           << "&milk=" << (prof.faceOverlayMilk ? 1 : 0);
+      if (!prof.faceOverlayTex.empty()) spec << "&tex=" << prof.faceOverlayTex;
+      MO bm;
+      bm.shader = "HGRP/CharacterNPR_Skin";
+      bm.property = "_BaseMap";
+      bm.character = charId;
+      bm.kind = MO::Texture;
+      bm.op = MO::Set;
+      bm.texturePath = spec.str();
+      bm.characterOnly = true;
+      out.push_back(std::move(bm));
     }
   };
   emitProfile("", cfg.global);
@@ -570,6 +645,22 @@ inline Config LoadConfigFile(const std::filesystem::path& path) {
         else if (key == "heart_matcap_normal_scale") curProf->heartMatcapNormalScale = ParseFloat(val, curProf->heartMatcapNormalScale);
         else if (key == "heart_size") curProf->heartSize = ParseFloat(val, curProf->heartSize);
         else if (key == "heart_flip_y") curProf->heartFlipY = ParseBool(val, curProf->heartFlipY);
+        else if (key == "heart_offset_x") curProf->heartOffsetX = ParseFloat(val, curProf->heartOffsetX);
+        else if (key == "heart_offset_y") curProf->heartOffsetY = ParseFloat(val, curProf->heartOffsetY);
+        else if (key == "heart_pattern") curProf->heartPattern = std::clamp(int(std::lround(ParseFloat(val, float(curProf->heartPattern)))), 0, 6);
+        else if (key == "heart_color") curProf->heartColor = EiemGlobalMaterials::ParseVec3(val, curProf->heartColor);
+        else if (key == "heart_custom_tex") curProf->heartCustomTex = val;
+        else if (key == "face_overlay_enabled") curProf->faceOverlayEnabled = ParseBool(val, curProf->faceOverlayEnabled);
+        else if (key == "face_overlay_graffiti") curProf->faceOverlayGraffiti = ParseBool(val, curProf->faceOverlayGraffiti);
+        else if (key == "face_overlay_milk") curProf->faceOverlayMilk = ParseBool(val, curProf->faceOverlayMilk);
+        else if (key == "face_overlay_tex") curProf->faceOverlayTex = val;
+        else if (key == "face_overlay_alpha") curProf->faceOverlayAlpha = ParseFloat(val, curProf->faceOverlayAlpha);
+        else if (key == "face_overlay_scale") curProf->faceOverlayScale = ParseFloat(val, curProf->faceOverlayScale);
+        else if (key == "face_overlay_offset_x") curProf->faceOverlayOffsetX = ParseFloat(val, curProf->faceOverlayOffsetX);
+        else if (key == "face_overlay_offset_y") curProf->faceOverlayOffsetY = ParseFloat(val, curProf->faceOverlayOffsetY);
+        else if (key == "face_overlay_rotate") curProf->faceOverlayRotate = ParseFloat(val, curProf->faceOverlayRotate);
+        else if (key == "face_overlay_flip_y") curProf->faceOverlayFlipY = ParseBool(val, curProf->faceOverlayFlipY);
+        else if (key == "face_overlay_color") curProf->faceOverlayColor = EiemGlobalMaterials::ParseVec3(val, curProf->faceOverlayColor);
       } else if (sub == "Morphs") {
         const float w = ParseFloat(val, 0.f);
         if (std::fabs(w) > 1e-4f) curProf->morphWeights[key] = w;
@@ -606,7 +697,24 @@ inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, c
   ss << "heart_matcap_intensity=" << prof.heartMatcapIntensity << "\n";
   ss << "heart_matcap_normal_scale=" << prof.heartMatcapNormalScale << "\n";
   ss << "heart_size=" << prof.heartSize << "\n";
-  ss << "heart_flip_y=" << (prof.heartFlipY ? "true" : "false") << "\n\n";
+  ss << "heart_flip_y=" << (prof.heartFlipY ? "true" : "false") << "\n";
+  ss << "heart_offset_x=" << prof.heartOffsetX << "\n";
+  ss << "heart_offset_y=" << prof.heartOffsetY << "\n";
+  ss << "heart_pattern=" << prof.heartPattern << "\n";
+  ss << "heart_color=" << prof.heartColor[0] << "," << prof.heartColor[1] << "," << prof.heartColor[2] << "\n";
+  if (!prof.heartCustomTex.empty()) ss << "heart_custom_tex=" << prof.heartCustomTex << "\n";
+  ss << "face_overlay_enabled=" << (prof.faceOverlayEnabled ? "true" : "false") << "\n";
+  ss << "face_overlay_graffiti=" << (prof.faceOverlayGraffiti ? "true" : "false") << "\n";
+  ss << "face_overlay_milk=" << (prof.faceOverlayMilk ? "true" : "false") << "\n";
+  if (!prof.faceOverlayTex.empty()) ss << "face_overlay_tex=" << prof.faceOverlayTex << "\n";
+  ss << "face_overlay_alpha=" << prof.faceOverlayAlpha << "\n";
+  ss << "face_overlay_scale=" << prof.faceOverlayScale << "\n";
+  ss << "face_overlay_offset_x=" << prof.faceOverlayOffsetX << "\n";
+  ss << "face_overlay_offset_y=" << prof.faceOverlayOffsetY << "\n";
+  ss << "face_overlay_rotate=" << prof.faceOverlayRotate << "\n";
+  ss << "face_overlay_flip_y=" << (prof.faceOverlayFlipY ? "true" : "false") << "\n";
+  ss << "face_overlay_color=" << prof.faceOverlayColor[0] << "," << prof.faceOverlayColor[1] << "," << prof.faceOverlayColor[2] << "\n";
+  ss << "\n";
   if (!prof.morphWeights.empty()) {
     ss << "[" << prefix << "Morphs]\n";
     for (const auto& [k, v] : prof.morphWeights) {
@@ -687,6 +795,16 @@ public:
       snap = config;
       path = configPath;
     }
+    bool anyFaceOv = snap.masterEnabled && (snap.global.enabled && snap.global.faceOverlayEnabled && (snap.global.faceOverlayGraffiti || snap.global.faceOverlayMilk || !snap.global.faceOverlayTex.empty()));
+    bool anyEyeOv = snap.masterEnabled && (snap.global.enabled && snap.global.heartMatcapEnabled && !snap.global.heartEyeUseMatcap);
+    if (snap.masterEnabled) {
+      for (const auto& kv : snap.perChar) {
+        if (kv.second.enabled && kv.second.faceOverlayEnabled && (kv.second.faceOverlayGraffiti || kv.second.faceOverlayMilk || !kv.second.faceOverlayTex.empty())) anyFaceOv = true;
+        if (kv.second.enabled && kv.second.heartMatcapEnabled && !kv.second.heartEyeUseMatcap) anyEyeOv = true;
+      }
+    }
+    if (!anyFaceOv) EiemEfmiBridge::ClearFaceOverlay();
+    if (!anyEyeOv) EiemEfmiBridge::ClearEyeOverlay();
     return SaveConfigFile(path, snap);
   }
   void PublishCatalog(std::shared_ptr<const FaceCatalog> next) noexcept {

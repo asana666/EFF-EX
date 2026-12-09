@@ -344,6 +344,7 @@ struct SavedProp {
   Rule::Kind kind=Rule::Float;
   std::array<float,4> origValues{0.f,0.f,0.f,1.f};
   Ref origTexture; // weak ref
+  bool hadOrigTexture=false;
   bool activeThisPass=false;
 };
 struct TrackedMaterial {
@@ -449,8 +450,21 @@ void RestoreProp(void* material,int id,const SavedProp& sp){
   try{
     if(sp.kind==Rule::Texture){
       if(api.texture){
-        void* tex=sp.origTexture.Get();
+        void* tex=RuntimeMaterials::UnwrapOriginalBaseMap(sp.origTexture.Get());
         if(tex&&!RuntimeShapes::Alive(tex))tex=nullptr;
+        if(!tex&&api.getMaterialTexture){
+          int gid=id;
+          void* ga[]={&gid};
+          void* curTex=Call(api.getMaterialTexture,material,ga);
+          if(curTex&&RuntimeMaterials::IsCompositedBaseMap(curTex)){
+            void* unwrapped=RuntimeMaterials::UnwrapOriginalBaseMap(curTex);
+            if(unwrapped&&RuntimeShapes::Alive(unwrapped))tex=unwrapped;
+          }
+        }
+        if(!tex&&sp.hadOrigTexture){
+          Log("[MATERIAL-OVERRIDE-SKIP-NULL-RESTORE] propId=%d (avoiding solid-white null texture)",id);
+          return;
+        }
         int propId=id;
         void* args[]={&propId,tex};
         Call(api.texture,material,args);
@@ -463,12 +477,40 @@ void RestoreProp(void* material,int id,const SavedProp& sp){
   }
 }
 
-void RestoreAll() noexcept {
+__declspec(noinline) void RestoreAll() noexcept {
   for(auto& [matPtr,entry]:tracked){
     void* mat=entry.material.Get();
     if(mat==matPtr&&RuntimeShapes::Alive(mat)){
       for(const auto& [propId,sp]:entry.saved)RestoreProp(mat,propId,sp);
     }
+  }
+  // Also sweep any Unity-cloned materials in cached roots that may still hold a composited _BaseMap
+  if(api.getMaterialTexture&&api.texture&&api.propertyId&&!RuntimeMaterials::compositeToTrueOrig.empty()){
+    try{
+      auto bmKey=Ref::Make(il2cpp_string_new("_BaseMap"),false);
+      void* ka[]={bmKey.Get()};
+      int bmId=Scalar<int>(api.propertyId,nullptr,ka);
+      for(auto& [rootPtr,root]:roots){
+        for(const auto& comp:root.renderers){
+          void* rObj=comp.Get();
+          if(!RuntimeShapes::Alive(rObj))continue;
+          auto matsArr=Ref::Make(Call(api.materials,rObj),false);
+          if(!matsArr.Get())continue;
+          for(auto mat:FullResourceReload::ReferenceArray(matsArr.Get())){
+            if(!RuntimeShapes::Alive(mat))continue;
+            void* ga[]={&bmId};
+            void* curTex=Call(api.getMaterialTexture,mat,ga);
+            if(RuntimeMaterials::IsCompositedBaseMap(curTex)){
+              void* trueOrig=RuntimeMaterials::UnwrapOriginalBaseMap(curTex);
+              if(trueOrig&&RuntimeShapes::Alive(trueOrig)){
+                void* sa[]={&bmId,trueOrig};
+                Call(api.texture,mat,sa);
+              }
+            }
+          }
+        }
+      }
+    }catch(...){}
   }
   tracked.clear();
   roots.clear();
@@ -711,7 +753,10 @@ void Frame() noexcept {
     nextTextureKeepAlive=now+10000;
     for(const auto& rule:materialOverrides){
       if(rule.kind==Rule::Texture&&!rule.texturePath.empty()&&
-         rule.texturePath.rfind("procedural:heart_basemap",0)!=0){
+         rule.texturePath.rfind("procedural:heart_basemap",0)!=0&&
+         rule.texturePath.rfind("procedural:face_basemap",0)!=0&&
+         rule.texturePath.rfind("procedural:hair_basemap",0)!=0&&
+         rule.texturePath.rfind("procedural:body_basemap",0)!=0){
         RuntimeMaterials::RequestDissolveTexture(rule.texturePath);
       }
     }
@@ -734,6 +779,14 @@ void Frame() noexcept {
     controlRevision=revision;
     if(dirtyReady){dirty=false;nextDirtyScan=now+250;}
     appliedRules=materialOverrides;
+    for(const auto& rule:appliedRules){
+      if(rule.kind==Rule::Texture&&(
+         rule.texturePath.rfind("procedural:face_basemap",0)==0||
+         rule.texturePath.rfind("procedural:hair_basemap",0)==0||
+         rule.texturePath.rfind("procedural:body_basemap",0)==0)){
+        RuntimeMaterials::ExportOverlayBridgeStandalone(rule.texturePath);
+      }
+    }
 
     if(appliedRules.empty()){
       RestoreAll();
@@ -858,6 +911,38 @@ void Frame() noexcept {
         if(rule.characterOnly&&!visit.isCharacter&&!shaderIsChar)continue;
         if(!rule.mesh.empty()&&!visit.meshes.count(rule.mesh))continue;
         if(!rule.path.empty()&&!visit.paths.count(rule.path))continue;
+        if(rule.kind==Rule::Texture&&rule.texturePath.rfind("procedural:face_basemap",0)==0){
+          std::string mn;
+          try{mn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,matPtr)));}catch(...){}
+          bool isFace=(mn.find("face")!=std::string::npos);
+          if(!isFace&&api.getMaterialTexture){
+            try{
+              int bid=rulePropIds[ri];void* ba[]={&bid};
+              void* bt=RuntimeMaterials::UnwrapOriginalBaseMap(Call(api.getMaterialTexture,matPtr,ba));
+              if(RuntimeShapes::Alive(bt)){
+                auto tn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,bt)));
+                if(tn.find("face")!=std::string::npos)isFace=true;
+              }
+            }catch(...){}
+          }
+          if(!isFace)continue;
+        }
+        else if(rule.kind==Rule::Texture&&rule.texturePath.rfind("procedural:body_basemap",0)==0){
+          std::string mn;
+          try{mn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,matPtr)));}catch(...){}
+          bool isFace=(mn.find("face")!=std::string::npos);
+          if(!isFace&&api.getMaterialTexture){
+            try{
+              int bid=rulePropIds[ri];void* ba[]={&bid};
+              void* bt=RuntimeMaterials::UnwrapOriginalBaseMap(Call(api.getMaterialTexture,matPtr,ba));
+              if(RuntimeShapes::Alive(bt)){
+                auto tn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,bt)));
+                if(tn.find("face")!=std::string::npos)isFace=true;
+              }
+            }catch(...){}
+          }
+          if(isFace)continue;
+        }
         auto key=Ref::Make(il2cpp_string_new(rule.property.c_str()),false);
         void* a[]={key.Get()};
         if(!Scalar<unsigned char>(api.has,matPtr,a))continue;
@@ -906,8 +991,8 @@ void Frame() noexcept {
               if(api.getMaterialTexture){
                 int pid=propId;
                 void* a[]={&pid};
-                void* origTex=Call(api.getMaterialTexture,matPtr,a);
-                if(RuntimeShapes::Alive(origTex))sp.origTexture=Ref::Make(origTex,true);
+                void* origTex=RuntimeMaterials::UnwrapOriginalBaseMap(Call(api.getMaterialTexture,matPtr,a));
+                if(RuntimeShapes::Alive(origTex)){sp.origTexture=Ref::Make(origTex,true);sp.hadOrigTexture=true;}
               }
             }else{
               bool hb=false;
@@ -928,6 +1013,15 @@ void Frame() noexcept {
           if(!texRule.texturePath.empty()){
             if(texRule.texturePath.rfind("procedural:heart_basemap",0)==0){
               void* compTex=RuntimeMaterials::CompositeHeartOnBaseMap(sp.origTexture.Get(),texRule.texturePath);
+              if(compTex&&RuntimeShapes::Alive(compTex)){
+                int pid=propId;
+                void* ta[]={&pid,compTex};
+                Call(api.texture,matPtr,ta);
+              }
+            }else if(texRule.texturePath.rfind("procedural:face_basemap",0)==0||
+                     texRule.texturePath.rfind("procedural:hair_basemap",0)==0||
+                     texRule.texturePath.rfind("procedural:body_basemap",0)==0){
+              void* compTex=RuntimeMaterials::CompositeFaceOverlayOnBaseMap(sp.origTexture.Get(),texRule.texturePath);
               if(compTex&&RuntimeShapes::Alive(compTex)){
                 int pid=propId;
                 void* ta[]={&pid,compTex};

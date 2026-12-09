@@ -1,4 +1,5 @@
 #pragma once
+#include "eiem_efmi_bridge.h"
 #include "eiem_control_render_rules.h"
 #include "eiem_file_io.h"
 #include <algorithm>
@@ -73,6 +74,26 @@ struct QuickStudio {
   std::string skinSpecProp;
   float skinSpecMul = 1.f;
 
+  // Body Overlay (_BaseMap live milk / graffiti / custom PNG/DDS — independent per-layer params)
+  struct BodyOverlayLayer {
+    bool enabled = false;
+    float alpha = 1.0f;
+    float scale = 1.0f;
+    float offsetX = 0.0f;
+    float offsetY = 0.0f;
+    float rotate = 0.0f;
+    bool flipY = false;
+    bool tile = false;
+  };
+  BodyOverlayLayer bodyMilk;
+  BodyOverlayLayer bodyGraffiti;
+  BodyOverlayLayer bodyCustom;
+  std::string bodyCustomTex;
+
+  bool HasActiveBodyOverlay() const noexcept {
+    return bodyMilk.enabled || bodyGraffiti.enabled || (bodyCustom.enabled && !bodyCustomTex.empty());
+  }
+
   // Outline
   bool outlineEnabled = false;
   std::string outlineShader = "HGRP/CharacterNPR*";
@@ -92,6 +113,18 @@ struct QuickStudio {
   float hairVal = 1.f;
   std::array<float, 3> hairTint{1.f, 1.f, 1.f};
 
+  // Hair Overlay (_BaseMap live milk / custom PNG/DDS)
+  bool hairOverlayEnabled = false;
+  bool hairOverlayMilk = false;
+  std::string hairOverlayTex;
+  float hairOverlayAlpha = 1.0f;
+  float hairOverlayScale = 1.0f;
+  float hairOverlayOffsetX = 0.0f;
+  float hairOverlayOffsetY = 0.0f;
+  float hairOverlayRotate = 0.0f;
+  bool hairOverlayFlipY = false;
+  bool hairOverlayTile = true;
+
   // Eyes
   bool eyeEnabled = false;
   std::string eyeShader;
@@ -107,8 +140,8 @@ struct Profile {
   std::vector<CustomOverride> custom;
 
   bool HasAnyActive() const {
-    if (quick.skinEnabled || quick.skinShadowEnabled || quick.skinGlossEnabled ||
-        quick.outlineEnabled || quick.hairEnabled || quick.eyeEnabled) {
+    if (quick.skinEnabled || quick.skinShadowEnabled || quick.skinGlossEnabled || quick.HasActiveBodyOverlay() ||
+        quick.outlineEnabled || quick.hairEnabled || quick.hairOverlayEnabled || quick.eyeEnabled) {
       return true;
     }
     for (const auto& c : custom) {
@@ -435,6 +468,42 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
     }
   }
 
+  if (q.HasActiveBodyOverlay()) {
+    MO r;
+    r.shader = q.skinShader.empty() ? "HGRP/CharacterNPR_Skin" : q.skinShader;
+    r.property = "_BaseMap";
+    r.character = character;
+    r.characterOnly = true;
+    r.kind = MO::Texture;
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os << std::fixed << std::setprecision(3) << "procedural:body_basemap?v=2";
+    auto appendLayer = [&](const char* pfx, const QuickStudio::BodyOverlayLayer& ly) {
+      os << "&" << pfx << "_a=" << std::clamp(ly.alpha, 0.05f, 1.5f)
+         << "&" << pfx << "_s=" << std::clamp(ly.scale, 0.05f, 2.0f)
+         << "&" << pfx << "_ox=" << std::clamp(ly.offsetX, -0.50f, 0.50f)
+         << "&" << pfx << "_oy=" << std::clamp(ly.offsetY, -0.50f, 0.50f)
+         << "&" << pfx << "_r=" << std::clamp(ly.rotate, -180.f, 180.f)
+         << "&" << pfx << "_f=" << (ly.flipY ? 1 : 0)
+         << "&" << pfx << "_t=" << (ly.tile ? 1 : 0);
+    };
+    if (q.bodyGraffiti.enabled) {
+      os << "&bgraf=1";
+      appendLayer("bg", q.bodyGraffiti);
+    }
+    if (q.bodyMilk.enabled) {
+      os << "&bmilk=1";
+      appendLayer("bm", q.bodyMilk);
+    }
+    if (q.bodyCustom.enabled && !q.bodyCustomTex.empty()) {
+      os << "&bcust=1";
+      appendLayer("bc", q.bodyCustom);
+      os << "&tex=" << q.bodyCustomTex;
+    }
+    r.texturePath = os.str();
+    out.push_back(std::move(r));
+  }
+
   // 3. Hair
   const auto* hairInfo = FindShaderInCatalog(catalog, q.hairShader);
   if (q.hairEnabled) {
@@ -443,6 +512,30 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
         {"_BaseColor", "_MainColor", "_Color", "_HairColor"},
         {"basecolor", "maincolor", "haircolor"}, true, "_BaseColor");
     pushHsvAndTint(q.hairShader, prop, q.hairHue, q.hairSat, q.hairVal, q.hairTint);
+  }
+  if (q.hairOverlayEnabled && (q.hairOverlayMilk || !q.hairOverlayTex.empty())) {
+    MO r;
+    r.shader = q.hairShader.empty() ? "HGRP/CharacterNPR_Hair" : q.hairShader;
+    r.property = "_BaseMap";
+    r.character = character;
+    r.characterOnly = true;
+    r.kind = MO::Texture;
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os << std::fixed << std::setprecision(3)
+       << "procedural:hair_basemap?size=" << std::clamp(q.hairOverlayScale, 0.05f, 2.0f)
+       << "&alpha=" << std::clamp(q.hairOverlayAlpha, 0.05f, 1.5f)
+       << "&flip=" << (q.hairOverlayFlipY ? 1 : 0)
+       << "&ox=" << std::clamp(q.hairOverlayOffsetX, -0.50f, 0.50f)
+       << "&oy=" << std::clamp(q.hairOverlayOffsetY, -0.50f, 0.50f)
+       << "&rot=" << std::clamp(q.hairOverlayRotate, -180.f, 180.f)
+       << "&tile=" << (q.hairOverlayTile ? 1 : 0)
+       << "&hmilk=" << (q.hairOverlayMilk ? 1 : 0);
+    if (!q.hairOverlayTex.empty()) {
+      os << "&tex=" << q.hairOverlayTex;
+    }
+    r.texturePath = os.str();
+    out.push_back(std::move(r));
   }
 
   // 4. Eyes (moved to Face Studio tab to unify Eye Color / Highlight / Heart-Eye)
@@ -567,6 +660,31 @@ inline void ParseProfileField(Profile& prof, const std::string& sub, CustomOverr
     else if (key == "rough_mul") q.skinRoughMul = ParseFloat(val, q.skinRoughMul);
     else if (key == "spec_prop") q.skinSpecProp = val;
     else if (key == "spec_mul") q.skinSpecMul = ParseFloat(val, q.skinSpecMul);
+    else if (key == "body_milk_enabled") q.bodyMilk.enabled = ParseBool(val, q.bodyMilk.enabled);
+    else if (key == "body_milk_alpha") q.bodyMilk.alpha = std::clamp(ParseFloat(val, q.bodyMilk.alpha), 0.05f, 1.5f);
+    else if (key == "body_milk_scale") q.bodyMilk.scale = std::clamp(ParseFloat(val, q.bodyMilk.scale), 0.05f, 2.0f);
+    else if (key == "body_milk_ox") q.bodyMilk.offsetX = std::clamp(ParseFloat(val, q.bodyMilk.offsetX), -0.50f, 0.50f);
+    else if (key == "body_milk_oy") q.bodyMilk.offsetY = std::clamp(ParseFloat(val, q.bodyMilk.offsetY), -0.50f, 0.50f);
+    else if (key == "body_milk_rot") q.bodyMilk.rotate = std::clamp(ParseFloat(val, q.bodyMilk.rotate), -180.f, 180.f);
+    else if (key == "body_milk_flip") q.bodyMilk.flipY = ParseBool(val, q.bodyMilk.flipY);
+    else if (key == "body_milk_tile") q.bodyMilk.tile = ParseBool(val, q.bodyMilk.tile);
+    else if (key == "body_graf_enabled") q.bodyGraffiti.enabled = ParseBool(val, q.bodyGraffiti.enabled);
+    else if (key == "body_graf_alpha") q.bodyGraffiti.alpha = std::clamp(ParseFloat(val, q.bodyGraffiti.alpha), 0.05f, 1.5f);
+    else if (key == "body_graf_scale") q.bodyGraffiti.scale = std::clamp(ParseFloat(val, q.bodyGraffiti.scale), 0.05f, 2.0f);
+    else if (key == "body_graf_ox") q.bodyGraffiti.offsetX = std::clamp(ParseFloat(val, q.bodyGraffiti.offsetX), -0.50f, 0.50f);
+    else if (key == "body_graf_oy") q.bodyGraffiti.offsetY = std::clamp(ParseFloat(val, q.bodyGraffiti.offsetY), -0.50f, 0.50f);
+    else if (key == "body_graf_rot") q.bodyGraffiti.rotate = std::clamp(ParseFloat(val, q.bodyGraffiti.rotate), -180.f, 180.f);
+    else if (key == "body_graf_flip") q.bodyGraffiti.flipY = ParseBool(val, q.bodyGraffiti.flipY);
+    else if (key == "body_graf_tile") q.bodyGraffiti.tile = ParseBool(val, q.bodyGraffiti.tile);
+    else if (key == "body_custom_enabled") q.bodyCustom.enabled = ParseBool(val, q.bodyCustom.enabled);
+    else if (key == "body_custom_tex" || key == "body_overlay_tex") q.bodyCustomTex = val;
+    else if (key == "body_custom_alpha") q.bodyCustom.alpha = std::clamp(ParseFloat(val, q.bodyCustom.alpha), 0.05f, 1.5f);
+    else if (key == "body_custom_scale") q.bodyCustom.scale = std::clamp(ParseFloat(val, q.bodyCustom.scale), 0.05f, 2.0f);
+    else if (key == "body_custom_ox") q.bodyCustom.offsetX = std::clamp(ParseFloat(val, q.bodyCustom.offsetX), -0.50f, 0.50f);
+    else if (key == "body_custom_oy") q.bodyCustom.offsetY = std::clamp(ParseFloat(val, q.bodyCustom.offsetY), -0.50f, 0.50f);
+    else if (key == "body_custom_rot") q.bodyCustom.rotate = std::clamp(ParseFloat(val, q.bodyCustom.rotate), -180.f, 180.f);
+    else if (key == "body_custom_flip") q.bodyCustom.flipY = ParseBool(val, q.bodyCustom.flipY);
+    else if (key == "body_custom_tile") q.bodyCustom.tile = ParseBool(val, q.bodyCustom.tile);
   } else if (sub == "Outline") {
     if (key == "enabled") q.outlineEnabled = ParseBool(val, q.outlineEnabled);
     else if (key == "shader") q.outlineShader = val;
@@ -584,6 +702,16 @@ inline void ParseProfileField(Profile& prof, const std::string& sub, CustomOverr
     else if (key == "sat") q.hairSat = ParseFloat(val, q.hairSat);
     else if (key == "val") q.hairVal = ParseFloat(val, q.hairVal);
     else if (key == "tint") q.hairTint = ParseVec3(val, q.hairTint);
+    else if (key == "overlay_enabled") q.hairOverlayEnabled = ParseBool(val, q.hairOverlayEnabled);
+    else if (key == "overlay_milk") q.hairOverlayMilk = ParseBool(val, q.hairOverlayMilk);
+    else if (key == "overlay_tex") q.hairOverlayTex = val;
+    else if (key == "overlay_alpha") q.hairOverlayAlpha = std::clamp(ParseFloat(val, q.hairOverlayAlpha), 0.05f, 1.5f);
+    else if (key == "overlay_scale") q.hairOverlayScale = std::clamp(ParseFloat(val, q.hairOverlayScale), 0.05f, 2.0f);
+    else if (key == "overlay_ox") q.hairOverlayOffsetX = std::clamp(ParseFloat(val, q.hairOverlayOffsetX), -0.50f, 0.50f);
+    else if (key == "overlay_oy") q.hairOverlayOffsetY = std::clamp(ParseFloat(val, q.hairOverlayOffsetY), -0.50f, 0.50f);
+    else if (key == "overlay_rot") q.hairOverlayRotate = std::clamp(ParseFloat(val, q.hairOverlayRotate), -180.f, 180.f);
+    else if (key == "overlay_flip") q.hairOverlayFlipY = ParseBool(val, q.hairOverlayFlipY);
+    else if (key == "overlay_tile") q.hairOverlayTile = ParseBool(val, q.hairOverlayTile);
   } else if (sub == "Eye") {
     if (key == "enabled") q.eyeEnabled = ParseBool(val, q.eyeEnabled);
     else if (key == "shader") q.eyeShader = val;
@@ -680,7 +808,21 @@ inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, c
   ss << "rough_prop=" << q.skinRoughProp << "\n";
   ss << "rough_mul=" << q.skinRoughMul << "\n";
   ss << "spec_prop=" << q.skinSpecProp << "\n";
-  ss << "spec_mul=" << q.skinSpecMul << "\n\n";
+  ss << "spec_mul=" << q.skinSpecMul << "\n";
+  auto writeBodyLayer = [&](const char* pfx, const QuickStudio::BodyOverlayLayer& ly) {
+    ss << pfx << "_enabled=" << (ly.enabled ? "true" : "false") << "\n";
+    ss << pfx << "_alpha=" << ly.alpha << "\n";
+    ss << pfx << "_scale=" << ly.scale << "\n";
+    ss << pfx << "_ox=" << ly.offsetX << "\n";
+    ss << pfx << "_oy=" << ly.offsetY << "\n";
+    ss << pfx << "_rot=" << ly.rotate << "\n";
+    ss << pfx << "_flip=" << (ly.flipY ? "true" : "false") << "\n";
+    ss << pfx << "_tile=" << (ly.tile ? "true" : "false") << "\n";
+  };
+  writeBodyLayer("body_milk", q.bodyMilk);
+  writeBodyLayer("body_graf", q.bodyGraffiti);
+  writeBodyLayer("body_custom", q.bodyCustom);
+  ss << "body_custom_tex=" << q.bodyCustomTex << "\n\n";
 
   ss << "[" << prefix << "Outline]\n";
   ss << "enabled=" << (q.outlineEnabled ? "true" : "false") << "\n";
@@ -699,7 +841,17 @@ inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, c
   ss << "hue=" << q.hairHue << "\n";
   ss << "sat=" << q.hairSat << "\n";
   ss << "val=" << q.hairVal << "\n";
-  ss << "tint=" << q.hairTint[0] << "," << q.hairTint[1] << "," << q.hairTint[2] << "\n\n";
+  ss << "tint=" << q.hairTint[0] << "," << q.hairTint[1] << "," << q.hairTint[2] << "\n";
+  ss << "overlay_enabled=" << (q.hairOverlayEnabled ? "true" : "false") << "\n";
+  ss << "overlay_milk=" << (q.hairOverlayMilk ? "true" : "false") << "\n";
+  ss << "overlay_tex=" << q.hairOverlayTex << "\n";
+  ss << "overlay_alpha=" << q.hairOverlayAlpha << "\n";
+  ss << "overlay_scale=" << q.hairOverlayScale << "\n";
+  ss << "overlay_ox=" << q.hairOverlayOffsetX << "\n";
+  ss << "overlay_oy=" << q.hairOverlayOffsetY << "\n";
+  ss << "overlay_rot=" << q.hairOverlayRotate << "\n";
+  ss << "overlay_flip=" << (q.hairOverlayFlipY ? "true" : "false") << "\n";
+  ss << "overlay_tile=" << (q.hairOverlayTile ? "true" : "false") << "\n\n";
 
   ss << "[" << prefix << "Eye]\n";
   ss << "enabled=" << (q.eyeEnabled ? "true" : "false") << "\n";
@@ -791,6 +943,20 @@ public:
       snap = config;
       path = configPath;
     }
+    bool anyHairOv = snap.masterEnabled && (snap.global.quick.hairOverlayEnabled && (snap.global.quick.hairOverlayMilk || !snap.global.quick.hairOverlayTex.empty()));
+    if (snap.masterEnabled && !anyHairOv) {
+      for (const auto& kv : snap.perChar) {
+        if (kv.second.quick.hairOverlayEnabled && (kv.second.quick.hairOverlayMilk || !kv.second.quick.hairOverlayTex.empty())) { anyHairOv = true; break; }
+      }
+    }
+    if (!anyHairOv) EiemEfmiBridge::ClearHairOverlay();
+    bool anyBodyOv = snap.masterEnabled && snap.global.quick.HasActiveBodyOverlay();
+    if (snap.masterEnabled && !anyBodyOv) {
+      for (const auto& kv : snap.perChar) {
+        if (kv.second.quick.HasActiveBodyOverlay()) { anyBodyOv = true; break; }
+      }
+    }
+    if (!anyBodyOv) EiemEfmiBridge::ClearBodyOverlay();
     return SaveConfigFile(path, snap);
   }
   void PublishCatalog(std::shared_ptr<const ShaderCatalog> next) noexcept {

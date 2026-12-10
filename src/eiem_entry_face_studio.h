@@ -593,7 +593,7 @@ void ScanLiveFaces() noexcept {
     std::unordered_map<void*, OwnerMeta> live;
     const auto add = [&](const Ref& ref, const std::string& path) {
       auto root = ref.Get();
-      if (!Alive(root) || RuntimeCharacterScanner::IsNpcPath(path)) return;
+      if (!RuntimeCharacterScanner::IsRootActive(root) || RuntimeCharacterScanner::IsNpcPath(path)) return;
       std::string ch = RuntimeCharacterScanner::ResolveCharacterCodeDeep(root, path, false);
       if (!ch.empty() && !RuntimeCharacterScanner::IsExcludedNpc(root, path, ch))
         live.try_emplace(root, OwnerMeta{ref, std::move(ch)});
@@ -604,7 +604,7 @@ void ScanLiveFaces() noexcept {
     for (const auto& [k, clone] : R::liveMaterialClones) add(clone.root, clone.path);
     for (const auto& [k, perf] : RuntimeGlobalCloth::performance) add(perf.root, perf.path);
     for (const auto& [k, so] : RuntimeCharacterScanner::sceneOwners) {
-      if (Alive(so.root.Get()) && !so.character.empty() &&
+      if (RuntimeCharacterScanner::IsRootActive(so.root.Get()) && !so.character.empty() &&
           !RuntimeCharacterScanner::IsExcludedNpc(so.root.Get(), {}, so.character))
         live.try_emplace(so.root.Get(), OwnerMeta{so.root, so.character});
     }

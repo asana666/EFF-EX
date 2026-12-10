@@ -20,7 +20,7 @@ struct ScannerApi {
 } scannerApi;
 
 std::unordered_map<void*, SceneOwner> sceneOwners;
-std::set<void*> knownNpcRoots;
+std::unordered_map<void*, Ref> knownNpcRoots;
 std::set<std::string> knownNpcCodes;
 int lastSceneScanFrame = -9999;
 uint64_t sceneOwnerRevision = 0;
@@ -52,6 +52,16 @@ inline bool IsNpcOrPropName(const std::string& name) {
          low.rfind("p_", 0) == 0;
 }
 
+inline bool IsRootActive(void* root) noexcept {
+  if (!Alive(root)) return false;
+  if (!RuntimeShapes::api.activeInHierarchy) return true;
+  try {
+    return Scalar<unsigned char>(RuntimeShapes::api.activeInHierarchy, root) != 0;
+  } catch (...) {
+    return true;
+  }
+}
+
 inline bool IsKnownPlayableCode(const std::string& code) {
   return code != "minghe" && EiemGlobalMaterials::KnownCharacterZhName(code) != nullptr;
 }
@@ -60,13 +70,13 @@ void RefreshNpcBlacklist() noexcept {
   namespace R = FullResourceReload;
   // Prune dead root pointers, keep knownNpcCodes for the session
   for (auto it = knownNpcRoots.begin(); it != knownNpcRoots.end();) {
-    if (!Alive(*it)) it = knownNpcRoots.erase(it);
+    if (it->second.Get() != it->first || !Alive(it->first)) it = knownNpcRoots.erase(it);
     else ++it;
   }
   auto inspect = [&](const Ref& ref, const std::string& path) {
     if (!IsNpcPath(path)) return;
     void* root = ref.Get();
-    if (Alive(root)) knownNpcRoots.insert(root);
+    if (Alive(root) && !knownNpcRoots.count(root)) knownNpcRoots.emplace(root, Ref::Make(root, true));
     const auto norm = R::NormalizeAssetPath(path);
     auto ch = EiemCharacterMods::Character(norm);
     if (ch.empty()) ch = EiemGlobalMaterials::ExtractCharacterCode(norm);
@@ -79,7 +89,7 @@ void RefreshNpcBlacklist() noexcept {
 
 inline bool IsExcludedNpc(void* root, const std::string& path, const std::string& ch) noexcept {
   if (IsNpcPath(path)) return true;
-  if (root && knownNpcRoots.count(root)) return true;
+  if (root) { auto it = knownNpcRoots.find(root); if (it != knownNpcRoots.end() && it->second.Get() == root) return true; }
   if (!ch.empty() && (ch == "minghe" || knownNpcCodes.count(ch))) return true;
   if (Alive(root)) {
     try {
@@ -183,7 +193,7 @@ std::string ResolveCharacterCodeDeep(void* root, const std::string& path, bool a
 void PruneSceneOwners() noexcept {
   RefreshNpcBlacklist();
   for (auto it = sceneOwners.begin(); it != sceneOwners.end();) {
-    if (it->second.root.Get() != it->first || !Alive(it->first) ||
+    if (it->second.root.Get() != it->first || !IsRootActive(it->first) ||
         IsExcludedNpc(it->first, {}, it->second.character)) {
       it = sceneOwners.erase(it);
       ++sceneOwnerRevision;
@@ -264,7 +274,7 @@ void ScanSceneAnimators(bool force = false, std::vector<std::string>* unresolved
         }
       }
 
-      if (IsNpcOrPropName(anchorName)) continue;
+      if (IsNpcOrPropName(anchorName) || !IsRootActive(anchor)) continue;
       const auto ch = ResolveCharacterCodeDeep(anchor, {}, false);
       if (!ch.empty()) {
         const bool preview = LooksLikePreviewName(anchorName) || (R::liveUIModels.count(anchor) != 0);
@@ -589,7 +599,7 @@ void ScanLiveShaders() noexcept {
     std::set<std::string> detectedChars;
     const auto collectRoot=[&](const Ref& ref,const std::string& path){
       auto root=ref.Get();
-      if(!root||!RuntimeShapes::Alive(root)||!seenRoots.insert(root).second)return;
+      if(!root||!RuntimeCharacterScanner::IsRootActive(root)||!seenRoots.insert(root).second)return;
       if(RuntimeCharacterScanner::IsNpcPath(path))return;
       std::string ch=RuntimeCharacterScanner::ResolveCharacterCodeDeep(root,path,false);
       if(ch.empty()||RuntimeCharacterScanner::IsExcludedNpc(root,path,ch))return;

@@ -1013,45 +1013,82 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
     if (auto tp = spec.find("&bttex="); tp != std::string::npos) {
       customTex = spec.substr(tp + 7);
     }
-    const int kCanvas = std::min(cw, ch);
-    std::vector<unsigned char> tat;
-    if (!SynthesizeGlowTattooCanvas(pat, scale, aspect, ox, oy, rotDeg, flipY, false, customTex, kCanvas, tat))
-      return;
+    std::filesystem::path srcPath;
+    if (pat > 0) {
+      srcPath = ResolveGlowTemplatePath(pat);
+    } else if (!customTex.empty()) {
+      int wlen = MultiByteToWideChar(CP_UTF8, 0, customTex.c_str(), -1, nullptr, 0);
+      if (wlen > 1) {
+        std::wstring ws(size_t(wlen - 1), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, customTex.c_str(), -1, ws.data(), wlen);
+        srcPath = ws;
+      }
+    }
+    const CachedGlowSource* src = LoadGlowTattooSource(srcPath, false);
+    if (!src) return;
 
-    const bool sameSize = (cw == kCanvas && ch == kCanvas);
+    const float rad = rotDeg * (3.14159265358979323846f / 180.f);
+    const float cosR = std::cos(-rad), sinR = std::sin(-rad);
+    const float invScaleX = 1.f / (scale * aspect);
+    const float invScaleY = 1.f / scale;
+    const float srcAsp = float(src->w) / float(src->h);
+    const float halfSpan = std::max(scale * aspect, scale) * 1.45f;
+    const int minX = std::max(0, int(std::floor((0.5f + ox - halfSpan) * cw)));
+    const int maxX = std::min(cw - 1, int(std::ceil((0.5f + ox + halfSpan) * cw)));
+    const int minY = std::max(0, int(std::floor((0.5f + oy - halfSpan) * ch)));
+    const int maxY = std::min(ch - 1, int(std::ceil((0.5f + oy + halfSpan) * ch)));
+    const int sw = src->w, sh = src->h;
+    const unsigned char* sdata = src->rgba.data();
+    const float invCw2 = 2.f / float(cw), invCh2 = 2.f / float(ch);
+    constexpr float kInv255 = 1.f / 255.f;
     size_t paintedPx = 0;
-    for (int y = 0; y < ch; ++y) {
-      const int sy = sameSize ? y : std::clamp((y * kCanvas) / ch, 0, kCanvas - 1);
-      for (int x = 0; x < cw; ++x) {
-        const int sx = sameSize ? x : std::clamp((x * kCanvas) / cw, 0, kCanvas - 1);
-        const size_t si = (size_t(sy) * size_t(kCanvas) + size_t(sx)) * 4;
-        const float a = tat[si + 3] / 255.f;
+
+    for (int y = minY; y <= maxY; ++y) {
+      const float dy = (float(y) + 0.5f) * invCh2 - 1.f - oy * 2.f;
+      for (int x = minX; x <= maxX; ++x) {
+        const float dx = (float(x) + 0.5f) * invCw2 - 1.f - ox * 2.f;
+        const float rx = (dx * cosR - dy * sinR) * invScaleX;
+        const float ry = (dx * sinR + dy * cosR) * invScaleY;
+        const float su = 0.5f + rx * 0.5f;
+        const float sv = 0.5f - (flipY ? -ry : ry) * srcAsp * 0.5f;
+        if (su < 0.f || su > 1.f || sv < 0.f || sv > 1.f) continue;
+        const float fx = std::clamp(su * float(sw) - 0.5f, 0.f, float(sw - 1));
+        const float fy = std::clamp(sv * float(sh) - 0.5f, 0.f, float(sh - 1));
+        const int x0 = int(fx), y0 = int(fy);
+        const int x1 = (x0 + 1 < sw) ? (x0 + 1) : x0;
+        const int y1 = (y0 + 1 < sh) ? (y0 + 1) : y0;
+        const size_t o00 = (size_t(y0) * size_t(sw) + size_t(x0)) * 4;
+        const size_t o10 = (size_t(y0) * size_t(sw) + size_t(x1)) * 4;
+        const size_t o01 = (size_t(y1) * size_t(sw) + size_t(x0)) * 4;
+        const size_t o11 = (size_t(y1) * size_t(sw) + size_t(x1)) * 4;
+        if ((sdata[o00 + 3] | sdata[o10 + 3] | sdata[o01 + 3] | sdata[o11 + 3]) == 0) continue;
+        const float tx = fx - float(x0), ty = fy - float(y0);
+        const float w00 = (1.f - tx) * (1.f - ty), w10 = tx * (1.f - ty), w01 = (1.f - tx) * ty, w11 = tx * ty;
+        const float a = (sdata[o00 + 3] * w00 + sdata[o10 + 3] * w10 + sdata[o01 + 3] * w01 + sdata[o11 + 3] * w11) * kInv255;
         if (a <= 1e-3f) continue;
-        // tat RGB is premultiplied by alpha; recover straight RGB and apply optional tint
-        const float hr = std::clamp((tat[si + 0] / 255.f) / a * tr, 0.f, 1.f);
-        const float hg = std::clamp((tat[si + 1] / 255.f) / a * tg, 0.f, 1.f);
-        const float hb = std::clamp((tat[si + 2] / 255.f) / a * tb, 0.f, 1.f);
+        const float hr = std::min((sdata[o00 + 0] * w00 + sdata[o10 + 0] * w10 + sdata[o01 + 0] * w01 + sdata[o11 + 0] * w11) * kInv255 * tr, 1.f);
+        const float hg = std::min((sdata[o00 + 1] * w00 + sdata[o10 + 1] * w10 + sdata[o01 + 1] * w01 + sdata[o11 + 1] * w11) * kInv255 * tg, 1.f);
+        const float hb = std::min((sdata[o00 + 2] * w00 + sdata[o10 + 2] * w10 + sdata[o01 + 2] * w01 + sdata[o11 + 2] * w11) * kInv255 * tb, 1.f);
         const size_t di = (size_t(y) * size_t(cw) + size_t(x)) * 4;
         ++paintedPx;
         if (baseRgba && di + 3 < baseRgba->size()) {
-          const float br = (*baseRgba)[di + 0] / 255.f;
-          const float bg = (*baseRgba)[di + 1] / 255.f;
-          const float bb = (*baseRgba)[di + 2] / 255.f;
-          (*baseRgba)[di + 0] = static_cast<unsigned char>(std::lround((br * (1.f - a) + hr * a) * 255.f));
-          (*baseRgba)[di + 1] = static_cast<unsigned char>(std::lround((bg * (1.f - a) + hg * a) * 255.f));
-          (*baseRgba)[di + 2] = static_cast<unsigned char>(std::lround((bb * (1.f - a) + hb * a) * 255.f));
+          const float ia = 1.f - a;
+          (*baseRgba)[di + 0] = static_cast<unsigned char>(int((*baseRgba)[di + 0] * ia + hr * a * 255.f + 0.5f));
+          (*baseRgba)[di + 1] = static_cast<unsigned char>(int((*baseRgba)[di + 1] * ia + hg * a * 255.f + 0.5f));
+          (*baseRgba)[di + 2] = static_cast<unsigned char>(int((*baseRgba)[di + 2] * ia + hb * a * 255.f + 0.5f));
         }
         if (bridgeRgba && di + 3 < bridgeRgba->size()) {
-          const float da = (*bridgeRgba)[di + 3] / 255.f;
+          const float da = (*bridgeRgba)[di + 3] * kInv255;
           const float outA = a + da * (1.f - a);
           if (outA > 1e-4f) {
-            const float dr = (*bridgeRgba)[di + 0] / 255.f;
-            const float dg = (*bridgeRgba)[di + 1] / 255.f;
-            const float db = (*bridgeRgba)[di + 2] / 255.f;
-            (*bridgeRgba)[di + 0] = static_cast<unsigned char>(std::lround(std::clamp((hr * a + dr * da * (1.f - a)) / outA, 0.f, 1.f) * 255.f));
-            (*bridgeRgba)[di + 1] = static_cast<unsigned char>(std::lround(std::clamp((hg * a + dg * da * (1.f - a)) / outA, 0.f, 1.f) * 255.f));
-            (*bridgeRgba)[di + 2] = static_cast<unsigned char>(std::lround(std::clamp((hb * a + db * da * (1.f - a)) / outA, 0.f, 1.f) * 255.f));
-            (*bridgeRgba)[di + 3] = static_cast<unsigned char>(std::lround(std::clamp(outA, 0.f, 1.f) * 255.f));
+            const float invOut = 1.f / outA;
+            const float dr = (*bridgeRgba)[di + 0] * kInv255;
+            const float dg = (*bridgeRgba)[di + 1] * kInv255;
+            const float db = (*bridgeRgba)[di + 2] * kInv255;
+            (*bridgeRgba)[di + 0] = static_cast<unsigned char>(int(std::clamp((hr * a + dr * da * (1.f - a)) * invOut, 0.f, 1.f) * 255.f + 0.5f));
+            (*bridgeRgba)[di + 1] = static_cast<unsigned char>(int(std::clamp((hg * a + dg * da * (1.f - a)) * invOut, 0.f, 1.f) * 255.f + 0.5f));
+            (*bridgeRgba)[di + 2] = static_cast<unsigned char>(int(std::clamp((hb * a + db * da * (1.f - a)) * invOut, 0.f, 1.f) * 255.f + 0.5f));
+            (*bridgeRgba)[di + 3] = static_cast<unsigned char>(int(std::clamp(outA, 0.f, 1.f) * 255.f + 0.5f));
           }
         }
       }
@@ -1105,7 +1142,16 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
     if(!src)return {};
 
     constexpr int kCanvas=4096;
-    std::vector<unsigned char> rgba(size_t(kCanvas)*size_t(kCanvas)*4,0);
+    static std::vector<unsigned char> rgba;
+    static int prevMinX=0,prevMaxX=-1,prevMinY=0,prevMaxY=-1;
+    if(rgba.size()!=size_t(kCanvas)*size_t(kCanvas)*4){
+      rgba.assign(size_t(kCanvas)*size_t(kCanvas)*4,0);
+    }else if(prevMaxX>=prevMinX && prevMaxY>=prevMinY){
+      const size_t rowBytes=size_t(prevMaxX-prevMinX+1)*4;
+      for(int py=prevMinY;py<=prevMaxY;++py){
+        std::memset(rgba.data()+(size_t(py)*size_t(kCanvas)+size_t(prevMinX))*4,0,rowBytes);
+      }
+    }
     const float rad=rotDeg*(3.14159265358979323846f/180.f);
     const float cosR=std::cos(-rad),sinR=std::sin(-rad);
     const float invScaleX=1.f/(scale*aspect);
@@ -1118,6 +1164,7 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
     const int maxX=std::min(kCanvas-1,int(std::ceil((0.5f+ox+halfSpan)*kCanvas)));
     const int minY=std::max(0,int(std::floor((0.5f+oy-halfSpan)*kCanvas)));
     const int maxY=std::min(kCanvas-1,int(std::ceil((0.5f+oy+halfSpan)*kCanvas)));
+    prevMinX=minX;prevMaxX=maxX;prevMinY=minY;prevMaxY=maxY;
 
     for(int py=minY;py<=maxY;++py){
       const float v=(float(py)+0.5f)/float(kCanvas)*2.f-1.f;
@@ -1742,7 +1789,6 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
 // Guarantees eff_{hair,face,body}_overlay.dds ALWAYS exports immediately whenever a rule is active,
 // even if Unity's native _BaseMap weak ref was unloaded or no vanilla renderer matched.
 __declspec(noinline) void ExportOverlayBridgeStandalone(const std::string& spec) noexcept {
-  return; // Direction B: pure EFF-EX mode (no EFMI bridge thrashing)
   const bool isHairSpec=(spec.find("procedural:hair_basemap")==0);
   const bool isBodySpec=(spec.find("procedural:body_basemap")==0);
   const bool isFaceSpec=(spec.find("procedural:face_basemap")==0);
@@ -2229,80 +2275,99 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     const bool hasBodyTattoo=(spec.find("btat=1")!=std::string::npos);
     if(layers.empty()&&!hasBodyTattoo)return nullptr;
 
-    int depth=0,rtFmt=0,rtRw=2;
-    if(compositeApi.rtGetTemp5){
-      void* a[]={&cw,&ch,&depth,&rtFmt,&rtRw};
-      rt=Call(compositeApi.rtGetTemp5,nullptr,a);
-    }else if(compositeApi.rtGetTemp3){
-      void* a[]={&cw,&ch,&depth};
-      rt=Call(compositeApi.rtGetTemp3,nullptr,a);
-    }else{
-      void* a[]={&cw,&ch};
-      rt=Call(compositeApi.rtGetTemp2,nullptr,a);
+    struct CachedOrigBaseMap {
+      Ref origWeak;
+      int w=0,h=0;
+      std::vector<unsigned char> rgba;
+    };
+    static std::unordered_map<void*,CachedOrigBaseMap> origBaseCache;
+    for(auto it=origBaseCache.begin();it!=origBaseCache.end();){
+      if(it->second.origWeak.Get()!=it->first||!RuntimeShapes::Alive(it->first))it=origBaseCache.erase(it);
+      else ++it;
     }
-    if(!RuntimeShapes::Alive(rt))return nullptr;
-
-    void* blitArgs[]={origTex,rt};
-    Call(compositeApi.gfxBlit,nullptr,blitArgs);
-
-    prevRt=Call(compositeApi.rtGetActive,nullptr);
-    void* setRtArgs[]={rt};
-    Call(compositeApi.rtSetActive,nullptr,setRtArgs);
-    activeChanged=true;
-
-    auto tex=Ref::Make(il2cpp_object_new(api.textureClass),false);
-    if(!tex.Get()){
-      void* restoreArgs[]={prevRt};Call(compositeApi.rtSetActive,nullptr,restoreArgs);
-      void* relArgs[]={rt};Call(compositeApi.rtReleaseTemp,nullptr,relArgs);
-      return nullptr;
-    }
-    int fmt=4,mips=1;
-    unsigned char linear=0,uninit=0;
-    if(api.textureCtor6){
-      void* a[]={&cw,&ch,&fmt,&mips,&linear,&uninit};
-      Call(api.textureCtor6,tex.Get(),a);
-    }else{
-      void* a[]={&cw,&ch,&fmt,&mips,&linear};
-      Call(api.textureCtor,tex.Get(),a);
-    }
-    struct UnityRect { float x,y,w,h; } rect{0.f,0.f,float(cw),float(ch)};
-    int dstX=0,dstY=0;
-    unsigned char recalcMips=0;
-    if(compositeApi.texReadPixels4){
-      void* a[]={&rect,&dstX,&dstY,&recalcMips};
-      Call(compositeApi.texReadPixels4,tex.Get(),a);
-    }else{
-      void* a[]={&rect,&dstX,&dstY};
-      Call(compositeApi.texReadPixels3,tex.Get(),a);
-    }
-    void* restoreArgs[]={prevRt};
-    Call(compositeApi.rtSetActive,nullptr,restoreArgs);
-    activeChanged=false;
-    void* relArgs[]={rt};
-    Call(compositeApi.rtReleaseTemp,nullptr,relArgs);
-    rt=nullptr;
-
     const size_t expectedBytes=size_t(cw)*size_t(ch)*4;
-    std::vector<unsigned char> rgba(expectedBytes);
-    bool gotPixels=false;
-    if(compositeApi.texGetRaw){
-      auto arr=Ref::Make(Call(compositeApi.texGetRaw,tex.Get()),false);
-      size_t len=0;
-      if(arr.Get()&&ArrayLength(arr.Get(),&len)&&len>=expectedBytes){
-        gotPixels=CopyRaw((char*)arr.Get()+32,rgba.data(),expectedBytes);
+    std::vector<unsigned char> rgba;
+    Ref tex;
+    auto cIt=origBaseCache.find(origTex);
+    if(cIt!=origBaseCache.end()&&cIt->second.w==cw&&cIt->second.h==ch&&cIt->second.rgba.size()==expectedBytes){
+      rgba=cIt->second.rgba;
+    }else{
+      int depth=0,rtFmt=0,rtRw=2;
+      if(compositeApi.rtGetTemp5){
+        void* a[]={&cw,&ch,&depth,&rtFmt,&rtRw};
+        rt=Call(compositeApi.rtGetTemp5,nullptr,a);
+      }else if(compositeApi.rtGetTemp3){
+        void* a[]={&cw,&ch,&depth};
+        rt=Call(compositeApi.rtGetTemp3,nullptr,a);
+      }else{
+        void* a[]={&cw,&ch};
+        rt=Call(compositeApi.rtGetTemp2,nullptr,a);
       }
-    }
-    if(!gotPixels&&compositeApi.texGetPixels32){
-      auto arr=Ref::Make(Call(compositeApi.texGetPixels32,tex.Get()),false);
-      size_t len=0;
-      if(arr.Get()&&ArrayLength(arr.Get(),&len)&&len>=size_t(cw)*size_t(ch)){
-        gotPixels=CopyRaw((char*)arr.Get()+32,rgba.data(),expectedBytes);
+      if(!RuntimeShapes::Alive(rt))return nullptr;
+
+      void* blitArgs[]={origTex,rt};
+      Call(compositeApi.gfxBlit,nullptr,blitArgs);
+
+      prevRt=Call(compositeApi.rtGetActive,nullptr);
+      void* setRtArgs[]={rt};
+      Call(compositeApi.rtSetActive,nullptr,setRtArgs);
+      activeChanged=true;
+
+      tex=Ref::Make(il2cpp_object_new(api.textureClass),false);
+      if(!tex.Get()){
+        void* restoreArgs[]={prevRt};Call(compositeApi.rtSetActive,nullptr,restoreArgs);
+        void* relArgs[]={rt};Call(compositeApi.rtReleaseTemp,nullptr,relArgs);
+        return nullptr;
       }
-    }
-    if(!gotPixels){
-      if(api.objectDestroy){void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}
-      Log("[FACE-BASEMAP-GAP] reason=readback-array-empty");
-      return nullptr;
+      int fmt=4,mips=1;
+      unsigned char linear=0,uninit=0;
+      if(api.textureCtor6){
+        void* a[]={&cw,&ch,&fmt,&mips,&linear,&uninit};
+        Call(api.textureCtor6,tex.Get(),a);
+      }else{
+        void* a[]={&cw,&ch,&fmt,&mips,&linear};
+        Call(api.textureCtor,tex.Get(),a);
+      }
+      struct UnityRect { float x,y,w,h; } rect{0.f,0.f,float(cw),float(ch)};
+      int dstX=0,dstY=0;
+      unsigned char recalcMips=0;
+      if(compositeApi.texReadPixels4){
+        void* a[]={&rect,&dstX,&dstY,&recalcMips};
+        Call(compositeApi.texReadPixels4,tex.Get(),a);
+      }else{
+        void* a[]={&rect,&dstX,&dstY};
+        Call(compositeApi.texReadPixels3,tex.Get(),a);
+      }
+      void* restoreArgs[]={prevRt};
+      Call(compositeApi.rtSetActive,nullptr,restoreArgs);
+      activeChanged=false;
+      void* relArgs[]={rt};
+      Call(compositeApi.rtReleaseTemp,nullptr,relArgs);
+      rt=nullptr;
+
+      rgba.resize(expectedBytes);
+      bool gotPixels=false;
+      if(compositeApi.texGetRaw){
+        auto arr=Ref::Make(Call(compositeApi.texGetRaw,tex.Get()),false);
+        size_t len=0;
+        if(arr.Get()&&ArrayLength(arr.Get(),&len)&&len>=expectedBytes){
+          gotPixels=CopyRaw((char*)arr.Get()+32,rgba.data(),expectedBytes);
+        }
+      }
+      if(!gotPixels&&compositeApi.texGetPixels32){
+        auto arr=Ref::Make(Call(compositeApi.texGetPixels32,tex.Get()),false);
+        size_t len=0;
+        if(arr.Get()&&ArrayLength(arr.Get(),&len)&&len>=size_t(cw)*size_t(ch)){
+          gotPixels=CopyRaw((char*)arr.Get()+32,rgba.data(),expectedBytes);
+        }
+      }
+      if(!gotPixels){
+        if(api.objectDestroy){void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}
+        Log("[FACE-BASEMAP-GAP] reason=readback-array-empty");
+        return nullptr;
+      }
+      if(origBaseCache.size()>=8)origBaseCache.erase(origBaseCache.begin());
+      origBaseCache[origTex]={Ref::Make(origTex,true),cw,ch,rgba};
     }
 
     const bool isHairSpec=(spec.find("procedural:hair_basemap")==0);
@@ -2311,67 +2376,55 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     std::vector<unsigned char> bridgeCanvas;
     if(exportBridge)bridgeCanvas.assign(size_t(cw)*size_t(ch)*4,0);
     const float canvasAspect=float(cw)/float(ch);
+    const float invCw2=2.f/float(cw),invCh2=2.f/float(ch);
+    constexpr float kInv255=1.f/255.f;
     for(const auto& layer:layers){
       const float rad=layer.rotDeg*(3.14159265358979323846f/180.f);
       const float cosR=std::cos(-rad),sinR=std::sin(-rad);
       const float invScale=1.f/layer.scale;
       const int ovW=layer.w,ovH=layer.h;
-      const auto* overlayRgba=layer.rgba;
-      const float aspect=(float(ovW)/float(ovH))/canvasAspect;
+      const float fOvW=float(ovW),fOvH=float(ovH),maxOvX=float(ovW-1),maxOvY=float(ovH-1);
+      const unsigned char* ovData=layer.rgba->data();
+      const float aspect=(fOvW/fOvH)/canvasAspect;
+      const float flipMul=(layer.flipY?-1.f:1.f)*aspect;
+      const float dux=invCw2*cosR*invScale*0.5f;
+      const float duy=invCw2*sinR*invScale*flipMul*(-0.5f);
+      const float ox2=layer.ox*2.f,oy2=layer.oy*2.f;
+      const bool wrap=layer.tileWrap;
+      const float alphaMul=layer.alphaMul;
       for(int py=0;py<ch;++py){
-        const float v=(float(py)+0.5f)/float(ch)*2.f-1.f;
-        const float dy=v-layer.oy*2.f;
-        for(int px=0;px<cw;++px){
-          const float u=(float(px)+0.5f)/float(cw)*2.f-1.f;
-          const float dx=u-layer.ox*2.f;
-          const float rx=(dx*cosR-dy*sinR)*invScale;
-          const float ry=(dx*sinR+dy*cosR)*invScale;
-          const float sx=rx;
-          const float sy=(layer.flipY?-ry:ry)*aspect;
-          float su=0.5f+sx*0.5f;
-          float sv=0.5f-sy*0.5f;
-          if(layer.tileWrap){
-            su=su-std::floor(su);
-            sv=sv-std::floor(sv);
-          }else if(su<0.f||su>1.f||sv<0.f||sv>1.f)continue;
-          const float fx=std::clamp(su*float(ovW)-0.5f,0.f,float(ovW-1));
-          const float fy=std::clamp(sv*float(ovH)-0.5f,0.f,float(ovH-1));
+        const float dy=(float(py)+0.5f)*invCh2-1.f-oy2;
+        const float dx0=0.5f*invCw2-1.f-ox2;
+        float su=0.5f+(dx0*cosR-dy*sinR)*invScale*0.5f;
+        float sv=0.5f-(dx0*sinR+dy*cosR)*invScale*flipMul*0.5f;
+        unsigned char* dstRow=rgba.data()+size_t(py)*size_t(cw)*4;
+        for(int px=0;px<cw;++px,su+=dux,sv+=duy,dstRow+=4){
+          float uS=su,vS=sv;
+          if(wrap){
+            uS-=std::floor(uS);
+            vS-=std::floor(vS);
+          }else if(uS<0.f||uS>1.f||vS<0.f||vS>1.f)continue;
+          const float fx=std::clamp(uS*fOvW-0.5f,0.f,maxOvX);
+          const float fy=std::clamp(vS*fOvH-0.5f,0.f,maxOvY);
           const int x0=int(fx),y0=int(fy);
-          const int x1=std::min(x0+1,ovW-1),y1=std::min(y0+1,ovH-1);
+          const int x1=(x0+1<ovW)?(x0+1):x0,y1=(y0+1<ovH)?(y0+1):y0;
+          const size_t o00=(size_t(y0)*size_t(ovW)+size_t(x0))*4;
+          const size_t o10=(size_t(y0)*size_t(ovW)+size_t(x1))*4;
+          const size_t o01=(size_t(y1)*size_t(ovW)+size_t(x0))*4;
+          const size_t o11=(size_t(y1)*size_t(ovW)+size_t(x1))*4;
+          if((ovData[o00+3]|ovData[o10+3]|ovData[o01+3]|ovData[o11+3])==0)continue;
           const float tx=fx-float(x0),ty=fy-float(y0);
-          auto sampleC=[&](int chIdx)->float{
-            const float c00=(*overlayRgba)[(size_t(y0)*size_t(ovW)+size_t(x0))*4+chIdx];
-            const float c10=(*overlayRgba)[(size_t(y0)*size_t(ovW)+size_t(x1))*4+chIdx];
-            const float c01=(*overlayRgba)[(size_t(y1)*size_t(ovW)+size_t(x0))*4+chIdx];
-            const float c11=(*overlayRgba)[(size_t(y1)*size_t(ovW)+size_t(x1))*4+chIdx];
-            return ((c00*(1.f-tx)+c10*tx)*(1.f-ty)+(c01*(1.f-tx)+c11*tx)*ty)/255.f;
-          };
-          const float ta=sampleC(3);
+          const float w00=(1.f-tx)*(1.f-ty),w10=tx*(1.f-ty),w01=(1.f-tx)*ty,w11=tx*ty;
+          const float ta=(ovData[o00+3]*w00+ovData[o10+3]*w10+ovData[o01+3]*w01+ovData[o11+3]*w11)*kInv255;
           if(ta<=1e-3f)continue;
-          const float blend=std::clamp(ta*layer.alphaMul,0.f,1.f);
-          const float hr=sampleC(0);
-          const float hg=sampleC(1);
-          const float hb=sampleC(2);
-          const size_t idx=(size_t(py)*size_t(cw)+size_t(px))*4;
-          const float br=rgba[idx+0]/255.f;
-          const float bg=rgba[idx+1]/255.f;
-          const float bb=rgba[idx+2]/255.f;
-          rgba[idx+0]=static_cast<unsigned char>(std::lround((br*(1.f-blend)+hr*blend)*255.f));
-          rgba[idx+1]=static_cast<unsigned char>(std::lround((bg*(1.f-blend)+hg*blend)*255.f));
-          rgba[idx+2]=static_cast<unsigned char>(std::lround((bb*(1.f-blend)+hb*blend)*255.f));
-          if(exportBridge){
-            const float da=bridgeCanvas[idx+3]/255.f;
-            const float outA=blend+da*(1.f-blend);
-            if(outA>1e-4f){
-              const float dr=bridgeCanvas[idx+0]/255.f;
-              const float dg=bridgeCanvas[idx+1]/255.f;
-              const float db=bridgeCanvas[idx+2]/255.f;
-              bridgeCanvas[idx+0]=static_cast<unsigned char>(std::lround(std::clamp((hr*blend+dr*da*(1.f-blend))/outA,0.f,1.f)*255.f));
-              bridgeCanvas[idx+1]=static_cast<unsigned char>(std::lround(std::clamp((hg*blend+dg*da*(1.f-blend))/outA,0.f,1.f)*255.f));
-              bridgeCanvas[idx+2]=static_cast<unsigned char>(std::lround(std::clamp((hb*blend+db*da*(1.f-blend))/outA,0.f,1.f)*255.f));
-              bridgeCanvas[idx+3]=static_cast<unsigned char>(std::lround(std::clamp(outA,0.f,1.f)*255.f));
-            }
-          }
+          const float blend=std::min(ta*alphaMul,1.f);
+          const float ib=1.f-blend;
+          const float hr=(ovData[o00+0]*w00+ovData[o10+0]*w10+ovData[o01+0]*w01+ovData[o11+0]*w11);
+          const float hg=(ovData[o00+1]*w00+ovData[o10+1]*w10+ovData[o01+1]*w01+ovData[o11+1]*w11);
+          const float hb=(ovData[o00+2]*w00+ovData[o10+2]*w10+ovData[o01+2]*w01+ovData[o11+2]*w11);
+          dstRow[0]=static_cast<unsigned char>(int(dstRow[0]*ib+hr*blend+0.5f));
+          dstRow[1]=static_cast<unsigned char>(int(dstRow[1]*ib+hg*blend+0.5f));
+          dstRow[2]=static_cast<unsigned char>(int(dstRow[2]*ib+hb*blend+0.5f));
         }
       }
     }
@@ -2394,7 +2447,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
         void* a[]={&cw,&ch,&ofmt,&omips,&olin};
         Call(api.textureCtor,outTex.Get(),a);
       }
-      if(api.objectDestroy){try{void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}}
+      if(tex.Get()&&api.objectDestroy){try{void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}}
       tex=std::move(outTex);
     }
     if(api.textureName){
@@ -2711,7 +2764,7 @@ void DissolveFrame(double elapsed){
   }
   auto& b=material->second;auto& state=shape->second;
   try{
-   if(!RuntimeShapes::Alive(renderer)||b.renderer.Get()!=renderer){CancelDissolve(renderer);continue;}
+   if(b.renderer.Get()!=renderer||!RuntimeShapes::Alive(renderer)){CancelDissolve(renderer);continue;}
    if(!RuntimeControls::panel.modsHidden&&state.nativeEnabled&&b.dissolve&&b.dissolve->revision==generation&&
       (b.dissolve->rulesRevision==rulesRevision||RuntimeControls::DissolveProfileActive(b.dissolve->profile))&&
       state.authorVisible==b.dissolve->target&&

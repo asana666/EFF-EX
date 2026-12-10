@@ -1300,7 +1300,18 @@ class Window {
       else if(workProf.HasAnyActive()||!workProf.custom.empty())matCfg.perChar[selectedMatTarget]=std::move(workProf);
       else matCfg.perChar.erase(selectedMatTarget);
     }
-    if(topChanged||profChanged)CommitGlobalMaterials();
+    static bool pendingMatCommit=false;
+    static ULONGLONG lastMatCommitTick=0;
+    if(topChanged||profChanged)pendingMatCommit=true;
+    if(pendingMatCommit){
+      const ULONGLONG nowTick=GetTickCount64();
+      const bool dragging=ImGui::IsAnyItemActive()&&ImGui::IsMouseDown(0);
+      if(!dragging||firstEnableAlignSlot>=0||(nowTick-lastMatCommitTick)>=80){
+        CommitGlobalMaterials();
+        pendingMatCommit=false;
+        lastMatCommitTick=nowTick;
+      }
+    }
     if(firstEnableAlignSlot>=0)store.globalMaterials.RequestAutoAlignBelly(selectedMatTarget,firstEnableAlignSlot);
   }
   void CommitBodySculpt(bool immediateSave=false){

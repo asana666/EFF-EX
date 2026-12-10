@@ -873,7 +873,7 @@ void RefreshLiveRigs(bool includeSceneScan = false, std::vector<std::string>* un
 
   const auto add = [&](const Ref& ref, const std::string& path, bool preview) {
     auto root = ref.Get();
-    if (!Alive(root) || RuntimeCharacterScanner::IsNpcPath(path)) return;
+    if (!RuntimeCharacterScanner::IsRootActive(root) || RuntimeCharacterScanner::IsNpcPath(path)) return;
     std::string ch = RuntimeCharacterScanner::ResolveCharacterCodeDeep(root, path, false);
     if (ch.empty() || RuntimeCharacterScanner::IsExcludedNpc(root, path, ch)) return;
     auto it = live.find(root);
@@ -893,7 +893,7 @@ void RefreshLiveRigs(bool includeSceneScan = false, std::vector<std::string>* un
     }
   }
   for (const auto& [k, so] : RuntimeCharacterScanner::sceneOwners) {
-    if (Alive(so.root.Get()) && !so.character.empty() &&
+    if (RuntimeCharacterScanner::IsRootActive(so.root.Get()) && !so.character.empty() &&
         !RuntimeCharacterScanner::IsExcludedNpc(so.root.Get(), {}, so.character)) {
       auto it = live.find(so.root.Get());
       if (it == live.end()) live.emplace(so.root.Get(), OwnerMeta{so.root, so.character, so.isPreview});

@@ -701,9 +701,12 @@ class Window {
     }
   }
   void GlobalMaterialsView(){
-    if(!matCfgLoaded){
+    static uint64_t lastAlignSyncSeq=0;
+    const auto alignSnap=store.globalMaterials.ReadAutoAlignStatus();
+    if(!matCfgLoaded||alignSnap.first!=lastAlignSyncSeq){
       matCfg=store.globalMaterials.ReadConfig();
       matCfgLoaded=true;
+      lastAlignSyncSeq=alignSnap.first;
     }
     auto catalog=store.globalMaterials.ReadCatalog();
     if(!catalog)store.globalMaterials.RequestScan();
@@ -720,6 +723,7 @@ class Window {
     if(!selectedMatTarget.empty()&&charSeen.insert(selectedMatTarget).second)charList.push_back(selectedMatTarget);
 
     bool topChanged=false,profChanged=false;
+    int firstEnableAlignSlot=-1;
     if(ImGui::Checkbox(Localized(u8"启用材质覆写","Enable Material Overrides"),&matCfg.masterEnabled))topChanged=true;
     ImGui::SameLine();
     if(ImGui::Button(Localized(u8"扫描角色材质","Scan Live Shaders"))){
@@ -882,9 +886,24 @@ class Window {
         }
         ImGui::Separator();
         ImGui::TextDisabled("%s",Localized(u8"身体即时叠图：牛奶 / 涂鸦 / 自订 独立启用与参数","Body Live Overlay: Independent Milk / Graffiti / Custom"));
-        ImGui::TextColored({1.f,0.78f,0.35f,1.f},"%s",Localized(u8"提示：需要手动微调，很可能对不上","Note: Manual tuning required; likely will not align."));
-        auto drawBodyLayerControls=[&](const char* idTag,EiemGlobalMaterials::QuickStudio::BodyOverlayLayer& ly){
+        ImGui::TextColored({0.55f,0.92f,0.85f,1.f},"%s",Localized(u8"支持一键 3D 网格自动对准小腹，亦可手动微调（仅支持纯 EFF Mod）","Supports 3D Mesh Auto-Align Belly + manual tuning (Pure EFF Mod only)"));
+        auto drawBodyLayerControls=[&](const char* idTag,EiemGlobalMaterials::QuickStudio::BodyOverlayLayer& ly,int alignSlot){
           ImGui::PushID(idTag);
+          ImGui::PushStyleColor(ImGuiCol_Button,{0.16f,0.52f,0.68f,1.f});
+          const char* btnLabel=(alignSlot==1||alignSlot==2)
+              ?Localized(u8"一键自动对齐全身 (以小腹为基准)","Auto-Align Full Body (Belly Anchor)")
+              :Localized(u8"一键自动对准小腹 (3D 网格)","Auto-Align Belly (3D Mesh)");
+          if(ImGui::Button(btnLabel)){
+            store.globalMaterials.RequestAutoAlignBelly(selectedMatTarget,alignSlot);
+          }
+          ImGui::PopStyleColor();
+          {
+            auto [aseq,amsg]=store.globalMaterials.ReadAutoAlignStatus();
+            if(aseq>0&&!amsg.empty()&&store.globalMaterials.ReadAutoAlignStatusSlot()==alignSlot){
+              ImGui::SameLine();
+              ImGui::TextColored({0.55f,0.95f,0.75f,1.f},"%s",amsg.c_str());
+            }
+          }
           if(ImGui::SliderFloat(Localized(u8"叠图浓淡","Opacity"),&ly.alpha,0.05f,1.5f,"%.2f"))changed=true;
           if(ImGui::SliderFloat(Localized(u8"叠图缩放","Scale"),&ly.scale,0.05f,2.0f,"%.2f"))changed=true;
           if(ImGui::SliderFloat(Localized(u8"水平偏移 (OX)","Offset X"),&ly.offsetX,-0.50f,0.50f,"%.3f"))changed=true;
@@ -901,19 +920,19 @@ class Window {
           }
           ImGui::PopID();
         };
-        if(ImGui::Checkbox(Localized(u8"启用身体牛奶叠图###body-milk-en","Enable Body Milk Overlay###body-milk-en"),&q.bodyMilk.enabled))changed=true;
+        if(ImGui::Checkbox(Localized(u8"启用身体牛奶叠图###body-milk-en","Enable Body Milk Overlay###body-milk-en"),&q.bodyMilk.enabled)){changed=true;if(q.bodyMilk.enabled&&!q.bodyMilk.autoAligned&&std::fabs(q.bodyMilk.offsetX)<1e-4f&&std::fabs(q.bodyMilk.offsetY)<1e-4f)firstEnableAlignSlot=1;}
         if(q.bodyMilk.enabled){
           ImGui::Indent(12.f);
-          drawBodyLayerControls("body-milk",q.bodyMilk);
+          drawBodyLayerControls("body-milk",q.bodyMilk,1);
           ImGui::Unindent(12.f);
         }
-        if(ImGui::Checkbox(Localized(u8"启用身体涂鸦叠图###body-graf-en","Enable Body Graffiti Overlay###body-graf-en"),&q.bodyGraffiti.enabled))changed=true;
+        if(ImGui::Checkbox(Localized(u8"启用身体涂鸦叠图###body-graf-en","Enable Body Graffiti Overlay###body-graf-en"),&q.bodyGraffiti.enabled)){changed=true;if(q.bodyGraffiti.enabled&&!q.bodyGraffiti.autoAligned&&std::fabs(q.bodyGraffiti.offsetX)<1e-4f&&std::fabs(q.bodyGraffiti.offsetY)<1e-4f)firstEnableAlignSlot=2;}
         if(q.bodyGraffiti.enabled){
           ImGui::Indent(12.f);
-          drawBodyLayerControls("body-graf",q.bodyGraffiti);
+          drawBodyLayerControls("body-graf",q.bodyGraffiti,2);
           ImGui::Unindent(12.f);
         }
-        if(ImGui::Checkbox(Localized(u8"启用身体自订叠图###body-cust-en","Enable Body Custom Overlay###body-cust-en"),&q.bodyCustom.enabled))changed=true;
+        if(ImGui::Checkbox(Localized(u8"启用身体自订叠图###body-cust-en","Enable Body Custom Overlay###body-cust-en"),&q.bodyCustom.enabled)){changed=true;if(q.bodyCustom.enabled&&!q.bodyCustom.autoAligned&&std::fabs(q.bodyCustom.offsetX)<1e-4f&&std::fabs(q.bodyCustom.offsetY)<1e-4f)firstEnableAlignSlot=3;}
         if(q.bodyCustom.enabled){
           ImGui::Indent(12.f);
           char btexBuf[512]{};
@@ -945,7 +964,143 @@ class Window {
           if(ImGui::SmallButton(Localized(u8"清空###body-cust-clr","Clear###body-cust-clr"))){
             q.bodyCustomTex.clear();changed=true;
           }
-          drawBodyLayerControls("body-cust",q.bodyCustom);
+          drawBodyLayerControls("body-cust",q.bodyCustom,3);
+          ImGui::Unindent(12.f);
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::TextColored({0.98f,0.58f,0.92f,1.f},"%s",Localized(u8"身体纹身（仅支持纯 EFF Mod，不支持 EFMI 桥接）","Body Tattoo (Pure EFF Mod Only, No EFMI Bridge)"));
+        if(ImGui::Checkbox(Localized(u8"启用身体纹身###glow-tat-en","Enable Body Tattoo###glow-tat-en"),&q.glowEnabled)){changed=true;if(q.glowEnabled&&!q.glowAutoAligned&&std::fabs(q.glowOffsetX)<1e-4f&&std::fabs(q.glowOffsetY)<1e-4f)firstEnableAlignSlot=0;}
+        if(q.glowEnabled){
+          ImGui::Indent(12.f);
+          if(ImGui::Checkbox(Localized(u8"启用发光特效（HDR Bloom）###glow-emit-en","Enable Glow Effect (HDR Bloom)###glow-emit-en"),&q.glowEmit))changed=true;
+          if(!q.glowEmit){
+            ImGui::TextDisabled("%s",Localized(u8"当前：普通纹身模式（直接合成到 _BaseMap；仅支持纯 EFF Mod，不支持 EFMI 桥接）","Mode: Normal Tattoo (_BaseMap; pure EFF Mod only, no EFMI bridge)"));
+          }else{
+            ImGui::TextDisabled("%s",Localized(u8"当前：发光纹身模式（原生 _EmissionMap + HDR Bloom；仅支持纯 EFF Mod，不支持 EFMI 桥接）","Mode: Glow Tattoo (_EmissionMap + HDR Bloom; pure EFF Mod only, no EFMI bridge)"));
+          }
+          ImGui::TextDisabled("%s",Localized(u8"纹样选择（每张独立记忆位置/大小/配色）","Pattern (per-pattern transform & color memory)"));
+          for(int pid=1;pid<=11;++pid){
+            if(pid>1&&pid!=7)ImGui::SameLine();
+            const bool sel=(q.glowPattern==pid);
+            if(sel)ImGui::PushStyleColor(ImGuiCol_Button,{0.78f,0.22f,0.62f,1.f});
+            char lbl[16];
+            std::snprintf(lbl,sizeof(lbl),"#%d###gtp%d",pid,pid);
+            if(ImGui::SmallButton(lbl)){
+              q.SwitchGlowPattern(pid);
+              changed=true;
+            }
+            if(sel)ImGui::PopStyleColor();
+          }
+          ImGui::SameLine();
+          {
+            const bool sel=(q.glowPattern==0);
+            if(sel)ImGui::PushStyleColor(ImGuiCol_Button,{0.78f,0.22f,0.62f,1.f});
+            if(ImGui::SmallButton(Localized(u8"自订###gtp0","Custom###gtp0"))){
+              q.SwitchGlowPattern(0);
+              changed=true;
+            }
+            if(sel)ImGui::PopStyleColor();
+          }
+          if(q.glowPattern==0){
+            char gtexBuf[512]{};
+            std::strncpy(gtexBuf,q.glowCustomTex.c_str(),sizeof(gtexBuf)-1);
+            ImGui::SetNextItemWidth(-120.f);
+            if(ImGui::InputTextWithHint("##glow-cust-tex",Localized(u8"选择本地透明 .png 发光纹样","Select local transparent .png tattoo"),gtexBuf,sizeof(gtexBuf))){
+              q.glowCustomTex=gtexBuf;changed=true;
+            }
+            ImGui::SameLine();
+            if(ImGui::Button(Localized(u8"浏览...###glow-cust-browse","Browse...###glow-cust-browse"))){
+              wchar_t fileBuf[MAX_PATH]{};
+              OPENFILENAMEW ofn{};
+              ofn.lStructSize=sizeof(ofn);
+              ofn.hwndOwner=hwnd;
+              ofn.lpstrFilter=L"PNG Images (*.png)\0*.png\0All Files (*.*)\0*.*\0";
+              ofn.lpstrFile=fileBuf;
+              ofn.nMaxFile=MAX_PATH;
+              ofn.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+              if(GetOpenFileNameW(&ofn)){
+                int ulen=WideCharToMultiByte(CP_UTF8,0,fileBuf,-1,nullptr,0,nullptr,nullptr);
+                if(ulen>1){
+                  std::string u8(size_t(ulen-1),'\0');
+                  WideCharToMultiByte(CP_UTF8,0,fileBuf,-1,u8.data(),ulen,nullptr,nullptr);
+                  q.glowCustomTex=std::move(u8);changed=true;
+                }
+              }
+            }
+            ImGui::SameLine();
+            if(ImGui::SmallButton(Localized(u8"清空###glow-cust-clr","Clear###glow-cust-clr"))){
+              q.glowCustomTex.clear();changed=true;
+            }
+          }
+          if(q.glowEmit){
+            const char* animLabels[3]={
+              Localized(u8"平滑呼吸光 (Smoothstep)","Smoothstep Breath"),
+              Localized(u8"极光流光变色 (Aurora)","Aurora Rainbow"),
+              Localized(u8"恒亮 (Steady)","Steady Glow")
+            };
+            if(ImGui::Combo(Localized(u8"动态光效模式###gt-anim","Animation Mode###gt-anim"),&q.glowAnimMode,animLabels,3))changed=true;
+            if(q.glowAnimMode!=2){
+              if(ImGui::SliderFloat(Localized(u8"呼吸/流光速度###gt-spd","Anim Speed (Hz)###gt-spd"),&q.glowSpeed,0.10f,2.50f,"%.2f"))changed=true;
+              if(ImGui::SliderFloat(Localized(u8"呼吸低谷亮度比###gt-min","Valley Ratio###gt-min"),&q.glowMinRatio,0.15f,1.00f,"%.2f"))changed=true;
+            }
+            if(ImGui::SliderFloat(Localized(u8"HDR 发光强度 (Bloom)###gt-bri","HDR Brightness (Bloom)###gt-bri"),&q.glowBrightness,0.30f,10.0f,"%.2f"))changed=true;
+            if(ImGui::Checkbox(Localized(u8"B2 霓虹白热内核 + 暗墨防灰###gt-nc","B2 Neon White-Hot Core###gt-nc"),&q.glowNeonCore))changed=true;
+          }
+
+          if(!q.glowEmit||q.glowAnimMode!=1){
+            if(ImGui::Checkbox(Localized(u8"自定义霓虹染光（取消则原色还原）###gt-tint","Custom Neon Tint (off = Original)###gt-tint"),&q.glowUseTint))changed=true;
+            if(q.glowUseTint){
+              struct Swatch { const char* name; float r,g,b; };
+              static constexpr Swatch kSwatches[]={
+                {"Pink",1.00f,0.18f,0.72f},
+                {"Orchid",0.76f,0.22f,1.00f},
+                {"Crimson",1.00f,0.10f,0.18f},
+                {"Gold",1.00f,0.78f,0.16f},
+                {"Cyan",0.12f,0.92f,1.00f},
+                {"Azure",0.18f,0.45f,1.00f},
+                {"Emerald",0.16f,1.00f,0.48f},
+                {"WhitePink",1.00f,0.72f,0.90f}
+              };
+              for(int si=0;si<8;++si){
+                if(si>0)ImGui::SameLine();
+                ImGui::PushID(si);
+                if(ImGui::ColorButton(kSwatches[si].name,{kSwatches[si].r,kSwatches[si].g,kSwatches[si].b,1.f},0,{22.f,22.f})){
+                  q.glowColor={kSwatches[si].r,kSwatches[si].g,kSwatches[si].b};
+                  changed=true;
+                }
+                ImGui::PopID();
+              }
+              if(ImGui::ColorEdit3(Localized(u8"调色盘###gt-col","Color Palette###gt-col"),q.glowColor.data()))changed=true;
+            }
+          }
+
+          ImGui::PushStyleColor(ImGuiCol_Button,{0.16f,0.52f,0.68f,1.f});
+          if(ImGui::Button(Localized(u8"一键自动对准小腹 (3D 网格)###gt-auto-align","Auto-Align Belly (3D Mesh)###gt-auto-align"))){
+            store.globalMaterials.RequestAutoAlignBelly(selectedMatTarget,0);
+          }
+          ImGui::PopStyleColor();
+          {
+            auto [aseq,amsg]=store.globalMaterials.ReadAutoAlignStatus();
+            if(aseq>0&&!amsg.empty()&&store.globalMaterials.ReadAutoAlignStatusSlot()==0){
+              ImGui::SameLine();
+              ImGui::TextColored({0.55f,0.95f,0.75f,1.f},"%s",amsg.c_str());
+            }
+          }
+          if(ImGui::SliderFloat(Localized(u8"水平偏移 (OX)###gt-ox","Offset X###gt-ox"),&q.glowOffsetX,-0.50f,0.50f,"%.3f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"垂直偏移 (OY)###gt-oy","Offset Y###gt-oy"),&q.glowOffsetY,-0.50f,0.50f,"%.3f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"纹样缩放 (Scale)###gt-sc","Scale###gt-sc"),&q.glowScale,0.03f,1.20f,"%.3f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"纵横比去畸变 (Aspect)###gt-asp","Aspect Ratio###gt-asp"),&q.glowAspect,0.35f,2.50f,"%.2f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"旋转角度###gt-rot","Rotate (°)###gt-rot"),&q.glowRotate,-180.f,180.f,"%.1f"))changed=true;
+          if(ImGui::Checkbox(Localized(u8"垂直翻转###gt-flip","Flip Y###gt-flip"),&q.glowFlipY))changed=true;
+          ImGui::SameLine();
+          if(ImGui::SmallButton(Localized(u8"重置发光纹身###gt-rst","Reset Glow Tattoo###gt-rst"))){
+            q.glowScale=0.22f;q.glowAspect=1.0f;q.glowOffsetX=0.f;q.glowOffsetY=0.f;
+            q.glowRotate=0.f;q.glowFlipY=false;q.glowBrightness=3.2f;q.glowMinRatio=0.45f;
+            q.glowSpeed=0.65f;q.glowAnimMode=0;q.glowUseTint=false;q.glowNeonCore=true;
+            changed=true;
+          }
+          if(changed)q.SaveCurrentGlowToSlot();
           ImGui::Unindent(12.f);
         }
         ImGui::EndTabItem();
@@ -1146,6 +1301,7 @@ class Window {
       else matCfg.perChar.erase(selectedMatTarget);
     }
     if(topChanged||profChanged)CommitGlobalMaterials();
+    if(firstEnableAlignSlot>=0)store.globalMaterials.RequestAutoAlignBelly(selectedMatTarget,firstEnableAlignSlot);
   }
   void CommitBodySculpt(bool immediateSave=false){
     store.bodySculpt.WriteConfig(bodyCfg);

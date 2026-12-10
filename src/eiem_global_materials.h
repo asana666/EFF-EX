@@ -84,6 +84,7 @@ struct QuickStudio {
     float rotate = 0.0f;
     bool flipY = false;
     bool tile = false;
+    bool autoAligned = false;
   };
   BodyOverlayLayer bodyMilk;
   BodyOverlayLayer bodyGraffiti;
@@ -91,7 +92,76 @@ struct QuickStudio {
   std::string bodyCustomTex;
 
   bool HasActiveBodyOverlay() const noexcept {
-    return bodyMilk.enabled || bodyGraffiti.enabled || (bodyCustom.enabled && !bodyCustomTex.empty());
+    return bodyMilk.enabled || bodyGraffiti.enabled || (bodyCustom.enabled && !bodyCustomTex.empty()) ||
+           (glowEnabled && (glowPattern > 0 || !glowCustomTex.empty()));
+  }
+
+  // Native Glow Tattoo (_EmissionMap + _EMISSION keyword + HDR Bloom)
+  struct GlowTattooSlot {
+    float scale = 0.22f;
+    float aspect = 1.0f;
+    float offsetX = 0.0f;
+    float offsetY = 0.0f;
+    float rotate = 0.0f;
+    bool flipY = false;
+    bool useTint = false;
+    std::array<float, 3> color{1.0f, 0.25f, 0.78f};
+    float brightness = 3.2f;
+    int animMode = 0; // 0=Smoothstep Breath, 1=Aurora HSV, 2=Steady
+  };
+  bool glowEnabled = false;
+  bool glowEmit = false;
+  int glowPattern = 1; // 1..11 built-in templates, 0=custom file
+  std::string glowCustomTex;
+  int glowAnimMode = 0; // 0=Smoothstep, 1=Aurora, 2=Steady
+  float glowSpeed = 0.65f;
+  float glowBrightness = 3.2f;
+  float glowMinRatio = 0.45f;
+  bool glowUseTint = false;
+  std::array<float, 3> glowColor{1.0f, 0.25f, 0.78f};
+  float glowScale = 0.22f;
+  float glowAspect = 1.0f;
+  float glowOffsetX = 0.0f;
+  float glowOffsetY = 0.0f;
+  float glowRotate = 0.0f;
+  bool glowFlipY = false;
+  bool glowNeonCore = true;
+  bool glowAutoAligned = false;
+  std::map<int, GlowTattooSlot> glowPerPattern;
+
+  void SaveCurrentGlowToSlot() {
+    GlowTattooSlot sl;
+    sl.scale = glowScale;
+    sl.aspect = glowAspect;
+    sl.offsetX = glowOffsetX;
+    sl.offsetY = glowOffsetY;
+    sl.rotate = glowRotate;
+    sl.flipY = glowFlipY;
+    sl.useTint = glowUseTint;
+    sl.color = glowColor;
+    sl.brightness = glowBrightness;
+    sl.animMode = glowAnimMode;
+    glowPerPattern[glowPattern] = sl;
+  }
+
+  void SwitchGlowPattern(int newPat) {
+    if (newPat == glowPattern) return;
+    SaveCurrentGlowToSlot();
+    glowPattern = newPat;
+    auto it = glowPerPattern.find(newPat);
+    if (it != glowPerPattern.end()) {
+      const auto& sl = it->second;
+      glowScale = sl.scale;
+      glowAspect = sl.aspect;
+      glowOffsetX = sl.offsetX;
+      glowOffsetY = sl.offsetY;
+      glowRotate = sl.rotate;
+      glowFlipY = sl.flipY;
+      glowUseTint = sl.useTint;
+      glowColor = sl.color;
+      glowBrightness = sl.brightness;
+      glowAnimMode = sl.animMode;
+    }
   }
 
   // Outline
@@ -140,7 +210,7 @@ struct Profile {
   std::vector<CustomOverride> custom;
 
   bool HasAnyActive() const {
-    if (quick.skinEnabled || quick.skinShadowEnabled || quick.skinGlossEnabled || quick.bodyMilk.enabled || quick.bodyGraffiti.enabled || quick.bodyCustom.enabled ||
+    if (quick.skinEnabled || quick.skinShadowEnabled || quick.skinGlossEnabled || quick.bodyMilk.enabled || quick.bodyGraffiti.enabled || quick.bodyCustom.enabled || quick.glowEnabled ||
         quick.outlineEnabled || quick.hairEnabled || quick.hairOverlayEnabled || quick.eyeEnabled) {
       return true;
     }
@@ -500,8 +570,71 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
       appendLayer("bc", q.bodyCustom);
       os << "&tex=" << q.bodyCustomTex;
     }
+    if (q.glowEnabled && (q.glowPattern > 0 || !q.glowCustomTex.empty())) {
+      os << "&btat=1"
+         << "&bt_pat=" << std::clamp(q.glowPattern, 0, 11)
+         << "&bt_s=" << std::clamp(q.glowScale, 0.03f, 2.0f)
+         << "&bt_asp=" << std::clamp(q.glowAspect, 0.35f, 2.5f)
+         << "&bt_ox=" << std::clamp(q.glowOffsetX, -0.50f, 0.50f)
+         << "&bt_oy=" << std::clamp(q.glowOffsetY, -0.50f, 0.50f)
+         << "&bt_r=" << std::clamp(q.glowRotate, -180.f, 180.f)
+         << "&bt_f=" << (q.glowFlipY ? 1 : 0)
+         << "&bt_ut=" << (q.glowUseTint ? 1 : 0)
+         << "&bt_cr=" << std::clamp(q.glowColor[0], 0.f, 1.f)
+         << "&bt_cg=" << std::clamp(q.glowColor[1], 0.f, 1.f)
+         << "&bt_cb=" << std::clamp(q.glowColor[2], 0.f, 1.f);
+      if (q.glowPattern == 0 && !q.glowCustomTex.empty()) {
+        os << "&bttex=" << q.glowCustomTex;
+      }
+    }
     r.texturePath = os.str();
     out.push_back(std::move(r));
+  }
+
+  if (q.glowEnabled && q.glowEmit && (q.glowPattern > 0 || !q.glowCustomTex.empty())) {
+    const std::string sh = q.skinShader.empty() ? "HGRP/CharacterNPR_Skin" : q.skinShader;
+    auto pushGlow = [&](const std::string& prop, MO::Kind kind, std::array<float, 4> val, const std::string& tex = {}) {
+      MO r;
+      r.shader = sh;
+      r.property = prop;
+      r.character = character;
+      r.characterOnly = true;
+      r.excludeFace = true;
+      r.kind = kind;
+      r.op = MO::Set;
+      r.values = val;
+      r.texturePath = tex;
+      out.push_back(std::move(r));
+    };
+    std::ostringstream gs;
+    gs.imbue(std::locale::classic());
+    gs << std::fixed << std::setprecision(4)
+       << "procedural:glow_tattoo?pat=" << std::clamp(q.glowPattern, 0, 11)
+       << "&s=" << std::clamp(q.glowScale, 0.03f, 2.0f)
+       << "&asp=" << std::clamp(q.glowAspect, 0.35f, 2.5f)
+       << "&ox=" << std::clamp(q.glowOffsetX, -0.50f, 0.50f)
+       << "&oy=" << std::clamp(q.glowOffsetY, -0.50f, 0.50f)
+       << "&r=" << std::clamp(q.glowRotate, -180.f, 180.f)
+       << "&f=" << (q.glowFlipY ? 1 : 0)
+       << "&nc=" << (q.glowNeonCore ? 1 : 0);
+    if (q.glowPattern == 0 && !q.glowCustomTex.empty()) {
+      gs << "&tex=" << q.glowCustomTex;
+    }
+    const float br = std::clamp(q.glowBrightness, 0.2f, 12.0f);
+    const std::array<float, 4> col = q.glowUseTint
+        ? std::array<float, 4>{q.glowColor[0], q.glowColor[1], q.glowColor[2], 1.f}
+        : std::array<float, 4>{1.f, 1.f, 1.f, 1.f};
+    pushGlow("_UseEmission", MO::Float, {1.f, 0.f, 0.f, 0.f});
+    pushGlow("_EMISSION", MO::Keyword, {1.f, 0.f, 0.f, 0.f});
+    pushGlow("_USE_EMISSION", MO::Keyword, {1.f, 0.f, 0.f, 0.f});
+    pushGlow("_EMISSION_ON", MO::Keyword, {1.f, 0.f, 0.f, 0.f});
+    pushGlow("_USEEMISSION_ON", MO::Keyword, {1.f, 0.f, 0.f, 0.f});
+    pushGlow("_EnableCharacterVFX", MO::Float, {0.f, 0.f, 0.f, 0.f});
+    pushGlow("_EmissionAlphaBrightBreath", MO::Float, {0.f, 0.f, 0.f, 0.f});
+    pushGlow("_EmissionMapUVSpeed", MO::Vector, {0.f, 0.f, 0.f, 0.f});
+    pushGlow("_EmissionColor", MO::Color, col);
+    pushGlow("_EmissionBrightness", MO::Float, {br, 0.f, 0.f, 0.f});
+    pushGlow("_EmissionMap", MO::Texture, {0.f, 0.f, 0.f, 0.f}, gs.str());
   }
 
   // 3. Hair
@@ -668,6 +801,7 @@ inline void ParseProfileField(Profile& prof, const std::string& sub, CustomOverr
     else if (key == "body_milk_rot") q.bodyMilk.rotate = std::clamp(ParseFloat(val, q.bodyMilk.rotate), -180.f, 180.f);
     else if (key == "body_milk_flip") q.bodyMilk.flipY = ParseBool(val, q.bodyMilk.flipY);
     else if (key == "body_milk_tile") q.bodyMilk.tile = ParseBool(val, q.bodyMilk.tile);
+    else if (key == "body_milk_auto_aligned") q.bodyMilk.autoAligned = ParseBool(val, q.bodyMilk.autoAligned);
     else if (key == "body_graf_enabled") q.bodyGraffiti.enabled = ParseBool(val, q.bodyGraffiti.enabled);
     else if (key == "body_graf_alpha") q.bodyGraffiti.alpha = std::clamp(ParseFloat(val, q.bodyGraffiti.alpha), 0.05f, 1.5f);
     else if (key == "body_graf_scale") q.bodyGraffiti.scale = std::clamp(ParseFloat(val, q.bodyGraffiti.scale), 0.05f, 2.0f);
@@ -676,8 +810,51 @@ inline void ParseProfileField(Profile& prof, const std::string& sub, CustomOverr
     else if (key == "body_graf_rot") q.bodyGraffiti.rotate = std::clamp(ParseFloat(val, q.bodyGraffiti.rotate), -180.f, 180.f);
     else if (key == "body_graf_flip") q.bodyGraffiti.flipY = ParseBool(val, q.bodyGraffiti.flipY);
     else if (key == "body_graf_tile") q.bodyGraffiti.tile = ParseBool(val, q.bodyGraffiti.tile);
+    else if (key == "body_graf_auto_aligned") q.bodyGraffiti.autoAligned = ParseBool(val, q.bodyGraffiti.autoAligned);
     else if (key == "body_custom_enabled") q.bodyCustom.enabled = ParseBool(val, q.bodyCustom.enabled);
+    else if (key == "body_custom_auto_aligned") q.bodyCustom.autoAligned = ParseBool(val, q.bodyCustom.autoAligned);
     else if (key == "body_custom_tex" || key == "body_overlay_tex") q.bodyCustomTex = val;
+    else if (key == "glow_enabled") q.glowEnabled = ParseBool(val, q.glowEnabled);
+      else if (key == "glow_emit") q.glowEmit = ParseBool(val, q.glowEmit);
+    else if (key == "glow_pattern") q.glowPattern = std::clamp(int(std::lround(ParseFloat(val, float(q.glowPattern)))), 0, 11);
+    else if (key == "glow_custom_tex") q.glowCustomTex = val;
+    else if (key == "glow_anim_mode") q.glowAnimMode = std::clamp(int(std::lround(ParseFloat(val, float(q.glowAnimMode)))), 0, 2);
+    else if (key == "glow_speed") q.glowSpeed = ParseFloat(val, q.glowSpeed);
+    else if (key == "glow_brightness") q.glowBrightness = ParseFloat(val, q.glowBrightness);
+    else if (key == "glow_min_ratio") q.glowMinRatio = ParseFloat(val, q.glowMinRatio);
+    else if (key == "glow_use_tint") q.glowUseTint = ParseBool(val, q.glowUseTint);
+    else if (key == "glow_color") q.glowColor = ParseVec3(val, q.glowColor);
+    else if (key == "glow_scale") q.glowScale = ParseFloat(val, q.glowScale);
+    else if (key == "glow_aspect") q.glowAspect = ParseFloat(val, q.glowAspect);
+    else if (key == "glow_ox") q.glowOffsetX = ParseFloat(val, q.glowOffsetX);
+    else if (key == "glow_oy") q.glowOffsetY = ParseFloat(val, q.glowOffsetY);
+    else if (key == "glow_rot") q.glowRotate = ParseFloat(val, q.glowRotate);
+    else if (key == "glow_flip") q.glowFlipY = ParseBool(val, q.glowFlipY);
+    else if (key == "glow_neon_core") q.glowNeonCore = ParseBool(val, q.glowNeonCore);
+    else if (key == "glow_auto_aligned") q.glowAutoAligned = ParseBool(val, q.glowAutoAligned);
+    else if (key.rfind("glow_slot_", 0) == 0) {
+      int pid = int(std::lround(ParseFloat(key.substr(10), -1.f)));
+      if (pid >= 0 && pid <= 11) {
+        std::istringstream ss(val);
+        std::string it;
+        std::vector<std::string> parts;
+        while (std::getline(ss, it, ',')) parts.push_back(TrimLine(it));
+        if (parts.size() >= 12) {
+          QuickStudio::GlowTattooSlot sl;
+          sl.scale = ParseFloat(parts[0], sl.scale);
+          sl.aspect = ParseFloat(parts[1], sl.aspect);
+          sl.offsetX = ParseFloat(parts[2], sl.offsetX);
+          sl.offsetY = ParseFloat(parts[3], sl.offsetY);
+          sl.rotate = ParseFloat(parts[4], sl.rotate);
+          sl.flipY = ParseBool(parts[5], sl.flipY);
+          sl.useTint = ParseBool(parts[6], sl.useTint);
+          sl.color = {ParseFloat(parts[7], 1.f), ParseFloat(parts[8], 0.25f), ParseFloat(parts[9], 0.78f)};
+          sl.brightness = ParseFloat(parts[10], sl.brightness);
+          sl.animMode = std::clamp(int(std::lround(ParseFloat(parts[11], 0.f))), 0, 2);
+          q.glowPerPattern[pid] = sl;
+        }
+      }
+    }
     else if (key == "body_custom_alpha") q.bodyCustom.alpha = std::clamp(ParseFloat(val, q.bodyCustom.alpha), 0.05f, 1.5f);
     else if (key == "body_custom_scale") q.bodyCustom.scale = std::clamp(ParseFloat(val, q.bodyCustom.scale), 0.05f, 2.0f);
     else if (key == "body_custom_ox") q.bodyCustom.offsetX = std::clamp(ParseFloat(val, q.bodyCustom.offsetX), -0.50f, 0.50f);
@@ -818,11 +995,38 @@ inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, c
     ss << pfx << "_rot=" << ly.rotate << "\n";
     ss << pfx << "_flip=" << (ly.flipY ? "true" : "false") << "\n";
     ss << pfx << "_tile=" << (ly.tile ? "true" : "false") << "\n";
+    ss << pfx << "_auto_aligned=" << (ly.autoAligned ? "true" : "false") << "\n";
   };
   writeBodyLayer("body_milk", q.bodyMilk);
   writeBodyLayer("body_graf", q.bodyGraffiti);
   writeBodyLayer("body_custom", q.bodyCustom);
-  ss << "body_custom_tex=" << q.bodyCustomTex << "\n\n";
+  ss << "body_custom_tex=" << q.bodyCustomTex << "\n";
+  ss << "glow_enabled=" << (q.glowEnabled ? "true" : "false") << "\n";
+    ss << "glow_emit=" << (q.glowEmit ? "true" : "false") << "\n";
+  ss << "glow_pattern=" << q.glowPattern << "\n";
+  ss << "glow_custom_tex=" << q.glowCustomTex << "\n";
+  ss << "glow_anim_mode=" << q.glowAnimMode << "\n";
+  ss << "glow_speed=" << q.glowSpeed << "\n";
+  ss << "glow_brightness=" << q.glowBrightness << "\n";
+  ss << "glow_min_ratio=" << q.glowMinRatio << "\n";
+  ss << "glow_use_tint=" << (q.glowUseTint ? "true" : "false") << "\n";
+  ss << "glow_color=" << q.glowColor[0] << "," << q.glowColor[1] << "," << q.glowColor[2] << "\n";
+  ss << "glow_scale=" << q.glowScale << "\n";
+  ss << "glow_aspect=" << q.glowAspect << "\n";
+  ss << "glow_ox=" << q.glowOffsetX << "\n";
+  ss << "glow_oy=" << q.glowOffsetY << "\n";
+  ss << "glow_rot=" << q.glowRotate << "\n";
+  ss << "glow_flip=" << (q.glowFlipY ? "true" : "false") << "\n";
+  ss << "glow_neon_core=" << (q.glowNeonCore ? "true" : "false") << "\n";
+  ss << "glow_auto_aligned=" << (q.glowAutoAligned ? "true" : "false") << "\n";
+  for (const auto& [pid, sl] : q.glowPerPattern) {
+    ss << "glow_slot_" << pid << "="
+       << sl.scale << "," << sl.aspect << "," << sl.offsetX << "," << sl.offsetY << ","
+       << sl.rotate << "," << (sl.flipY ? 1 : 0) << "," << (sl.useTint ? 1 : 0) << ","
+       << sl.color[0] << "," << sl.color[1] << "," << sl.color[2] << ","
+       << sl.brightness << "," << sl.animMode << "\n";
+  }
+  ss << "\n";
 
   ss << "[" << prefix << "Outline]\n";
   ss << "enabled=" << (q.outlineEnabled ? "true" : "false") << "\n";
@@ -890,6 +1094,7 @@ inline bool SaveConfigFile(const std::filesystem::path& path, const Config& cfg)
     if (charId.empty() || !prof.HasAnyActive() && prof.custom.empty()) continue;
     WriteProfileIni(ss, "Char." + charId + ".", prof);
   }
+
   const auto text = ss.str();
   auto tmp = path;
   tmp += ".tmp";
@@ -967,6 +1172,46 @@ public:
   }
   void RequestScan() noexcept {
     scanRequested.store(true, std::memory_order_release);
+  }
+
+  // Step 3: 3D SkinnedMeshRenderer belly/navel UV auto-alignment request
+  // targetSlot: 0=glow tattoo, 1=bodyMilk, 2=bodyGraffiti, 3=bodyCustom
+  std::atomic<bool> autoAlignRequested{false};
+  std::string autoAlignTargetChar;
+  int autoAlignTargetSlot = 0;
+  std::string autoAlignStatus;
+  int autoAlignStatusSlot = 0;
+  uint64_t autoAlignStatusSeq = 0;
+
+  void RequestAutoAlignBelly(const std::string& charId, int slot = 0) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      autoAlignTargetChar = charId;
+      autoAlignTargetSlot = slot;
+    }
+    autoAlignRequested.store(true, std::memory_order_release);
+  }
+  std::pair<std::string, int> TakeAutoAlignRequest() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return {autoAlignTargetChar, autoAlignTargetSlot};
+  }
+  std::string TakeAutoAlignTarget() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return autoAlignTargetChar;
+  }
+  void SetAutoAlignStatus(std::string msg, int slot = 0) {
+    std::lock_guard<std::mutex> lock(mutex);
+    autoAlignStatus = std::move(msg);
+    autoAlignStatusSlot = slot;
+    ++autoAlignStatusSeq;
+  }
+  std::pair<uint64_t, std::string> ReadAutoAlignStatus() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return {autoAlignStatusSeq, autoAlignStatus};
+  }
+  int ReadAutoAlignStatusSlot() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return autoAlignStatusSlot;
   }
 };
 

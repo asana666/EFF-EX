@@ -106,7 +106,13 @@ inline Value ApplyMesh(const Type& type, const Value& source, const Resource& re
   }
   // Shape capture snapshots use public CPU readback. Keep authored channels
   // intact; readability does not change shape count or the skinning layout.
-  if (runtimeShapes) SetInteger(type, Child(type, result, "m_IsReadable"), 1);
+  bool isBodyMesh = false;
+  {
+    std::string lowerName = name;
+    for (char& c : lowerName) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    isBodyMesh = (lowerName.find("body") != std::string::npos);
+  }
+  if (runtimeShapes || isBodyMesh) SetInteger(type, Child(type, result, "m_IsReadable"), 1);
   auto& stream = Child(type, result, "m_StreamData");
   Require(Integer(Child(type, stream, "offset")) == 0 &&
               Integer(Child(type, stream, "size")) == 0 &&

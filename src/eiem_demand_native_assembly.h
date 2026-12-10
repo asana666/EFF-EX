@@ -191,6 +191,20 @@ inline Carrier StageCarrier(EiemNativeEditTransaction::Member& transaction,R::Re
           SetString(type,marker,RuntimePartName(author.package,part,target.first));
           overrides.emplace("m_Name",std::move(marker));
         }
+        {
+          std::string lowerAsset=target.first.asset;
+          for(char& c:lowerAsset)if(c>='A'&&c<='Z')c=char(c-'A'+'a');
+          if(lowerAsset.find("body")!=std::string::npos){
+            auto rNode=std::find_if(type.nodes[0].children.begin(),type.nodes[0].children.end(),
+                                    [&](size_t n){return type.nodes[n].name=="m_IsReadable";});
+            if(rNode!=type.nodes[0].children.end()){
+              fields.erase("m_IsReadable");
+              auto readableVal=EmptyValue(type,*rNode);
+              SetInteger(type,readableVal,1);
+              overrides.emplace("m_IsReadable",std::move(readableVal));
+            }
+          }
+        }
         auto payload=G::Compose(reader,memberIndex,layout,asset.pathId,mesh->object,fields,overrides);
         id=replacesSource?asset.pathId:AllocateMeshId(member.name,author.package,target.first,part);
         if(replacesSource){

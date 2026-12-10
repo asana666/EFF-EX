@@ -32,7 +32,7 @@ struct DissolveRule {
   std::string id;
 };
 struct MaterialOverride {
-  enum Kind { Float, Color, Vector, Texture };
+  enum Kind { Float, Color, Vector, Texture, Keyword };
   enum Op { Set, Multiply, Add, HsvShift };
   std::string shader,mesh,path,property,texturePath,character;
   Kind kind=Float;
@@ -40,9 +40,10 @@ struct MaterialOverride {
   std::array<float,4> values{};
   uint8_t componentMask=0;
   bool characterOnly=false;
+  bool excludeFace=false;
   bool operator==(const MaterialOverride& other) const {
-    return std::tie(shader,mesh,path,property,texturePath,character,kind,op,values,componentMask,characterOnly)==
-      std::tie(other.shader,other.mesh,other.path,other.property,other.texturePath,other.character,other.kind,other.op,other.values,other.componentMask,other.characterOnly);
+    return std::tie(shader,mesh,path,property,texturePath,character,kind,op,values,componentMask,characterOnly,excludeFace)==
+      std::tie(other.shader,other.mesh,other.path,other.property,other.texturePath,other.character,other.kind,other.op,other.values,other.componentMask,other.characterOnly,other.excludeFace);
   }
 };
 struct GlobalMaterialRule {

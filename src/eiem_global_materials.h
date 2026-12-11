@@ -1,4 +1,5 @@
 #pragma once
+#include "eiem_character_mods.h"
 #include "eiem_efmi_bridge.h"
 #include "eiem_control_render_rules.h"
 #include "eiem_file_io.h"
@@ -281,36 +282,9 @@ inline std::string ExtractModelStemCode(const std::string& text) {
 }
 
 inline const char* KnownCharacterZhName(const std::string& code) {
-  static const std::pair<const char*, const char*> kMap[] = {
-    {"endminf", u8"女管理员"},
-    {"endminm", u8"男管理员"},
-    {"pelica", u8"佩丽卡"},
-    {"chen", u8"陈千语"},
-    {"wulfa", u8"狼卫"},
-    {"wolfgd", u8"狼卫"},
-    {"seraph", u8"赛希"},
-    {"xaihi", u8"赛希"},
-    {"aglina", u8"洁尔佩塔"},
-    {"avywen", u8"艾维文娜"},
-    {"aurora", u8"昼雪"},
-    {"lifeng", u8"黎风"},
-    {"laevat", u8"莱万汀"},
-    {"yvonne", u8"伊冯"},
-    {"dapan", u8"大潘"},
-    {"bounda", u8"余烬"},
-    {"ember", u8"余烬"},
-    {"antal", u8"安塔尔"},
-    {"lastrite", u8"别礼"},
-    {"tangtang", u8"汤汤"},
-    {"zhuangfy", u8"庄方宜"},
-    {"lizhiyan", u8"李芷妍"},
-    {"liino", u8"里诺"},
-    {"jsspsi", u8"巳/祀"},
-    {"minghe", u8"明赫"},
-  };
-  for (const auto& [k, v] : kMap) {
-    if (code == k) return v;
-  }
+  if (const char* name = EiemCharacterMods::KnownOperatorName(code, false)) return name;
+  if (code == "xaihi") return EiemCharacterMods::KnownOperatorName("seraph", false);
+  if (code == "ember") return EiemCharacterMods::KnownOperatorName("azrila", false);
   return nullptr;
 }
 

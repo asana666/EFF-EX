@@ -515,21 +515,8 @@ void Frame() noexcept {
               m.trsApplied = false;
               ApplyLocalTrs(clone, m, rule.position, rule.rotation, rule.scale);
               FollowGameCloneLayer(m, rootPtr);
-              if (rig.isPreview && Native::api.renderInUI && Native::api.setRenderInUI && Native::api.particleRendererType.Get()) {
-                try {
-                  auto psList = Native::Particles(clone);
-                  for (const auto& ps : psList) {
-                    if (!Alive(ps.Get())) continue;
-                    void* la[] = {Native::api.particleRendererType.Get()};
-                    auto pr = Ref::Make(Call(Native::api.getComponent, ps.Get(), la), false);
-                    if (Alive(pr.Get())) {
-                      unsigned char en = 1;
-                      void* sa[] = {&en};
-                      Call(Native::api.setRenderInUI, pr.Get(), sa);
-                    }
-                  }
-                } catch (...) {}
-              }
+              // v2.0.27: 3D UIModel cameras (CharUI layer 13) reject m_RenderInUI == 1;
+              // preserve authored renderInUI flag and follow the owner GameObject layer.
               Native::Active(clone, true);
               mountedStateChanged = true;
               Log("[GLOBAL-ATTACH-MOUNT] source=%s char=%s bone=%s preview=%d",

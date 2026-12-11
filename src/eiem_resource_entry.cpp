@@ -233,7 +233,7 @@ bool DetailLog(std::string_view format) {
   const auto tag = format.substr(1, end - 1);
   // These describe successful inner steps. Keep outcomes, routing failures,
   // and reload transitions visible at the default level.
-  return tag == "ENTRY-HELPER" || tag == "CONTROL-RUNTIME-KEY" ||
+  return tag == "ENTRY-HELPER" || tag == "CONTROL-RUNTIME-KEY" || tag == "CONTROL-RUNTIME-VISIBILITY" ||
          tag == "CONTROL-STATE-SAVED" || tag == "DEMAND-PROXY-LOAD" ||
          tag == "DEMAND-PROXY-LOAD-RETURN" || tag == "DEMAND-SHARED-OPERATION" ||
          tag == "DEMAND-SHARED-TREE-BEGIN" || tag == "DEMAND-SHARED-TREE-END" ||

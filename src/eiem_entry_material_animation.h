@@ -1563,10 +1563,20 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
   const float cr=std::clamp(parseParam("cr",0.96f),0.f,1.f);
   const float cg=std::clamp(parseParam("cg",0.24f),0.f,1.f);
   const float cb=std::clamp(parseParam("cb",0.54f),0.f,1.f);
-  std::string customTexPath;
-  if(auto tp=spec.find("&tex=");tp!=std::string::npos){
-    customTexPath=spec.substr(tp+5);
-  }
+  auto parseStrParam=[&](const char* key)->std::string{
+    const std::string k=std::string(key)+"=";
+    size_t pos=0;
+    while((pos=spec.find(k,pos))!=std::string::npos){
+      if(pos==0||spec[pos-1]=='?'||spec[pos-1]=='&'){
+        pos+=k.size();
+        auto e=spec.find('&',pos);
+        return spec.substr(pos,e==std::string::npos?e:e-pos);
+      }
+      pos+=1;
+    }
+    return {};
+  };
+  std::string customTexPath=parseStrParam("tex");
 
   void* rt=nullptr;
   void* prevRt=nullptr;
@@ -1766,7 +1776,7 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
                      SUCCEEDED(stream->InitializeFromMemory(fdata.data(),DWORD(fdata.size())))&&
                      SUCCEEDED(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnDemand,&decoder))&&
                      SUCCEEDED(decoder->GetFrame(0,&frame))&&
-                     SUCCEEDED(frame->GetSize(&iw,&ih))&&iw>0&&ih>0&&iw<=2048&&ih<=2048&&
+                     SUCCEEDED(frame->GetSize(&iw,&ih))&&iw>0&&ih>0&&iw<=4096&&ih<=4096&&
                      SUCCEEDED(factory->CreateFormatConverter(&conv))&&
                      SUCCEEDED(conv->Initialize(frame.Get(),GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))){
                     dw=int(iw);dh=int(ih);
@@ -2039,8 +2049,22 @@ __declspec(noinline) void ExportOverlayBridgeStandalone(const std::string& spec)
   const bool useBodyMilk=(parseParam("bmilk",0.f)>0.5f);
   const bool useBodyGraf=(parseParam("bgraf",0.f)>0.5f);
   const bool tileWrap=(parseParam("tile",0.f)>0.5f);
-  std::string customTexPath;
-  if(auto tp=spec.find("&tex=");tp!=std::string::npos)customTexPath=spec.substr(tp+5);
+  auto parseStrParam=[&](const char* key)->std::string{
+    const std::string k=std::string(key)+"=";
+    size_t pos=0;
+    while((pos=spec.find(k,pos))!=std::string::npos){
+      if(pos==0||spec[pos-1]=='?'||spec[pos-1]=='&'){
+        pos+=k.size();
+        auto e=spec.find('&',pos);
+        return spec.substr(pos,e==std::string::npos?e:e-pos);
+      }
+      pos+=1;
+    }
+    return {};
+  };
+  std::string customTexPath=parseStrParam("tex");
+  std::string bgTexPath=parseStrParam("bg_tex");
+  std::string bmTexPath=parseStrParam("bm_tex");
   const bool useBodyTattoo=(spec.find("btat=1")!=std::string::npos); if(!useGraf&&!useMilk&&!useHairMilk&&!useBodyMilk&&!useBodyGraf&&!useBodyTattoo&&customTexPath.empty())return;
 
   auto decodePngMem=[](const unsigned char* bytes,size_t len,int& outW,int& outH,std::vector<unsigned char>& outRgba)->bool{
@@ -2076,10 +2100,10 @@ __declspec(noinline) void ExportOverlayBridgeStandalone(const std::string& spec)
     const std::vector<unsigned char>* rgba=nullptr;
     int w=0,h=0;
     float alphaMul=1.f,scale=1.f,ox=0.f,oy=0.f,rotDeg=0.f;
-    bool flipY=false,tileWrap=false;
+    bool flipY=false,tileWrap=false,isBaked3D=false;
   };
   auto makeLayer=[&](const std::vector<unsigned char>* buf,int lw,int lh,const char* pfx)->LayerView{
-    LayerView lv{buf,lw,lh,alphaMul,scale,ox,oy,rotDeg,flipY,tileWrap};
+    LayerView lv{buf,lw,lh,alphaMul,scale,ox,oy,rotDeg,flipY,tileWrap,false};
     if(pfx&&*pfx){
       const std::string p(pfx);
       lv.alphaMul=std::clamp(parseParam((p+"_a").c_str(),alphaMul),0.05f,1.5f);
@@ -2108,15 +2132,80 @@ __declspec(noinline) void ExportOverlayBridgeStandalone(const std::string& spec)
     if(!loaded){loaded=true;auto b=EiemFaceOverlayAssets::DecodeHairMilkPng();decodePngMem(b.data(),b.size(),lw,lh,buf);}
     if(!buf.empty()&&lw>0&&lh>0)layers.push_back(makeLayer(&buf,lw,lh,nullptr));
   }
+  auto makeBakedLayer=[&](const std::vector<unsigned char>* buf,int lw,int lh,const char* pfx)->LayerView{
+    LayerView lv=makeLayer(buf,lw,lh,pfx);
+    lv.scale=1.f; lv.ox=0.f; lv.oy=0.f; lv.rotDeg=0.f; lv.flipY=false; lv.tileWrap=false; lv.isBaked3D=true;
+    return lv;
+  };
   if(useBodyGraf){
-    static bool loaded=false; static int lw=0,lh=0; static std::vector<unsigned char> buf;
-    if(!loaded){loaded=true;auto b=EiemFaceOverlayAssets::DecodeBodyGraffitiPng();decodePngMem(b.data(),b.size(),lw,lh,buf);}
-    if(!buf.empty()&&lw>0&&lh>0)layers.push_back(makeLayer(&buf,lw,lh,"bg"));
+    bool pushedBaked=false;
+    if(!bgTexPath.empty()){
+      static std::string lastPath; static uint64_t lastStamp=0; static int bw=0,bh=0; static std::vector<unsigned char> bbuf;
+      try{
+        int wlen=MultiByteToWideChar(CP_UTF8,0,bgTexPath.c_str(),int(bgTexPath.size()),nullptr,0);
+        std::wstring wpath(size_t(std::max(0,wlen)),L'\0');
+        if(wlen>0)MultiByteToWideChar(CP_UTF8,0,bgTexPath.c_str(),int(bgTexPath.size()),wpath.data(),wlen);
+        std::filesystem::path fpath(wpath);
+        std::error_code ec;
+        if(std::filesystem::is_regular_file(fpath,ec)){
+          const auto fsz=std::filesystem::file_size(fpath,ec);
+          const auto fwt=std::filesystem::last_write_time(fpath,ec);
+          const uint64_t stamp=uint64_t(fsz)^(uint64_t(fwt.time_since_epoch().count())*1315423911ULL);
+          if(lastPath==bgTexPath&&lastStamp==stamp&&!bbuf.empty()){
+            layers.push_back(makeLayer(&bbuf,bw,bh,"bg"));
+            pushedBaked=true;
+          }else if(fsz>0&&fsz<=32*1024*1024){
+            std::ifstream in(fpath,std::ios::binary);
+            std::vector<unsigned char> fdata(static_cast<size_t>(fsz));
+            if(in.read(reinterpret_cast<char*>(fdata.data()),std::streamsize(fsz))&&decodePngMem(fdata.data(),fdata.size(),bw,bh,bbuf)){
+              lastPath=bgTexPath;lastStamp=stamp;
+              layers.push_back(makeLayer(&bbuf,bw,bh,"bg"));
+              pushedBaked=true;
+            }
+          }
+        }
+      }catch(...){}
+    }
+    if(!pushedBaked){
+      static bool loaded=false; static int lw=0,lh=0; static std::vector<unsigned char> buf;
+      if(!loaded){loaded=true;auto b=EiemFaceOverlayAssets::DecodeBodyGraffitiPng();decodePngMem(b.data(),b.size(),lw,lh,buf);}
+      if(!buf.empty()&&lw>0&&lh>0)layers.push_back(makeLayer(&buf,lw,lh,"bg"));
+    }
   }
   if(useBodyMilk){
-    static bool loaded=false; static int lw=0,lh=0; static std::vector<unsigned char> buf;
-    if(!loaded){loaded=true;auto b=EiemFaceOverlayAssets::DecodeBodyMilkPng();decodePngMem(b.data(),b.size(),lw,lh,buf);}
-    if(!buf.empty()&&lw>0&&lh>0)layers.push_back(makeLayer(&buf,lw,lh,"bm"));
+    bool pushedBaked=false;
+    if(!bmTexPath.empty()){
+      static std::string lastPath; static uint64_t lastStamp=0; static int bw=0,bh=0; static std::vector<unsigned char> bbuf;
+      try{
+        int wlen=MultiByteToWideChar(CP_UTF8,0,bmTexPath.c_str(),int(bmTexPath.size()),nullptr,0);
+        std::wstring wpath(size_t(std::max(0,wlen)),L'\0');
+        if(wlen>0)MultiByteToWideChar(CP_UTF8,0,bmTexPath.c_str(),int(bmTexPath.size()),wpath.data(),wlen);
+        std::filesystem::path fpath(wpath);
+        std::error_code ec;
+        if(std::filesystem::is_regular_file(fpath,ec)){
+          const auto fsz=std::filesystem::file_size(fpath,ec);
+          const auto fwt=std::filesystem::last_write_time(fpath,ec);
+          const uint64_t stamp=uint64_t(fsz)^(uint64_t(fwt.time_since_epoch().count())*1315423911ULL);
+          if(lastPath==bmTexPath&&lastStamp==stamp&&!bbuf.empty()){
+            layers.push_back(makeLayer(&bbuf,bw,bh,"bm"));
+            pushedBaked=true;
+          }else if(fsz>0&&fsz<=32*1024*1024){
+            std::ifstream in(fpath,std::ios::binary);
+            std::vector<unsigned char> fdata(static_cast<size_t>(fsz));
+            if(in.read(reinterpret_cast<char*>(fdata.data()),std::streamsize(fsz))&&decodePngMem(fdata.data(),fdata.size(),bw,bh,bbuf)){
+              lastPath=bmTexPath;lastStamp=stamp;
+              layers.push_back(makeLayer(&bbuf,bw,bh,"bm"));
+              pushedBaked=true;
+            }
+          }
+        }
+      }catch(...){}
+    }
+    if(!pushedBaked){
+      static bool loaded=false; static int lw=0,lh=0; static std::vector<unsigned char> buf;
+      if(!loaded){loaded=true;auto b=EiemFaceOverlayAssets::DecodeBodyMilkPng();decodePngMem(b.data(),b.size(),lw,lh,buf);}
+      if(!buf.empty()&&lw>0&&lh>0)layers.push_back(makeLayer(&buf,lw,lh,"bm"));
+    }
   }
   std::vector<unsigned char> customBuf;
   int customW=0,customH=0;
@@ -2220,7 +2309,6 @@ __declspec(noinline) void ExportOverlayBridgeStandalone(const std::string& spec)
 }
 
 __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std::string& spec) noexcept {
-  ExportOverlayBridgeStandalone(spec);
   origTex=UnwrapOriginalBaseMap(origTex);
   if(!RuntimeShapes::Alive(origTex)||!EnsureCompositeApi())return nullptr;
   for(auto it=faceComposites.begin();it!=faceComposites.end();){
@@ -2264,10 +2352,22 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
   const bool useBodyMilk=(parseParam("bmilk",0.f)>0.5f);
   const bool useBodyGraf=(parseParam("bgraf",0.f)>0.5f);
   const bool tileWrap=(parseParam("tile",0.f)>0.5f);
-  std::string customTexPath;
-  if(auto tp=spec.find("&tex=");tp!=std::string::npos){
-    customTexPath=spec.substr(tp+5);
-  }
+  auto parseStrParam=[&](const char* key)->std::string{
+    const std::string k=std::string(key)+"=";
+    size_t pos=0;
+    while((pos=spec.find(k,pos))!=std::string::npos){
+      if(pos==0||spec[pos-1]=='?'||spec[pos-1]=='&'){
+        pos+=k.size();
+        auto e=spec.find('&',pos);
+        return spec.substr(pos,e==std::string::npos?e:e-pos);
+      }
+      pos+=1;
+    }
+    return {};
+  };
+  std::string customTexPath=parseStrParam("tex");
+  std::string bgTexPath=parseStrParam("bg_tex");
+  std::string bmTexPath=parseStrParam("bm_tex");
   const bool useBodyTattoo=(spec.find("btat=1")!=std::string::npos); if(!useGraf&&!useMilk&&!useHairMilk&&!useBodyMilk&&!useBodyGraf&&!useBodyTattoo&&customTexPath.empty())return nullptr;
 
   auto decodePngMem=[](const unsigned char* bytes,size_t len,int& outW,int& outH,std::vector<unsigned char>& outRgba)->bool{
@@ -2288,7 +2388,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
        SUCCEEDED(stream->InitializeFromMemory(const_cast<BYTE*>(bytes),DWORD(len)))&&
        SUCCEEDED(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnDemand,&decoder))&&
        SUCCEEDED(decoder->GetFrame(0,&frame))&&
-       SUCCEEDED(frame->GetSize(&iw,&ih))&&iw>0&&ih>0&&iw<=2048&&ih<=2048&&
+       SUCCEEDED(frame->GetSize(&iw,&ih))&&iw>0&&ih>0&&iw<=4096&&ih<=4096&&
        SUCCEEDED(factory->CreateFormatConverter(&conv))&&
        SUCCEEDED(conv->Initialize(frame.Get(),GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))){
       outW=int(iw);outH=int(ih);
@@ -2303,10 +2403,10 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     const std::vector<unsigned char>* rgba=nullptr;
     int w=0,h=0;
     float alphaMul=1.f,scale=1.f,ox=0.f,oy=0.f,rotDeg=0.f;
-    bool flipY=false,tileWrap=false;
+    bool flipY=false,tileWrap=false,isBaked3D=false;
   };
   auto makeLayer=[&](const std::vector<unsigned char>* buf,int lw,int lh,const char* pfx)->LayerView{
-    LayerView lv{buf,lw,lh,alphaMul,scale,ox,oy,rotDeg,flipY,tileWrap};
+    LayerView lv{buf,lw,lh,alphaMul,scale,ox,oy,rotDeg,flipY,tileWrap,false};
     if(pfx&&*pfx){
       const std::string p(pfx);
       lv.alphaMul=std::clamp(parseParam((p+"_a").c_str(),alphaMul),0.05f,1.5f);
@@ -2321,13 +2421,36 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
   };
   std::vector<LayerView> layers;
 
+  auto loadDiskOverlayPng=[&](const wchar_t* subDir,const wchar_t* fname,int& outW,int& outH,std::vector<unsigned char>& outRgba)->bool{
+    std::error_code ec;
+    std::filesystem::path cands[2]={
+      RuntimeControls::panel.globalMaterials.configPath.parent_path()/subDir/fname,
+      std::filesystem::path(L"C:\\Users\\asus\\Desktop\\EFF-EX\\assets")/subDir/fname
+    };
+    for(const auto& p:cands){
+      if(!p.empty()&&std::filesystem::is_regular_file(p,ec)){
+        const auto fsz=std::filesystem::file_size(p,ec);
+        if(!ec&&fsz>0&&fsz<=32*1024*1024){
+          std::ifstream in(p,std::ios::binary);
+          std::vector<unsigned char> buf(static_cast<size_t>(fsz));
+          if(in.read(reinterpret_cast<char*>(buf.data()),std::streamsize(fsz))&&decodePngMem(buf.data(),buf.size(),outW,outH,outRgba)){
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+
   if(useMilk){
     static bool milkLoaded=false;
     static int milkW=0,milkH=0;
     static std::vector<unsigned char> milkRgba;
     if(!milkLoaded){
       milkLoaded=true;
-      auto mb=EiemFaceOverlayAssets::DecodeFaceMilkPng();decodePngMem(mb.data(),mb.size(),milkW,milkH,milkRgba);
+      if(!loadDiskOverlayPng(L"face_overlays",L"face_milk_1024.png",milkW,milkH,milkRgba)){
+        auto mb=EiemFaceOverlayAssets::DecodeFaceMilkPng();decodePngMem(mb.data(),mb.size(),milkW,milkH,milkRgba);
+      }
     }
     if(!milkRgba.empty()&&milkW>0&&milkH>0)layers.push_back(makeLayer(&milkRgba,milkW,milkH,nullptr));
   }
@@ -2337,7 +2460,9 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     static std::vector<unsigned char> grafRgba;
     if(!grafLoaded){
       grafLoaded=true;
-      auto gb=EiemFaceOverlayAssets::DecodeFaceGraffitiPng();decodePngMem(gb.data(),gb.size(),grafW,grafH,grafRgba);
+      if(!loadDiskOverlayPng(L"face_overlays",L"face_graffiti_1024.png",grafW,grafH,grafRgba)){
+        auto gb=EiemFaceOverlayAssets::DecodeFaceGraffitiPng();decodePngMem(gb.data(),gb.size(),grafW,grafH,grafRgba);
+      }
     }
     if(!grafRgba.empty()&&grafW>0&&grafH>0)layers.push_back(makeLayer(&grafRgba,grafW,grafH,nullptr));
   }
@@ -2347,29 +2472,122 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     static std::vector<unsigned char> hairMilkRgba;
     if(!hairMilkLoaded){
       hairMilkLoaded=true;
-      auto hmb=EiemFaceOverlayAssets::DecodeHairMilkPng();decodePngMem(hmb.data(),hmb.size(),hairMilkW,hairMilkH,hairMilkRgba);
+      if(!loadDiskOverlayPng(L"hair_overlays",L"hair_milk_1024.png",hairMilkW,hairMilkH,hairMilkRgba)){
+        auto hmb=EiemFaceOverlayAssets::DecodeHairMilkPng();decodePngMem(hmb.data(),hmb.size(),hairMilkW,hairMilkH,hairMilkRgba);
+      }
     }
     if(!hairMilkRgba.empty()&&hairMilkW>0&&hairMilkH>0)layers.push_back(makeLayer(&hairMilkRgba,hairMilkW,hairMilkH,nullptr));
   }
+  auto makeBakedLayer=[&](const std::vector<unsigned char>* buf,int lw,int lh,const char* pfx)->LayerView{
+    LayerView lv=makeLayer(buf,lw,lh,pfx);
+    lv.scale=1.f; lv.ox=0.f; lv.oy=0.f; lv.rotDeg=0.f; lv.flipY=false; lv.tileWrap=false; lv.isBaked3D=true;
+    return lv;
+  };
   if(useBodyGraf){
-    static bool bodyGrafLoaded=false;
-    static int bodyGrafW=0,bodyGrafH=0;
-    static std::vector<unsigned char> bodyGrafRgba;
-    if(!bodyGrafLoaded){
-      bodyGrafLoaded=true;
-      auto bgb=EiemFaceOverlayAssets::DecodeBodyGraffitiPng();decodePngMem(bgb.data(),bgb.size(),bodyGrafW,bodyGrafH,bodyGrafRgba);
+    bool pushedBaked=false;
+    if(!bgTexPath.empty()){
+      struct CachedBakedBg {
+        std::string path;
+        uint64_t stamp=0;
+        int w=0,h=0;
+        std::vector<unsigned char> rgba;
+      };
+      static CachedBakedBg bakedBgCache;
+      try{
+        int wlen=MultiByteToWideChar(CP_UTF8,0,bgTexPath.c_str(),int(bgTexPath.size()),nullptr,0);
+        std::wstring wpath(size_t(std::max(0,wlen)),L'\0');
+        if(wlen>0)MultiByteToWideChar(CP_UTF8,0,bgTexPath.c_str(),int(bgTexPath.size()),wpath.data(),wlen);
+        std::filesystem::path fpath(wpath);
+        std::error_code ec;
+        if(std::filesystem::is_regular_file(fpath,ec)){
+          const auto fsz=std::filesystem::file_size(fpath,ec);
+          const auto fwt=std::filesystem::last_write_time(fpath,ec);
+          const uint64_t stamp=uint64_t(fsz)^(uint64_t(fwt.time_since_epoch().count())*1315423911ULL);
+          if(bakedBgCache.path==bgTexPath&&bakedBgCache.stamp==stamp&&!bakedBgCache.rgba.empty()){
+            layers.push_back(makeBakedLayer(&bakedBgCache.rgba,bakedBgCache.w,bakedBgCache.h,"bg"));
+            pushedBaked=true;
+          }else if(fsz>0&&fsz<=32*1024*1024){
+            std::ifstream in(fpath,std::ios::binary);
+            std::vector<unsigned char> fdata(static_cast<size_t>(fsz));
+            if(in.read(reinterpret_cast<char*>(fdata.data()),std::streamsize(fsz))){
+              int bw=0,bh=0;
+              std::vector<unsigned char> brgba;
+              if(decodePngMem(fdata.data(),fdata.size(),bw,bh,brgba)){
+                bakedBgCache.path=bgTexPath;bakedBgCache.stamp=stamp;
+                bakedBgCache.w=bw;bakedBgCache.h=bh;bakedBgCache.rgba=std::move(brgba);
+                layers.push_back(makeBakedLayer(&bakedBgCache.rgba,bakedBgCache.w,bakedBgCache.h,"bg"));
+                pushedBaked=true;
+              }
+            }
+          }
+        }
+      }catch(...){}
     }
-    if(!bodyGrafRgba.empty()&&bodyGrafW>0&&bodyGrafH>0)layers.push_back(makeLayer(&bodyGrafRgba,bodyGrafW,bodyGrafH,"bg"));
+    if(!pushedBaked){
+      static bool bodyGrafLoaded=false;
+      static int bodyGrafW=0,bodyGrafH=0;
+      static std::vector<unsigned char> bodyGrafRgba;
+      if(!bodyGrafLoaded){
+        bodyGrafLoaded=true;
+        if(!loadDiskOverlayPng(L"body_overlays",L"body_graffiti_1024.png",bodyGrafW,bodyGrafH,bodyGrafRgba)){
+          auto bgb=EiemFaceOverlayAssets::DecodeBodyGraffitiPng();decodePngMem(bgb.data(),bgb.size(),bodyGrafW,bodyGrafH,bodyGrafRgba);
+        }
+      }
+      if(!bodyGrafRgba.empty()&&bodyGrafW>0&&bodyGrafH>0)layers.push_back(makeLayer(&bodyGrafRgba,bodyGrafW,bodyGrafH,"bg"));
+    }
   }
   if(useBodyMilk){
-    static bool bodyMilkLoaded=false;
-    static int bodyMilkW=0,bodyMilkH=0;
-    static std::vector<unsigned char> bodyMilkRgba;
-    if(!bodyMilkLoaded){
-      bodyMilkLoaded=true;
-      auto bmb=EiemFaceOverlayAssets::DecodeBodyMilkPng();decodePngMem(bmb.data(),bmb.size(),bodyMilkW,bodyMilkH,bodyMilkRgba);
+    bool pushedBaked=false;
+    if(!bmTexPath.empty()){
+      struct CachedBakedBm {
+        std::string path;
+        uint64_t stamp=0;
+        int w=0,h=0;
+        std::vector<unsigned char> rgba;
+      };
+      static CachedBakedBm bakedBmCache;
+      try{
+        int wlen=MultiByteToWideChar(CP_UTF8,0,bmTexPath.c_str(),int(bmTexPath.size()),nullptr,0);
+        std::wstring wpath(size_t(std::max(0,wlen)),L'\0');
+        if(wlen>0)MultiByteToWideChar(CP_UTF8,0,bmTexPath.c_str(),int(bmTexPath.size()),wpath.data(),wlen);
+        std::filesystem::path fpath(wpath);
+        std::error_code ec;
+        if(std::filesystem::is_regular_file(fpath,ec)){
+          const auto fsz=std::filesystem::file_size(fpath,ec);
+          const auto fwt=std::filesystem::last_write_time(fpath,ec);
+          const uint64_t stamp=uint64_t(fsz)^(uint64_t(fwt.time_since_epoch().count())*1315423911ULL);
+          if(bakedBmCache.path==bmTexPath&&bakedBmCache.stamp==stamp&&!bakedBmCache.rgba.empty()){
+            layers.push_back(makeBakedLayer(&bakedBmCache.rgba,bakedBmCache.w,bakedBmCache.h,"bm"));
+            pushedBaked=true;
+          }else if(fsz>0&&fsz<=32*1024*1024){
+            std::ifstream in(fpath,std::ios::binary);
+            std::vector<unsigned char> fdata(static_cast<size_t>(fsz));
+            if(in.read(reinterpret_cast<char*>(fdata.data()),std::streamsize(fsz))){
+              int bw=0,bh=0;
+              std::vector<unsigned char> brgba;
+              if(decodePngMem(fdata.data(),fdata.size(),bw,bh,brgba)){
+                bakedBmCache.path=bmTexPath;bakedBmCache.stamp=stamp;
+                bakedBmCache.w=bw;bakedBmCache.h=bh;bakedBmCache.rgba=std::move(brgba);
+                layers.push_back(makeBakedLayer(&bakedBmCache.rgba,bakedBmCache.w,bakedBmCache.h,"bm"));
+                pushedBaked=true;
+              }
+            }
+          }
+        }
+      }catch(...){}
     }
-    if(!bodyMilkRgba.empty()&&bodyMilkW>0&&bodyMilkH>0)layers.push_back(makeLayer(&bodyMilkRgba,bodyMilkW,bodyMilkH,"bm"));
+    if(!pushedBaked){
+      static bool bodyMilkLoaded=false;
+      static int bodyMilkW=0,bodyMilkH=0;
+      static std::vector<unsigned char> bodyMilkRgba;
+      if(!bodyMilkLoaded){
+        bodyMilkLoaded=true;
+        if(!loadDiskOverlayPng(L"body_overlays",L"body_milk_1024.png",bodyMilkW,bodyMilkH,bodyMilkRgba)){
+          auto bmb=EiemFaceOverlayAssets::DecodeBodyMilkPng();decodePngMem(bmb.data(),bmb.size(),bodyMilkW,bodyMilkH,bodyMilkRgba);
+        }
+      }
+      if(!bodyMilkRgba.empty()&&bodyMilkW>0&&bodyMilkH>0)layers.push_back(makeLayer(&bodyMilkRgba,bodyMilkW,bodyMilkH,"bm"));
+    }
   }
 
   void* rt=nullptr;
@@ -2383,13 +2601,16 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
       origH=Scalar<int>(R::api.height,origTex);
     }
     const bool hasBodyTattooEarly=(spec.find("btat=1")!=std::string::npos);
-    constexpr int kMaxCap=2048;
+    int bakedMaxDim=0;
+    for(const auto& lv:layers){if(lv.isBaked3D)bakedMaxDim=std::max(bakedMaxDim,std::max(lv.w,lv.h));}
+    const int kTargetBody=std::clamp(std::max(2048,bakedMaxDim),2048,4096);
+    const int kMaxCap=kTargetBody;
     int cw=std::clamp(origW,128,kMaxCap);
     int ch=std::clamp(origH,128,kMaxCap);
-    if(hasBodyTattooEarly&&cw<2048&&ch<2048&&origW>0&&origH>0){
-      const float up=2048.f/float(std::max(origW,origH));
-      cw=std::clamp(int(std::lround(float(origW)*up)),128,2048);
-      ch=std::clamp(int(std::lround(float(origH)*up)),128,2048);
+    if((hasBodyTattooEarly||isBodySpecEarly)&&cw<kTargetBody&&ch<kTargetBody&&origW>0&&origH>0){
+      const float up=float(kTargetBody)/float(std::max(origW,origH));
+      cw=std::clamp(int(std::lround(float(origW)*up)),128,kTargetBody);
+      ch=std::clamp(int(std::lround(float(origH)*up)),128,kTargetBody);
     }else if(origW>0&&origH>0&&(origW>kMaxCap||origH>kMaxCap)){
       const float sc=float(kMaxCap)/float(std::max(origW,origH));
       cw=std::clamp(int(std::lround(float(origW)*sc)),128,kMaxCap);
@@ -2596,13 +2817,30 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     const float invCw2=2.f/float(cw),invCh2=2.f/float(ch);
     constexpr float kInv255=1.f/255.f;
     for(const auto& layer:layers){
+      if(layer.isBaked3D&&layer.w==cw&&layer.h==ch){
+        const unsigned char* ovData=layer.rgba->data();
+        const float alphaMul=layer.alphaMul;
+        for(int py=0;py<ch;++py){
+          const unsigned char* srcRow=ovData+size_t(ch-1-py)*size_t(cw)*4;
+          unsigned char* dstRow=rgba.data()+size_t(py)*size_t(cw)*4;
+          for(int px=0;px<cw;++px,srcRow+=4,dstRow+=4){
+            if(srcRow[3]==0)continue;
+            const float blend=std::min(float(srcRow[3])*kInv255*alphaMul,1.f);
+            const float ib=1.f-blend;
+            dstRow[0]=static_cast<unsigned char>(int(dstRow[0]*ib+srcRow[0]*blend+0.5f));
+            dstRow[1]=static_cast<unsigned char>(int(dstRow[1]*ib+srcRow[1]*blend+0.5f));
+            dstRow[2]=static_cast<unsigned char>(int(dstRow[2]*ib+srcRow[2]*blend+0.5f));
+          }
+        }
+        continue;
+      }
       const float rad=layer.rotDeg*(3.14159265358979323846f/180.f);
       const float cosR=std::cos(-rad),sinR=std::sin(-rad);
       const float invScale=1.f/layer.scale;
       const int ovW=layer.w,ovH=layer.h;
       const float fOvW=float(ovW),fOvH=float(ovH),maxOvX=float(ovW-1),maxOvY=float(ovH-1);
       const unsigned char* ovData=layer.rgba->data();
-      const float aspect=(fOvW/fOvH)/canvasAspect;
+      const float aspect=layer.isBaked3D?1.0f:((fOvW/fOvH)/canvasAspect);
       const float flipMul=(layer.flipY?-1.f:1.f)*aspect;
       const float dux=invCw2*cosR*invScale*0.5f;
       const float duy=invCw2*sinR*invScale*flipMul*(-0.5f);
@@ -2646,11 +2884,9 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
       }
     }
     if(hasBodyTattoo)CompositeBodyTattooLayer(spec,cw,ch,&rgba,nullptr);
-    if(exportBridge){
-      if(isHairSpec)EiemEfmiBridge::ExportHairOverlay(spec,cw,ch,bridgeCanvas.data(),true);
-      else if(isBodySpec)EiemEfmiBridge::ExportBodyOverlay(spec,cw,ch,bridgeCanvas.data(),true);
-      else EiemEfmiBridge::ExportFaceOverlay(spec,cw,ch,bridgeCanvas.data(),true);
-    }
+    // Global EFMI bridge export is handled strictly by ExportOverlayBridgeStandalone (global rules only)
+    // so per-character compositing never leaks one character's overlay onto reset/other characters!
+    (void)exportBridge;
 
     // Create a clean Texture2D for LoadRawTextureData + Apply so ReadPixels state cannot interfere
     auto outTex=Ref::Make(il2cpp_object_new(api.textureClass),false);

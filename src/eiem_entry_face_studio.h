@@ -42,6 +42,12 @@ struct ObservedCore {
   std::vector<CachedTongueBone> tongueBones;
   Ref lipUpTransform;
   Ref lipDnTransform;
+  std::vector<int> highlightBoneIds;
+  uint64_t compiledStudioRev = ~uint64_t(0);
+  std::string compiledCharacter;
+  std::vector<std::pair<int, FaceOffset>> compiledOffsets;
+  std::vector<int> compiledShrinkIds;
+  float compiledHlShrinkScale = 1.f;
   bool appliedLastFrame = false;
 };
 
@@ -106,6 +112,10 @@ void BuildCoreBoneCache(ObservedCore& entry, void* core, void* avatar) {
   entry.tongueBones.clear();
   entry.lipUpTransform = {};
   entry.lipDnTransform = {};
+  entry.highlightBoneIds.clear();
+  entry.compiledStudioRev = ~uint64_t(0);
+  entry.compiledOffsets.clear();
+  entry.compiledShrinkIds.clear();
   entry.boneCacheBuilt = true;
   const auto& dapi = GameFaceAnimation::directFaceApi;
   if (!dapi.complete || !dapi.basePose || !dapi.mappingBones || !dapi.transforms) return;
@@ -206,6 +216,14 @@ void BuildCoreBoneCache(ObservedCore& entry, void* core, void* avatar) {
     }
     std::sort(entry.tongueBones.begin(), entry.tongueBones.end(),
               [](const CachedTongueBone& a, const CachedTongueBone& b) { return a.segment < b.segment; });
+    std::set<int> hlSeen;
+    for (const auto& [cname, blist] : entry.controlOffsets) {
+      if (EiemGlobalMaterials::LowerAscii(cname).find("highligh") != std::string::npos) {
+        for (const auto& [bid, off] : blist) {
+          if (hlSeen.insert(bid).second) entry.highlightBoneIds.push_back(bid);
+        }
+      }
+    }
     if (!entry.bones.empty() || !entry.tongueBones.empty()) RuntimeBones::BindMethods();
   } catch (const std::exception& e) {
     Log("[FACE-STUDIO-GAP] buildCache=%s", e.what());
@@ -321,68 +339,67 @@ void OnFaceUpdated(void* core) noexcept {
     if (!entry.boneCacheBuilt) BuildCoreBoneCache(entry, core, avatar);
     if (entry.bones.empty() || entry.controlOffsets.empty()) return;
 
-    // Accumulate blended offsets only for bones touched by non-zero active controls
-    std::map<int, FaceOffset> blendedByBone;
-    auto accumulateCtrl = [&](const std::string& ctrlName, float weight) {
-      if (std::fabs(weight) <= 1e-4f) return;
-      auto cit = entry.controlOffsets.find(ctrlName);
-      if (cit == entry.controlOffsets.end()) return;
-      for (const auto& [boneId, off] : cit->second) {
-        auto& b = blendedByBone[boneId];
-        for (size_t a = 0; a < 3; ++a) {
-          b.position[a] += off.position[a] * weight;
-          b.rotation[a] += off.rotation[a] * weight;
-          b.scale[a] += off.scale[a] * weight;
-        }
-      }
-    };
-    for (const auto& [ctrlName, weight] : prof->morphWeights) {
-      accumulateCtrl(ctrlName, weight);
-    }
-    // Drive real 3D eye highlight mesh bones when eyeHighlightOverride is active
-    // (unless the user already manually set eye_highlighscale_* in morphWeights!)
-    std::set<int> shrinkHighlightBones;
-    const float hlShrinkScale = (prof->eyeHighlightEnable <= 0.05f) ? 0.f : std::clamp(prof->eyeHighlightEnable, 0.f, 1.f);
-    if (wantHighlightBones) {
-      if (prof->eyeHighlightEnable < 1.f) {
-        const bool userManual = prof->morphWeights.count("eye_highlighscale_d_L_ctrl") ||
-                                prof->morphWeights.count("eye_highlighscale_d_R_ctrl");
-        if (!userManual) {
-          for (const auto& [cname, blist] : entry.controlOffsets) {
-            const auto low = EiemGlobalMaterials::LowerAscii(cname);
-            if (low.find("highligh") != std::string::npos) {
-              for (const auto& [bid, off] : blist) {
-                shrinkHighlightBones.insert(bid);
-                blendedByBone[bid]; // ensure bone is written & restored cleanly
-              }
-            }
+    // Rebuild blended bone offsets ONLY when Face Studio config or character changes (zero per-frame heap allocs!)
+    if (entry.compiledStudioRev != lastStudioRev || entry.compiledCharacter != entry.character) {
+      entry.compiledStudioRev = lastStudioRev;
+      entry.compiledCharacter = entry.character;
+      entry.compiledOffsets.clear();
+      entry.compiledShrinkIds.clear();
+      entry.compiledHlShrinkScale = (prof->eyeHighlightEnable <= 0.05f) ? 0.f : std::clamp(prof->eyeHighlightEnable, 0.f, 1.f);
+      std::map<int, FaceOffset> blendedByBone;
+      auto accumulateCtrl = [&](const std::string& ctrlName, float weight) {
+        if (std::fabs(weight) <= 1e-4f) return;
+        auto cit = entry.controlOffsets.find(ctrlName);
+        if (cit == entry.controlOffsets.end()) return;
+        for (const auto& [boneId, off] : cit->second) {
+          auto& b = blendedByBone[boneId];
+          for (size_t a = 0; a < 3; ++a) {
+            b.position[a] += off.position[a] * weight;
+            b.rotation[a] += off.rotation[a] * weight;
+            b.scale[a] += off.scale[a] * weight;
           }
         }
-      } else {
-        const float grow = std::clamp((prof->eyeHighlightEnable - 1.f) * 1.4f, 0.f, 2.f);
-        if (!prof->morphWeights.count("eye_highlighscale_u_L_ctrl")) accumulateCtrl("eye_highlighscale_u_L_ctrl", grow);
-        if (!prof->morphWeights.count("eye_highlighscale_u_R_ctrl")) accumulateCtrl("eye_highlighscale_u_R_ctrl", grow);
+      };
+      for (const auto& [ctrlName, weight] : prof->morphWeights) {
+        accumulateCtrl(ctrlName, weight);
       }
+      if (wantHighlightBones) {
+        if (prof->eyeHighlightEnable < 1.f) {
+          const bool userManual = prof->morphWeights.count("eye_highlighscale_d_L_ctrl") ||
+                                  prof->morphWeights.count("eye_highlighscale_d_R_ctrl");
+          if (!userManual) {
+            for (int bid : entry.highlightBoneIds) {
+              entry.compiledShrinkIds.push_back(bid);
+              blendedByBone[bid];
+            }
+            std::sort(entry.compiledShrinkIds.begin(), entry.compiledShrinkIds.end());
+          }
+        } else {
+          const float grow = std::clamp((prof->eyeHighlightEnable - 1.f) * 1.4f, 0.f, 2.f);
+          if (!prof->morphWeights.count("eye_highlighscale_u_L_ctrl")) accumulateCtrl("eye_highlighscale_u_L_ctrl", grow);
+          if (!prof->morphWeights.count("eye_highlighscale_u_R_ctrl")) accumulateCtrl("eye_highlighscale_u_R_ctrl", grow);
+        }
+      }
+      if (prof->eyeRollAmount > 1e-3f) {
+        const float r = std::clamp(prof->eyeRollAmount, 0.f, 2.f);
+        if (!prof->morphWeights.count("eye_offset_u_L_ctrl")) accumulateCtrl("eye_offset_u_L_ctrl", r * 1.45f);
+        if (!prof->morphWeights.count("eye_offset_u_R_ctrl")) accumulateCtrl("eye_offset_u_R_ctrl", r * 1.45f);
+        if (!prof->morphWeights.count("eye_offset_r_L_ctrl")) accumulateCtrl("eye_offset_r_L_ctrl", r * 0.28f);
+        if (!prof->morphWeights.count("eye_offset_l_R_ctrl")) accumulateCtrl("eye_offset_l_R_ctrl", r * 0.28f);
+        if (!prof->morphWeights.count("eye_lowereyelid_a_L_ctrl")) accumulateCtrl("eye_lowereyelid_a_L_ctrl", r * 0.40f);
+        if (!prof->morphWeights.count("eye_lowereyelid_a_R_ctrl")) accumulateCtrl("eye_lowereyelid_a_R_ctrl", r * 0.40f);
+        if (!prof->morphWeights.count("eye_scale_d_L_ctrl")) accumulateCtrl("eye_scale_d_L_ctrl", r * 0.25f);
+        if (!prof->morphWeights.count("eye_scale_d_R_ctrl")) accumulateCtrl("eye_scale_d_R_ctrl", r * 0.25f);
+      }
+      const float effMouthOpen = std::clamp(std::max(prof->mouthOpenAmount, prof->tongueOutAmount * 0.60f), 0.f, 2.f);
+      if (effMouthOpen > 1e-3f) {
+        if (!prof->morphWeights.count("mouth_surprised_l_a_ctrl")) accumulateCtrl("mouth_surprised_l_a_ctrl", effMouthOpen * 0.95f);
+        if (!prof->morphWeights.count("mouth_a_happy_ctrl")) accumulateCtrl("mouth_a_happy_ctrl", effMouthOpen * 0.55f);
+        if (!prof->morphWeights.count("mouth_scale_u_M_ctrl")) accumulateCtrl("mouth_scale_u_M_ctrl", effMouthOpen * 0.40f);
+      }
+      entry.compiledOffsets.assign(blendedByBone.begin(), blendedByBone.end());
     }
-    // Drive universal Eye Roll / Mouth Open sliders via SkeletalMorphCore controls
-    if (prof->eyeRollAmount > 1e-3f) {
-      const float r = std::clamp(prof->eyeRollAmount, 0.f, 2.f);
-      if (!prof->morphWeights.count("eye_offset_u_L_ctrl")) accumulateCtrl("eye_offset_u_L_ctrl", r * 1.45f);
-      if (!prof->morphWeights.count("eye_offset_u_R_ctrl")) accumulateCtrl("eye_offset_u_R_ctrl", r * 1.45f);
-      if (!prof->morphWeights.count("eye_offset_r_L_ctrl")) accumulateCtrl("eye_offset_r_L_ctrl", r * 0.28f);
-      if (!prof->morphWeights.count("eye_offset_l_R_ctrl")) accumulateCtrl("eye_offset_l_R_ctrl", r * 0.28f);
-      if (!prof->morphWeights.count("eye_lowereyelid_a_L_ctrl")) accumulateCtrl("eye_lowereyelid_a_L_ctrl", r * 0.40f);
-      if (!prof->morphWeights.count("eye_lowereyelid_a_R_ctrl")) accumulateCtrl("eye_lowereyelid_a_R_ctrl", r * 0.40f);
-      if (!prof->morphWeights.count("eye_scale_d_L_ctrl")) accumulateCtrl("eye_scale_d_L_ctrl", r * 0.25f);
-      if (!prof->morphWeights.count("eye_scale_d_R_ctrl")) accumulateCtrl("eye_scale_d_R_ctrl", r * 0.25f);
-    }
-    const float effMouthOpen = std::clamp(std::max(prof->mouthOpenAmount, prof->tongueOutAmount * 0.60f), 0.f, 2.f);
-    if (effMouthOpen > 1e-3f) {
-      if (!prof->morphWeights.count("mouth_surprised_l_a_ctrl")) accumulateCtrl("mouth_surprised_l_a_ctrl", effMouthOpen * 0.95f);
-      if (!prof->morphWeights.count("mouth_a_happy_ctrl")) accumulateCtrl("mouth_a_happy_ctrl", effMouthOpen * 0.55f);
-      if (!prof->morphWeights.count("mouth_scale_u_M_ctrl")) accumulateCtrl("mouth_scale_u_M_ctrl", effMouthOpen * 0.40f);
-    }
-    if (blendedByBone.empty() && prof->tongueOutAmount <= 1e-3f) {
+    if (entry.compiledOffsets.empty() && prof->tongueOutAmount <= 1e-3f) {
       if (entry.appliedLastFrame) RestoreCoreBones(entry, core);
       return;
     }
@@ -394,17 +411,20 @@ void OnFaceUpdated(void* core) noexcept {
     RuntimeBones::BindMethods();
 
     // Write active morphed bones AND restore any bone that was touched by a previous preset but not this one!
+    size_t offIdx = 0;
+    const size_t offCount = entry.compiledOffsets.size();
     for (auto& [boneId, bone] : entry.bones) {
       void* t = bone.transform.Get();
       if (!Alive(t)) continue;
-      auto bit = blendedByBone.find(boneId);
-      if (bit != blendedByBone.end()) {
+      while (offIdx < offCount && entry.compiledOffsets[offIdx].first < boneId) ++offIdx;
+      if (offIdx < offCount && entry.compiledOffsets[offIdx].first == boneId) {
         if (!bone.before) bone.before = DirectFacePose::Current(t);
-        auto target = GameFaceAnimation::ComposeFaceBone(bone.rest, bit->second);
-        if (shrinkHighlightBones.count(boneId)) {
-          target[7] = bone.rest.scale[0] * hlShrinkScale;
-          target[8] = bone.rest.scale[1] * hlShrinkScale;
-          target[9] = bone.rest.scale[2] * hlShrinkScale;
+        auto target = GameFaceAnimation::ComposeFaceBone(bone.rest, entry.compiledOffsets[offIdx].second);
+        if (!entry.compiledShrinkIds.empty() &&
+            std::binary_search(entry.compiledShrinkIds.begin(), entry.compiledShrinkIds.end(), boneId)) {
+          target[7] = bone.rest.scale[0] * entry.compiledHlShrinkScale;
+          target[8] = bone.rest.scale[1] * entry.compiledHlShrinkScale;
+          target[9] = bone.rest.scale[2] * entry.compiledHlShrinkScale;
         }
         bone.applied = target;
         RuntimeBones::Write(t, target);
@@ -582,7 +602,7 @@ void RestoreAllShapes() noexcept {
   trackedShapes.clear();
 }
 
-void ScanLiveFaces() noexcept {
+void ScanLiveFaces(bool manual = true) noexcept {
   namespace R = FullResourceReload;
   try {
     auto catalog = std::make_shared<EiemFaceStudio::FaceCatalog>();
@@ -663,7 +683,7 @@ void ScanLiveFaces() noexcept {
 
     // Dump face controls & blendshapes to plugin/eff_face_dump.txt
     const auto cfgPath = RuntimeControls::panel.faceStudio.configPath;
-    if (!cfgPath.empty()) {
+    if (manual && !cfgPath.empty()) {
       try {
         std::ofstream dump(cfgPath.parent_path() / "eff_face_dump.txt", std::ios::binary | std::ios::trunc);
         if (dump) {
@@ -683,7 +703,9 @@ void ScanLiveFaces() noexcept {
       } catch (...) {}
     }
 
-    Log("[FACE-STUDIO-SCAN] chars=%zu cores=%zu", catalog->characters.size(), cores.size());
+    if (manual || settings.DetailedDiagnostics()) {
+      Log("[FACE-STUDIO-SCAN] chars=%zu cores=%zu", catalog->characters.size(), cores.size());
+    }
     RuntimeControls::panel.faceStudio.PublishCatalog(std::move(catalog));
   } catch (const std::exception& e) {
     Log("[FACE-STUDIO-SCAN-GAP] reason=%s", e.what());
@@ -693,14 +715,21 @@ void ScanLiveFaces() noexcept {
 void Frame() noexcept {
   if (!RuntimeShapes::enabled || !RuntimeShapes::Main()) return;
   try {
+    static ULONGLONG lastAutoScanTick = 0;
     if (RuntimeControls::panel.faceStudio.scanRequested.exchange(false, std::memory_order_acq_rel)) {
-      ScanLiveFaces();
+      ScanLiveFaces(true);
+      lastAutoScanTick = GetTickCount64();
     } else if (RuntimeControls::panel.open.load(std::memory_order_relaxed)) {
       static uint64_t autoScanOwnerRev = ~uint64_t(0);
       static ULONGLONG autoScanAt = 0;
       const uint64_t curRev = FullResourceReload::ownerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
-      if (autoScanOwnerRev != curRev) { autoScanOwnerRev = curRev; autoScanAt = GetTickCount64() + 500; }
-      if (autoScanAt && GetTickCount64() >= autoScanAt) { autoScanAt = 0; ScanLiveFaces(); }
+      const ULONGLONG nowTick = GetTickCount64();
+      if (autoScanOwnerRev != curRev) {
+        autoScanOwnerRev = curRev;
+        const ULONGLONG earliest = lastAutoScanTick ? (lastAutoScanTick + 4000) : 0;
+        autoScanAt = std::max(nowTick + 1100, earliest);
+      }
+      if (autoScanAt && nowTick >= autoScanAt) { autoScanAt = 0; lastAutoScanTick = nowTick; ScanLiveFaces(false); }
     }
     SyncConfigIfNeeded();
 

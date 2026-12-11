@@ -728,6 +728,7 @@ void RestoreAll() noexcept {
   tracked.clear();
 }
 
+bool anyWrotePos = false;
 void ApplyActivePlans() noexcept {
   if (!methodsReady || !anyActivePlan || lastHidden || rigs.empty()) return;
   try {
@@ -745,7 +746,8 @@ void ApplyActivePlans() noexcept {
         void* t = rig.nodes[nodeIdx].transform.Get();
         if (!Alive(t)) continue;
         ++appliedBones;
-        auto [it, inserted] = tracked.try_emplace(t, TrackedBone{Ref::Make(t, true)});
+        auto it = tracked.find(t);
+        if (it == tracked.end()) it = tracked.emplace(t, TrackedBone{Ref::Make(t, true)}).first;
         auto& tb = it->second;
         if (tb.transform.Get() != t) tb = TrackedBone{Ref::Make(t, true)};
         tb.activeThisPass = true;
@@ -827,14 +829,17 @@ void ApplyActivePlans() noexcept {
       }
     }
 
+    bool hasPos = false;
     for (auto it = tracked.begin(); it != tracked.end();) {
       if (!it->second.activeThisPass) {
         if (it->second.transform.Get() == it->first) RestoreBone(it->first, it->second, false);
         it = tracked.erase(it);
       } else {
+        if (it->second.wrotePos) hasPos = true;
         ++it;
       }
     }
+    anyWrotePos = hasPos;
 
     if (lastLoggedPlanRev != combinedPlanRev) {
       lastLoggedPlanRev = combinedPlanRev;
@@ -848,7 +853,7 @@ void ApplyActivePlans() noexcept {
 
 // Called right BEFORE ClothUpdate so cloth solvers never accumulate our localPosition offsets
 void BeforeCloth() noexcept {
-  if (!methodsReady || tracked.empty() || !RuntimeShapes::enabled) return;
+  if (!methodsReady || !anyWrotePos || tracked.empty() || !RuntimeShapes::enabled) return;
   if (!RuntimeGameBones::OnMainThread()) return;
   for (auto& [ptr, tb] : tracked) {
     if (!tb.wrotePos) continue;
@@ -860,12 +865,22 @@ void BeforeCloth() noexcept {
 void AfterCloth() noexcept {
   if (!methodsReady || !anyActivePlan || lastHidden || !RuntimeShapes::enabled) return;
   if (!RuntimeGameBones::OnMainThread()) return;
+  static LARGE_INTEGER qFreq{}; if(!qFreq.QuadPart)QueryPerformanceFrequency(&qFreq);
+  LARGE_INTEGER t0{},t1{}; QueryPerformanceCounter(&t0);
   ApplyActivePlans();
+  QueryPerformanceCounter(&t1);
+  static double msSum=0; static unsigned calls=0;
+  msSum += double(t1.QuadPart-t0.QuadPart)*1000.0/double(qFreq.QuadPart);
+  if(++calls>=1000){
+    if(settings.DetailedDiagnostics())
+      Log("[EFF-PERF-AFTERCLOTH] calls=1000 totalMs=%.1f avgMs=%.4f",msSum,msSum/1000.0);
+    msSum=0; calls=0;
+  }
 }
 
-void RefreshLiveRigs(bool includeSceneScan = false, std::vector<std::string>* unresolvedOut = nullptr) {
+void RefreshLiveRigs(bool includeSceneScan = false, std::vector<std::string>* unresolvedOut = nullptr, bool forceSceneScan = false) {
   namespace R = FullResourceReload;
-  if (includeSceneScan) RuntimeCharacterScanner::ScanSceneAnimators(true, unresolvedOut);
+  if (includeSceneScan) RuntimeCharacterScanner::ScanSceneAnimators(forceSceneScan, unresolvedOut);
   else RuntimeCharacterScanner::PruneSceneOwners();
 
   struct OwnerMeta { Ref root; std::string character; bool isPreview = false; };
@@ -916,11 +931,11 @@ void RefreshLiveRigs(bool includeSceneScan = false, std::vector<std::string>* un
   }
 }
 
-void ScanLiveBones() noexcept {
+void ScanLiveBones(bool manual = true) noexcept {
   if (!EnsureApi()) return;
   try {
     std::vector<std::string> unresolved;
-    RefreshLiveRigs(true, &unresolved);
+    RefreshLiveRigs(true, &unresolved, manual);
     auto catalog = std::make_shared<EiemBodySculpt::BoneCatalog>();
     catalog->generation = ++catalogGeneration;
     std::set<std::string> dumpedChars;
@@ -973,7 +988,7 @@ void ScanLiveBones() noexcept {
     }
 
     const auto cfgPath = RuntimeControls::panel.bodySculpt.configPath;
-    if (!cfgPath.empty()) {
+    if (manual && !cfgPath.empty()) {
       try {
         std::ofstream dump(cfgPath.parent_path() / "eff_bones_dump.txt", std::ios::binary | std::ios::trunc);
         if (dump) {
@@ -996,8 +1011,10 @@ void ScanLiveBones() noexcept {
       } catch (...) {}
     }
 
-    Log("[BODY-SCULPT-SCAN] rigs=%zu chars=%zu first=%s", catalog->characters.size(), catalog->detectedCharacters.size(),
-        catalog->detectedCharacters.empty() ? "<none>" : catalog->detectedCharacters.front().c_str());
+    if (manual || settings.DetailedDiagnostics()) {
+      Log("[BODY-SCULPT-SCAN] rigs=%zu chars=%zu first=%s", catalog->characters.size(), catalog->detectedCharacters.size(),
+          catalog->detectedCharacters.empty() ? "<none>" : catalog->detectedCharacters.front().c_str());
+    }
     RuntimeControls::panel.bodySculpt.PublishCatalog(std::move(catalog));
   } catch (const std::exception& e) {
     Log("[BODY-SCULPT-SCAN-GAP] reason=%s", e.what());
@@ -1008,19 +1025,24 @@ void Frame() noexcept {
   if (!RuntimeShapes::enabled || !RuntimeShapes::Main()) return;
   if (!EnsureApi()) return;
   try {
+    static ULONGLONG lastAutoScanTick = 0;
     if (RuntimeControls::panel.bodySculpt.scanRequested.exchange(false, std::memory_order_acq_rel)) {
-      ScanLiveBones();
+      ScanLiveBones(true);
       autoScanOwnerRev = FullResourceReload::ownerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
       autoScanAt = 0;
+      lastAutoScanTick = GetTickCount64();
     } else if (RuntimeControls::panel.open.load(std::memory_order_relaxed)) {
       const uint64_t curRev = FullResourceReload::ownerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+      const ULONGLONG nowTick = GetTickCount64();
       if (autoScanOwnerRev != curRev) {
         autoScanOwnerRev = curRev;
-        autoScanAt = GetTickCount64() + 450;
+        const ULONGLONG earliest = lastAutoScanTick ? (lastAutoScanTick + 4000) : 0;
+        autoScanAt = std::max(nowTick + 1000, earliest);
       }
-      if (autoScanAt && GetTickCount64() >= autoScanAt) {
+      if (autoScanAt && nowTick >= autoScanAt) {
         autoScanAt = 0;
-        ScanLiveBones();
+        lastAutoScanTick = nowTick;
+        ScanLiveBones(false);
       }
     }
 

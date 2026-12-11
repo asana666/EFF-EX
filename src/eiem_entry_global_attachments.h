@@ -309,9 +309,9 @@ void RebuildEffectiveRules() {
   }
 }
 
-void ScanCatalog() noexcept {
+void ScanCatalog(bool manual = true) noexcept {
   try {
-    RuntimeBodySculpt::RefreshLiveRigs(true);
+    RuntimeBodySculpt::RefreshLiveRigs(true, nullptr, manual);
     for (auto it = gamePrefabs.begin(); it != gamePrefabs.end();) {
       if (it->second.failed) it = gamePrefabs.erase(it);
       else ++it;
@@ -346,8 +346,10 @@ void ScanCatalog() noexcept {
     cat->failedCount = failed;
     cat->lastError = lastRuntimeError;
 
-    Log("[GLOBAL-ATTACH-SCAN] chars=%zu liveMounted=%zu pending=%zu failed=%zu",
-        cat->detectedCharacters.size(), cat->activeMounted, cat->pendingCount, cat->failedCount);
+    if (manual || settings.DetailedDiagnostics()) {
+      Log("[GLOBAL-ATTACH-SCAN] chars=%zu liveMounted=%zu pending=%zu failed=%zu",
+          cat->detectedCharacters.size(), cat->activeMounted, cat->pendingCount, cat->failedCount);
+    }
     RuntimeControls::panel.globalAttachments.PublishCatalog(std::move(cat));
   } catch (const std::exception& e) {
     Log("[GLOBAL-ATTACH-SCAN-GAP] reason=%s", e.what());
@@ -357,14 +359,21 @@ void ScanCatalog() noexcept {
 void Frame() noexcept {
   if (!RuntimeShapes::enabled || !RuntimeShapes::Main() || !Native::enabled) return;
   try {
+    static ULONGLONG lastAutoScanTick = 0;
     if (RuntimeControls::panel.globalAttachments.scanRequested.exchange(false, std::memory_order_acq_rel)) {
-      ScanCatalog();
+      ScanCatalog(true);
+      lastAutoScanTick = GetTickCount64();
     } else if (RuntimeControls::panel.open.load(std::memory_order_relaxed)) {
       static uint64_t autoScanOwnerRev = ~uint64_t(0);
       static ULONGLONG autoScanAt = 0;
       const uint64_t curRev = FullResourceReload::ownerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
-      if (autoScanOwnerRev != curRev) { autoScanOwnerRev = curRev; autoScanAt = GetTickCount64() + 550; }
-      if (autoScanAt && GetTickCount64() >= autoScanAt) { autoScanAt = 0; ScanCatalog(); }
+      const ULONGLONG nowTick = GetTickCount64();
+      if (autoScanOwnerRev != curRev) {
+        autoScanOwnerRev = curRev;
+        const ULONGLONG earliest = lastAutoScanTick ? (lastAutoScanTick + 4000) : 0;
+        autoScanAt = std::max(nowTick + 1200, earliest);
+      }
+      if (autoScanAt && nowTick >= autoScanAt) { autoScanAt = 0; lastAutoScanTick = nowTick; ScanCatalog(false); }
     }
 
     const bool hidden = !active.load(std::memory_order_relaxed) ||

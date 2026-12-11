@@ -208,8 +208,11 @@ void ScanSceneAnimators(bool force = false, std::vector<std::string>* unresolved
   if (!RuntimeShapes::enabled || !RuntimeShapes::Main()) return;
   PruneSceneOwners();
   const int frame = RuntimeShapes::lastFrame;
-  if (!force && frame == lastSceneScanFrame) return;
+  static ULONGLONG lastSceneScanTick = 0;
+  const ULONGLONG nowScanTick = GetTickCount64();
+  if (!force && (frame == lastSceneScanFrame || (lastSceneScanTick && nowScanTick - lastSceneScanTick < 2000))) return;
   lastSceneScanFrame = frame;
+  lastSceneScanTick = nowScanTick;
   EnsureScannerApi();
   if (!scannerApi.animatorType.Get() || !R::api.componentGo) return;
 
@@ -322,8 +325,10 @@ void ScanSceneAnimators(bool force = false, std::vector<std::string>* unresolved
       for (const auto& [ptr, so] : sceneOwners) if (!so.character.empty()) chSet.insert(so.character);
       std::string joined;
       for (const auto& c : chSet) { if (!joined.empty()) joined += ','; joined += c; }
-      Log("[CHAR-SCAN] animators=%zu sceneOwners=%zu updated=%zu chars=[%s]",
-          animators.size(), sceneOwners.size(), addedOrUpdated, joined.c_str());
+      if (force || addedOrUpdated > 0 || settings.DetailedDiagnostics()) {
+        Log("[CHAR-SCAN] animators=%zu sceneOwners=%zu updated=%zu chars=[%s]",
+            animators.size(), sceneOwners.size(), addedOrUpdated, joined.c_str());
+      }
       if (unresolvedOut && !unresolvedOut->empty()) {
         std::string u;
         for (const auto& name : *unresolvedOut) { if (!u.empty()) u += ','; u += name; }
@@ -583,7 +588,7 @@ void ProbeFallbackProperties(void* material,std::vector<EiemGlobalMaterials::Sha
   }
 }
 
-void ScanLiveShaders() noexcept {
+void ScanLiveShaders(bool manual = true) noexcept {
   namespace R=FullResourceReload;
   if(!RuntimeMaterials::enabled||!R::api.shader)return;
   try{
@@ -593,7 +598,7 @@ void ScanLiveShaders() noexcept {
     const bool icallRefl=(api.shaderPropCountIcall&&api.shaderPropNameIcall&&api.shaderPropTypeIcall);
     const bool matNamesRefl=(api.materialPropNamesIcall!=nullptr);
     catalog->reflectionAvailable=(managedRefl||icallRefl||matNamesRefl);
-    RuntimeCharacterScanner::ScanSceneAnimators(true);
+    RuntimeCharacterScanner::ScanSceneAnimators(manual);
     std::set<void*> seenRoots;
     std::vector<std::pair<Ref,std::string>> liveRoots;
     std::set<std::string> detectedChars;
@@ -751,7 +756,7 @@ void ScanLiveShaders() noexcept {
     });
     // Dump discovered HGRP/Character* shader properties for easy inspection/preset tuning
     const auto cfgPath=RuntimeControls::panel.globalMaterials.configPath;
-    if(!cfgPath.empty()){
+    if(manual && !cfgPath.empty()){
       try{
         std::ofstream dump(cfgPath.parent_path()/"eff_shader_dump.txt",std::ios::binary|std::ios::trunc);
         if(dump){
@@ -782,19 +787,21 @@ void ScanLiveShaders() noexcept {
       }catch(...){}
     }
     catalog->detectedCharacters.assign(detectedChars.begin(),detectedChars.end());
-    Log("[GLOBAL-MATERIAL-SCAN] shaders=%zu renderers=%zu chars=%zu mode=%s",
-        catalog->shaders.size(),catalog->totalRenderers,catalog->detectedCharacters.size(),
-        managedRefl?"managed":icallRefl?"icall":matNamesRefl?"matNames":"probe");
-    for(const auto& s:catalog->shaders){
-      if(s.name.rfind("HGRP/Character",0)==0){
-        Log("[GLOBAL-MATERIAL-SHADER] name=%s slots=%zu props=%zu",s.name.c_str(),s.rendererCount,s.properties.size());
-        if(s.name=="HGRP/CharacterNPR"||s.name=="HGRP/CharacterNPR_Skin"){
-          std::string akw,pkw;
-          if(auto kit=keywordsByShader.find(s.name);kit!=keywordsByShader.end())
-            for(const auto& kw:kit->second){if(!akw.empty())akw+=",";akw+=kw;}
-          if(auto pit=probedKeywordsByShader.find(s.name);pit!=probedKeywordsByShader.end())
-            for(const auto& kw:pit->second){if(!pkw.empty())pkw+=",";pkw+=kw;}
-          Log("[SHADER-KEYWORDS] shader=%s active=[%s] probedEmission=[%s]",s.name.c_str(),akw.c_str(),pkw.c_str());
+    if(manual || settings.DetailedDiagnostics()){
+      Log("[GLOBAL-MATERIAL-SCAN] shaders=%zu renderers=%zu chars=%zu mode=%s",
+          catalog->shaders.size(),catalog->totalRenderers,catalog->detectedCharacters.size(),
+          managedRefl?"managed":icallRefl?"icall":matNamesRefl?"matNames":"probe");
+      for(const auto& s:catalog->shaders){
+        if(s.name.rfind("HGRP/Character",0)==0){
+          Log("[GLOBAL-MATERIAL-SHADER] name=%s slots=%zu props=%zu",s.name.c_str(),s.rendererCount,s.properties.size());
+          if(s.name=="HGRP/CharacterNPR"||s.name=="HGRP/CharacterNPR_Skin"){
+            std::string akw,pkw;
+            if(auto kit=keywordsByShader.find(s.name);kit!=keywordsByShader.end())
+              for(const auto& kw:kit->second){if(!akw.empty())akw+=",";akw+=kw;}
+            if(auto pit=probedKeywordsByShader.find(s.name);pit!=probedKeywordsByShader.end())
+              for(const auto& kw:pit->second){if(!pkw.empty())pkw+=",";pkw+=kw;}
+            Log("[SHADER-KEYWORDS] shader=%s active=[%s] probedEmission=[%s]",s.name.c_str(),akw.c_str(),pkw.c_str());
+          }
         }
       }
     }
@@ -803,6 +810,594 @@ void ScanLiveShaders() noexcept {
     Log("[GLOBAL-MATERIAL-SCAN-GAP] reason=%s",error.what());
   }
 }
+
+struct GraffitiVert { float x,y,z,u,v; };
+struct GraffitiTri { GraffitiVert v[3]; };
+
+#pragma optimize("g", off)
+__declspec(noinline) bool Bake3DBodyGraffitiPng(
+    bool isMilk,
+    const std::vector<GraffitiVert>& bestVerts,
+    const std::vector<GraffitiTri>& bestTris,
+    const std::filesystem::path& pluginDir,
+    const std::string& safeCharIn,
+    const std::string& matchedChar,
+    const std::string& matchedMesh,
+    bool zUp, float upSign, float frontSign, float hWomb, float effSpan,
+    bool isMirroredUV, double aU,
+    std::string& outPathUtf8, size_t& outBakedPx) noexcept {
+  outPathUtf8.clear();
+  outBakedPx=0;
+  try{
+    auto getH=[&](const GraffitiVert& v){return zUp?v.z:v.y;};
+    auto getD=[&](const GraffitiVert& v){return zUp?v.y:v.z;};
+
+    auto loadGraffitiSrc=[&](int& outW,int& outH,std::vector<unsigned char>& outRgba)->bool{
+      outW=0;outH=0;outRgba.clear();
+      std::vector<unsigned char> pngBytes;
+      std::error_code ec;
+      const wchar_t* srcName=isMilk?L"body_milk_1024.png":L"body_graffiti_1024.png";
+      std::filesystem::path cands[2]={
+        pluginDir/L"body_overlays"/srcName,
+        std::filesystem::path(L"C:\\Users\\asus\\Desktop\\EFF-EX\\assets\\body_overlays")/srcName
+      };
+      for(const auto& p:cands){
+        if(!p.empty()&&std::filesystem::is_regular_file(p,ec)){
+          const auto fsz=std::filesystem::file_size(p,ec);
+          if(!ec&&fsz>0&&fsz<=32*1024*1024){
+            std::ifstream in(p,std::ios::binary);
+            pngBytes.resize(static_cast<size_t>(fsz));
+            if(in.read(reinterpret_cast<char*>(pngBytes.data()),std::streamsize(fsz)))break;
+            pngBytes.clear();
+          }
+        }
+      }
+      if(pngBytes.empty())pngBytes=isMilk?EiemFaceOverlayAssets::DecodeBodyMilkPng():EiemFaceOverlayAssets::DecodeBodyGraffitiPng();
+      if(pngBytes.empty())return false;
+      struct ComGuard{HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);~ComGuard(){if(SUCCEEDED(hr))CoUninitialize();}} com;
+      Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+      if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))))return false;
+      Microsoft::WRL::ComPtr<IWICStream> stream;
+      Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+      Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+      Microsoft::WRL::ComPtr<IWICFormatConverter> conv;
+      UINT iw=0,ih=0;
+      if(SUCCEEDED(factory->CreateStream(&stream))&&
+         SUCCEEDED(stream->InitializeFromMemory(pngBytes.data(),DWORD(pngBytes.size())))&&
+         SUCCEEDED(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnDemand,&decoder))&&
+         SUCCEEDED(decoder->GetFrame(0,&frame))&&
+         SUCCEEDED(frame->GetSize(&iw,&ih))&&iw>0&&ih>0&&iw<=4096&&ih<=4096&&
+         SUCCEEDED(factory->CreateFormatConverter(&conv))&&
+         SUCCEEDED(conv->Initialize(frame.Get(),GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))){
+        outW=int(iw);outH=int(ih);
+        outRgba.resize(size_t(outW)*size_t(outH)*4);
+        if(SUCCEEDED(conv->CopyPixels(nullptr,UINT(outW*4),UINT(outRgba.size()),outRgba.data())))return true;
+        outRgba.clear();
+      }
+      return false;
+    };
+
+    int srcW=0,srcH=0;
+    std::vector<unsigned char> srcRgba;
+    if(!loadGraffitiSrc(srcW,srcH,srcRgba))return false;
+
+    const float S=std::clamp(effSpan/1.55f,0.70f,1.35f);
+    const float xRightSign=(!isMirroredUV&&std::fabs(aU)>1e-4)?(aU>0.0?1.0f:-1.0f):(zUp?1.0f:-1.0f);
+
+    // Measure actual mesh vertical extent relative to hWomb so full body (neck/shoulders down to ankles/feet) is covered
+    float dyMeshMin=1e9f, dyMeshMax=-1e9f;
+    for(const auto& v:bestVerts){
+      const float dy=(getH(v)-hWomb)*upSign;
+      if(dy<dyMeshMin)dyMeshMin=dy;
+      if(dy>dyMeshMax)dyMeshMax=dy;
+    }
+    if(dyMeshMin>dyMeshMax){dyMeshMin=-1.00f*S;dyMeshMax=+0.46f*S;}
+    const float dyTop=std::clamp(std::max(0.46f*S,dyMeshMax+0.01f),0.42f*S,0.62f*S);
+    const float dyBot=std::clamp(std::min(-0.98f*S,dyMeshMin-0.01f),-1.14f*S,-0.90f*S);
+    const float dyCrotch=-0.26f*S;
+    const float armStart=0.190f*S;
+
+    // 1. Per-height-slice geometric midpoint (p05+p95)/2, torso half-width/half-depth, and per-leg X/D bounds
+    // Using (p05+p95)/2 prevents high-poly breast submeshes from pulling dMid forward,
+    // and normalized elliptical (lx/hw, dd/hd) eliminates side-hip barcode streaking!
+    constexpr int kSlices=48;
+    const float dyLo=dyBot-0.04f*S, dyHi=dyTop+0.04f*S;
+    std::vector<float> sliceDs[kSlices];
+    std::vector<float> sliceAbsX[kSlices];
+    std::vector<float> sliceLegL[kSlices], sliceLegLD[kSlices];
+    std::vector<float> sliceLegR[kSlices], sliceLegRD[kSlices];
+    for(const auto& v:bestVerts){
+      const float lx=v.x*xRightSign;
+      const float dy=(getH(v)-hWomb)*upSign;
+      const float vd=getD(v)*frontSign;
+      if(std::fabs(lx)<=armStart+0.025f*S&&dy>=dyLo&&dy<=dyHi){
+        const int bi=std::clamp(int((dy-dyLo)/(dyHi-dyLo)*float(kSlices)),0,kSlices-1);
+        sliceDs[bi].push_back(vd);
+        sliceAbsX[bi].push_back(std::fabs(lx));
+        if(dy<dyCrotch+0.02f*S){
+          if(lx<-0.010f*S){sliceLegL[bi].push_back(lx);sliceLegLD[bi].push_back(vd);}
+          else if(lx>0.010f*S){sliceLegR[bi].push_back(lx);sliceLegRD[bi].push_back(vd);}
+        }
+      }
+    }
+    float dMidSlice[kSlices]{};
+    float torsoHalfW[kSlices]{};
+    float torsoHalfD[kSlices]{};
+    float legLMin[kSlices]{}, legLMax[kSlices]{}, legLMidD[kSlices]{}, legLHalfD[kSlices]{};
+    float legRMin[kSlices]{}, legRMax[kSlices]{}, legRMidD[kSlices]{}, legRHalfD[kSlices]{};
+    bool sliceValid[kSlices]{};
+    bool legLValid[kSlices]{};
+    bool legRValid[kSlices]{};
+    float globalDMid=0.0f;
+    {
+      std::vector<float> allMids;
+      for(int i=0;i<kSlices;++i){
+        if(sliceDs[i].size()>=6){
+          auto& ds=sliceDs[i];
+          std::sort(ds.begin(),ds.end());
+          const size_t n=ds.size();
+          const float dLo=ds[n*5/100];
+          const float dHi=ds[std::min(n-1,n*95/100)];
+          dMidSlice[i]=0.5f*(dLo+dHi);
+          torsoHalfD[i]=std::clamp(0.5f*(dHi-dLo),0.045f*S,0.22f*S);
+          auto& ax=sliceAbsX[i];
+          std::sort(ax.begin(),ax.end());
+          torsoHalfW[i]=std::clamp(ax[std::min(ax.size()-1,ax.size()*96/100)],0.075f*S,armStart);
+          sliceValid[i]=true;
+          allMids.push_back(dMidSlice[i]);
+        }
+        if(sliceLegL[i].size()>=4){
+          auto& ll=sliceLegL[i];
+          std::sort(ll.begin(),ll.end());
+          legLMin[i]=ll[ll.size()*3/100];
+          legLMax[i]=ll[std::min(ll.size()-1,ll.size()*97/100)];
+          if(legLMax[i]-legLMin[i]<0.04f*S){
+            const float c=0.5f*(legLMin[i]+legLMax[i]);
+            legLMin[i]=c-0.025f*S; legLMax[i]=c+0.025f*S;
+          }
+          auto& ld=sliceLegLD[i];
+          std::sort(ld.begin(),ld.end());
+          const float ldLo=ld[ld.size()*5/100], ldHi=ld[std::min(ld.size()-1,ld.size()*95/100)];
+          legLMidD[i]=0.5f*(ldLo+ldHi);
+          legLHalfD[i]=std::clamp(0.5f*(ldHi-ldLo),0.030f*S,0.16f*S);
+          legLValid[i]=true;
+        }
+        if(sliceLegR[i].size()>=4){
+          auto& lr=sliceLegR[i];
+          std::sort(lr.begin(),lr.end());
+          legRMin[i]=lr[lr.size()*3/100];
+          legRMax[i]=lr[std::min(lr.size()-1,lr.size()*97/100)];
+          if(legRMax[i]-legRMin[i]<0.04f*S){
+            const float c=0.5f*(legRMin[i]+legRMax[i]);
+            legRMin[i]=c-0.025f*S; legRMax[i]=c+0.025f*S;
+          }
+          auto& rd=sliceLegRD[i];
+          std::sort(rd.begin(),rd.end());
+          const float rdLo=rd[rd.size()*5/100], rdHi=rd[std::min(rd.size()-1,rd.size()*95/100)];
+          legRMidD[i]=0.5f*(rdLo+rdHi);
+          legRHalfD[i]=std::clamp(0.5f*(rdHi-rdLo),0.030f*S,0.16f*S);
+          legRValid[i]=true;
+        }
+      }
+      if(!allMids.empty()){
+        std::nth_element(allMids.begin(),allMids.begin()+allMids.size()/2,allMids.end());
+        globalDMid=allMids[allMids.size()/2];
+      }
+      for(int i=0;i<kSlices;++i){
+        if(!sliceValid[i]){
+          float bestD=globalDMid, bestW=0.14f*S, bestHD=0.09f*S; int bestDist=999;
+          for(int j=0;j<kSlices;++j){
+            if(sliceValid[j]&&std::abs(j-i)<bestDist){bestDist=std::abs(j-i);bestD=dMidSlice[j];bestW=torsoHalfW[j];bestHD=torsoHalfD[j];}
+          }
+          dMidSlice[i]=bestD; torsoHalfW[i]=bestW; torsoHalfD[i]=bestHD;
+        }
+        if(!legLValid[i]){
+          float bMin=-0.16f*S, bMax=-0.02f*S, bMD=dMidSlice[i], bHD=0.06f*S; int bestDist=999;
+          for(int j=0;j<kSlices;++j){
+            if(legLValid[j]&&std::abs(j-i)<bestDist){bestDist=std::abs(j-i);bMin=legLMin[j];bMax=legLMax[j];bMD=legLMidD[j];bHD=legLHalfD[j];}
+          }
+          legLMin[i]=bMin; legLMax[i]=bMax; legLMidD[i]=bMD; legLHalfD[i]=bHD;
+        }
+        if(!legRValid[i]){
+          float bMin=+0.02f*S, bMax=+0.16f*S, bMD=dMidSlice[i], bHD=0.06f*S; int bestDist=999;
+          for(int j=0;j<kSlices;++j){
+            if(legRValid[j]&&std::abs(j-i)<bestDist){bestDist=std::abs(j-i);bMin=legRMin[j];bMax=legRMax[j];bMD=legRMidD[j];bHD=legRHalfD[j];}
+          }
+          legRMin[i]=bMin; legRMax[i]=bMax; legRMidD[i]=bMD; legRHalfD[i]=bHD;
+        }
+      }
+      // 3-tap box smooth on dMidSlice, torsoHalfW, and torsoHalfD to eliminate sudden jumps at separate breast/hip submeshes
+      float smD[kSlices]{}, smW[kSlices]{}, smHD[kSlices]{};
+      for(int i=0;i<kSlices;++i){
+        const int i0=std::max(0,i-1), i1=std::min(kSlices-1,i+1);
+        smD[i]=(dMidSlice[i0]+2.f*dMidSlice[i]+dMidSlice[i1])*0.25f;
+        smW[i]=(torsoHalfW[i0]+2.f*torsoHalfW[i]+torsoHalfW[i1])*0.25f;
+        smHD[i]=(torsoHalfD[i0]+2.f*torsoHalfD[i]+torsoHalfD[i1])*0.25f;
+      }
+      for(int i=0;i<kSlices;++i){dMidSlice[i]=smD[i];torsoHalfW[i]=smW[i];torsoHalfD[i]=smHD[i];}
+    }
+    auto sampleSlice=[&](const float* arr,float dy)->float{
+      const float f=std::clamp((dy-dyLo)/(dyHi-dyLo)*float(kSlices)-0.5f,0.f,float(kSlices-1));
+      const int i0=std::clamp(int(std::floor(f)),0,kSlices-1);
+      const int i1=std::min(i0+1,kSlices-1);
+      const float t=f-float(i0);
+      return arr[i0]*(1.f-t)+arr[i1]*t;
+    };
+    auto getSliceDMid=[&](float dy)->float{return sampleSlice(dMidSlice,dy);};
+
+    // 2. Left & Right Arm centerlines (|lx| > armStart) for seamless 360-degree cylindrical arm wrap
+    constexpr int kArmSlices=16;
+    float armMaxR[2]={armStart,armStart};
+    bool armValid[2]={false,false};
+    float armMidH[2][kArmSlices]{};
+    float armMidD[2][kArmSlices]{};
+    for(const auto& v:bestVerts){
+      const float lx=v.x*xRightSign;
+      const float dy=(getH(v)-hWomb)*upSign;
+      const float ax=std::fabs(lx);
+      if(ax>armStart&&dy>-0.55f*S){
+        const int side=(lx>=0.f)?0:1;
+        if(ax>armMaxR[side])armMaxR[side]=ax;
+      }
+    }
+    for(int side=0;side<2;++side){
+      if(armMaxR[side]<=armStart+0.04f*S)continue;
+      std::vector<float> bh[kArmSlices], bd[kArmSlices];
+      const float invSpan=1.0f/std::max(1e-4f,armMaxR[side]-armStart);
+      for(const auto& v:bestVerts){
+        const float lx=v.x*xRightSign;
+        const float dy=(getH(v)-hWomb)*upSign;
+        if(((side==0)?(lx>armStart):(lx<-armStart))&&dy>-0.55f*S){
+          const float r=std::fabs(lx);
+          const int bi=std::clamp(int((r-armStart)*invSpan*float(kArmSlices)),0,kArmSlices-1);
+          bh[bi].push_back(dy);
+          bd[bi].push_back(getD(v)*frontSign);
+        }
+      }
+      bool bv[kArmSlices]{};
+      int validCnt=0;
+      for(int i=0;i<kArmSlices;++i){
+        if(bh[i].size()>=3){
+          std::nth_element(bh[i].begin(),bh[i].begin()+bh[i].size()/2,bh[i].end());
+          std::nth_element(bd[i].begin(),bd[i].begin()+bd[i].size()/2,bd[i].end());
+          armMidH[side][i]=bh[i][bh[i].size()/2];
+          armMidD[side][i]=bd[i][bd[i].size()/2];
+          bv[i]=true;
+          ++validCnt;
+        }
+      }
+      if(validCnt>0){
+        armValid[side]=true;
+        for(int i=0;i<kArmSlices;++i){
+          if(bv[i])continue;
+          int bestDist=999; float bestH=0.15f*S, bestD=globalDMid;
+          for(int j=0;j<kArmSlices;++j){
+            if(bv[j]&&std::abs(j-i)<bestDist){bestDist=std::abs(j-i);bestH=armMidH[side][j];bestD=armMidD[side][j];}
+          }
+          armMidH[side][i]=bestH;
+          armMidD[side][i]=bestD;
+        }
+      }
+    }
+    auto sampleArmSlice=[&](int side,const float arr[kArmSlices],float r)->float{
+      const float t=std::clamp((r-armStart)/std::max(1e-4f,armMaxR[side]-armStart),0.f,1.f);
+      const float f=std::clamp(t*float(kArmSlices)-0.5f,0.f,float(kArmSlices-1));
+      const int i0=std::clamp(int(std::floor(f)),0,kArmSlices-1);
+      const int i1=std::min(i0+1,kArmSlices-1);
+      const float frac=f-float(i0);
+      return arr[i0]*(1.f-frac)+arr[i1]*frac;
+    };
+
+    // 3. Full-body anatomical zones matching the actual painted silhouette of body_milk_1024.png & body_graffiti_1024.png
+    // Tight silhouette envelope eliminates empty side margins so breasts, waist sides, ribs, hips, and legs are 100% covered!
+    struct ZoneSpec {
+      bool isFront;
+      float uCenter;
+      float hwTorso; // painted half-width at chest/waist (sv <= 0.30)
+      float hwHip;   // painted half-width at hips/upper thighs (sv ~ 0.44)
+      float hwLeg;   // painted half-width at shins/ankles (sv ~ 0.80)
+      float svTop,svBelly,svCrotch,svBot;
+    };
+    const ZoneSpec zones[2]={
+      isMilk ? ZoneSpec{true,  0.158f, 0.088f, 0.138f, 0.105f, 0.030f, 0.330f, 0.455f, 0.850f}
+             : ZoneSpec{true,  0.165f, 0.084f, 0.132f, 0.102f, 0.050f, 0.330f, 0.455f, 0.800f},
+      isMilk ? ZoneSpec{false, 0.452f, 0.084f, 0.118f, 0.088f, 0.055f, 0.330f, 0.455f, 0.885f}
+             : ZoneSpec{false, 0.450f, 0.082f, 0.112f, 0.086f, 0.055f, 0.330f, 0.455f, 0.960f},
+    };
+    struct ArmZoneSpec {
+      float su0,su1,sv0,sv1;
+    };
+    const ArmZoneSpec armZones[2]={
+      isMilk ? ArmZoneSpec{0.602f, 0.998f, 0.042f, 0.248f}
+             : ArmZoneSpec{0.650f, 0.960f, 0.105f, 0.200f},
+      isMilk ? ArmZoneSpec{0.630f, 0.982f, 0.281f, 0.434f}
+             : ArmZoneSpec{0.695f, 0.960f, 0.295f, 0.430f},
+    };
+
+    // Piecewise-linear vertical mapping anchored at Neck/Shoulders -> Belly -> Crotch -> Ankles/Feet
+    auto dyToSv=[&](float dy,const ZoneSpec& z)->float{
+      if(dy>=0.0f){
+        const float t=std::clamp(dy/std::max(1e-4f,dyTop),0.f,1.f);
+        return z.svBelly+t*(z.svTop-z.svBelly);
+      }else if(dy>=dyCrotch){
+        const float t=std::clamp((-dy)/std::max(1e-4f,-dyCrotch),0.f,1.f);
+        return z.svBelly+t*(z.svCrotch-z.svBelly);
+      }else{
+        const float t=std::clamp((dyCrotch-dy)/std::max(1e-4f,dyCrotch-dyBot),0.f,1.f);
+        return z.svCrotch+t*(z.svBot-z.svCrotch);
+      }
+    };
+    // Smooth painted half-width at source row sv
+    auto svToSrcHalfW=[&](float sv,const ZoneSpec& z)->float{
+      if(sv<=0.28f){
+        return z.hwTorso;
+      }else if(sv<=z.svCrotch){
+        const float t=std::clamp((sv-0.28f)/std::max(1e-4f,z.svCrotch-0.28f),0.f,1.f);
+        return z.hwTorso+t*(z.hwHip-z.hwTorso);
+      }else{
+        const float t=std::clamp((sv-z.svCrotch)/std::max(1e-4f,z.svBot-z.svCrotch),0.f,1.f);
+        return z.hwHip+t*(z.hwLeg-z.hwHip);
+      }
+    };
+
+    // Adaptive output resolution: if body UVs occupy < 40% of the atlas (e.g. 1/4 quadrant),
+    // bake at 4096x4096 so effective body texel density stays crisp (>= 2048 equivalent).
+    double totalUvTriArea=0.0;
+    for(const auto& tri:bestTris){
+      const GraffitiVert& ta=tri.v[0]; const GraffitiVert& tb=tri.v[1]; const GraffitiVert& tc=tri.v[2];
+      if(ta.u<-0.05f||ta.u>1.05f||tb.u<-0.05f||tb.u>1.05f||tc.u<-0.05f||tc.u>1.05f||
+         ta.v<-0.05f||ta.v>1.05f||tb.v<-0.05f||tb.v>1.05f||tc.v<-0.05f||tc.v>1.05f)continue;
+      if(std::fabs(ta.u-tb.u)>0.45f||std::fabs(tb.u-tc.u)>0.45f||std::fabs(tc.u-ta.u)>0.45f||
+         std::fabs(ta.v-tb.v)>0.45f||std::fabs(tb.v-tc.v)>0.45f||std::fabs(tc.v-ta.v)>0.45f)continue;
+      totalUvTriArea+=0.5*std::fabs(double(tb.u-ta.u)*double(tc.v-ta.v)-double(tb.v-ta.v)*double(tc.u-ta.u));
+    }
+    const int kOutW=(totalUvTriArea>0.01&&totalUvTriArea<0.38)?4096:2048;
+    const int kOutH=kOutW;
+    std::vector<unsigned char> canvas(size_t(kOutW)*size_t(kOutH)*4,0);
+    constexpr float kPi=3.14159265358979323846f;
+    constexpr float kHalfPi=0.5f*kPi;
+
+    // Normalized elliptical arc-length projection for Torso & Legs:
+    // Wraps smoothly around front, sides, and back with zero side-hip barcode streaking and zero center pinching!
+    auto calcOrthoCoord=[&](const GraffitiVert& vk,const ZoneSpec& z,bool isLegTri,bool triRightLeg,float& outSu,float& outSv){
+      const float lx=vk.x*xRightSign;
+      const float dy=(getH(vk)-hWomb)*upSign;
+      const float vd=getD(vk)*frontSign;
+      const float sv=dyToSv(dy,z);
+      const float srcHW=svToSrcHalfW(sv,z);
+      outSv=sv;
+      if(!isLegTri){
+        const float hw3d=std::max(0.075f*S,sampleSlice(torsoHalfW,dy));
+        const float hd3d=std::max(0.045f*S,sampleSlice(torsoHalfD,dy));
+        const float ux=lx/hw3d;
+        const float ud=(vd-getSliceDMid(dy))/hd3d;
+        const float th=std::atan2(ux,ud);
+        if(z.isFront){
+          const float nx=std::clamp(th/kHalfPi,-1.0f,1.0f);
+          outSu=z.uCenter+nx*srcHW;
+        }else{
+          const float bTh=(th>=0.f)?(kPi-th):(-kPi-th);
+          const float nx=std::clamp(bTh/kHalfPi,-1.0f,1.0f);
+          outSu=z.uCenter-nx*srcHW;
+        }
+      }else{
+        const float lMin=triRightLeg?sampleSlice(legRMin,dy):sampleSlice(legLMin,dy);
+        const float lMax=triRightLeg?sampleSlice(legRMax,dy):sampleSlice(legLMax,dy);
+        const float legMidD=triRightLeg?sampleSlice(legRMidD,dy):sampleSlice(legLMidD,dy);
+        const float legHD=std::max(0.030f*S,triRightLeg?sampleSlice(legRHalfD,dy):sampleSlice(legLHalfD,dy));
+        const float legCenter=0.5f*(lMin+lMax);
+        const float legHW=std::max(0.025f*S,0.5f*(lMax-lMin));
+        const float ux=(lx-legCenter)/legHW;
+        const float ud=(vd-legMidD)/legHD;
+        const float th=std::atan2(ux,ud);
+        const float legSpan=srcHW;
+        if(z.isFront){
+          const float nx=std::clamp(th/kHalfPi,-1.0f,1.0f);
+          const float tLeg=0.5f+0.5f*nx;
+          outSu=triRightLeg?(z.uCenter+tLeg*legSpan):(z.uCenter-legSpan+tLeg*legSpan);
+        }else{
+          const float bTh=(th>=0.f)?(kPi-th):(-kPi-th);
+          const float nx=std::clamp(bTh/kHalfPi,-1.0f,1.0f);
+          const float tLeg=0.5f+0.5f*nx;
+          outSu=triRightLeg?(z.uCenter-tLeg*legSpan):(z.uCenter+legSpan-tLeg*legSpan);
+        }
+      }
+    };
+
+    for(const auto& tri:bestTris){
+      const GraffitiVert& a=tri.v[0]; const GraffitiVert& b=tri.v[1]; const GraffitiVert& c=tri.v[2];
+      if(a.u<-0.05f||a.u>1.05f||b.u<-0.05f||b.u>1.05f||c.u<-0.05f||c.u>1.05f||
+         a.v<-0.05f||a.v>1.05f||b.v<-0.05f||b.v>1.05f||c.v<-0.05f||c.v>1.05f)continue;
+      if(std::fabs(a.u-b.u)>0.45f||std::fabs(b.u-c.u)>0.45f||std::fabs(c.u-a.u)>0.45f||
+         std::fabs(a.v-b.v)>0.45f||std::fabs(b.v-c.v)>0.45f||std::fabs(c.v-a.v)>0.45f)continue;
+
+      const float rawCx=(a.x+b.x+c.x)*(1.f/3.f);
+      const float cx=rawCx*xRightSign;
+      const float cy=((getH(a)+getH(b)+getH(c))*(1.f/3.f)-hWomb)*upSign;
+      const float cd=(getD(a)+getD(b)+getD(c))*(1.f/3.f)*frontSign;
+
+      const int armSide=(cx>=0.f)?0:1;
+      const bool isArmTri=(std::fabs(cx)>armStart&&cy>-0.55f*S&&armValid[armSide]);
+
+      float suV[3]{}, svV[3]{};
+      float suMin=0.f, suMax=1.f, svMin=0.f, svMax=1.f;
+      bool wrapArmV=false;
+
+      if(isArmTri){
+        const auto& az=armZones[armSide];
+        suMin=az.su0; suMax=az.su1; svMin=az.sv0; svMax=az.sv1;
+        wrapArmV=true;
+        const float invArmLen=1.0f/std::max(0.05f*S,armMaxR[armSide]-armStart);
+        float tWrap[3]{};
+        for(int k=0;k<3;++k){
+          const float r=std::fabs(tri.v[k].x*xRightSign);
+          const float tAlong=std::clamp((r-armStart)*invArmLen,0.f,1.f);
+          suV[k]=az.su0+tAlong*(az.su1-az.su0);
+          const float dh=(getH(tri.v[k])-hWomb)*upSign-sampleArmSlice(armSide,armMidH[armSide],r);
+          const float dd=getD(tri.v[k])*frontSign-sampleArmSlice(armSide,armMidD[armSide],r);
+          tWrap[k]=(std::atan2(dh,dd)+kPi)/(2.0f*kPi);
+        }
+        const float wMin=std::min({tWrap[0],tWrap[1],tWrap[2]});
+        const float wMax=std::max({tWrap[0],tWrap[1],tWrap[2]});
+        if(wMax-wMin>0.5f){
+          for(int k=0;k<3;++k){if(tWrap[k]<0.5f)tWrap[k]+=1.0f;}
+        }
+        for(int k=0;k<3;++k)svV[k]=tWrap[k];
+      }else{
+        if(cy<dyBot-0.08f*S||cy>dyTop+0.08f*S)continue;
+        const float localMid=getSliceDMid(cy);
+        const bool triFront=(cd>=localMid);
+        const bool isLegTri=(cy<dyCrotch);
+        const bool triRightLeg=(cx>=0.f);
+        const auto& z=zones[triFront?0:1];
+        suMin=std::max(0.0f,z.uCenter-z.hwHip);
+        suMax=std::min(0.60f,z.uCenter+z.hwHip);
+        svMin=z.svTop; svMax=z.svBot;
+        for(int k=0;k<3;++k){
+          calcOrthoCoord(tri.v[k],z,isLegTri,triRightLeg,suV[k],svV[k]);
+        }
+      }
+
+      const float x0=a.u*float(kOutW-1), y0=(1.f-a.v)*float(kOutH-1);
+      const float x1=b.u*float(kOutW-1), y1=(1.f-b.v)*float(kOutH-1);
+      const float x2=c.u*float(kOutW-1), y2=(1.f-c.v)*float(kOutH-1);
+      const float area=(x1-x0)*(y2-y0)-(y1-y0)*(x2-x0);
+      if(std::fabs(area)<1e-3f)continue;
+      const float invArea=1.0f/area;
+
+      const int minXpx=std::clamp(int(std::floor(std::min({x0,x1,x2}))),0,kOutW-1);
+      const int maxXpx=std::clamp(int(std::ceil (std::max({x0,x1,x2}))),0,kOutW-1);
+      const int minYpx=std::clamp(int(std::floor(std::min({y0,y1,y2}))),0,kOutH-1);
+      const int maxYpx=std::clamp(int(std::ceil (std::max({y0,y1,y2}))),0,kOutH-1);
+
+      for(int py=minYpx;py<=maxYpx;++py){
+        const float fy=float(py)+0.5f;
+        for(int px=minXpx;px<=maxXpx;++px){
+          const float fx=float(px)+0.5f;
+          const float w0=((x1-fx)*(y2-fy)-(y1-fy)*(x2-fx))*invArea;
+          const float w1=((x2-fx)*(y0-fy)-(y2-fy)*(x0-fx))*invArea;
+          const float w2=1.0f-w0-w1;
+          if(w0<-0.015f||w1<-0.015f||w2<-0.015f)continue;
+          const float su=std::clamp(w0*suV[0]+w1*suV[1]+w2*suV[2],suMin,suMax);
+          float sv=0.f;
+          if(wrapArmV){
+            float tw=w0*svV[0]+w1*svV[1]+w2*svV[2];
+            tw=tw-std::floor(tw);
+            sv=svMin+tw*(svMax-svMin);
+          }else{
+            sv=std::clamp(w0*svV[0]+w1*svV[1]+w2*svV[2],svMin,svMax);
+          }
+
+          const float sfx=std::clamp(su,0.f,1.f)*float(srcW-1);
+          const float sfy=std::clamp(sv,0.f,1.f)*float(srcH-1);
+          const int sx0=std::clamp(int(sfx),0,srcW-1);
+          const int sy0=std::clamp(int(sfy),0,srcH-1);
+          const int sx1=std::min(sx0+1,srcW-1);
+          const int sy1=std::min(sy0+1,srcH-1);
+          const unsigned char* p00=srcRgba.data()+(size_t(sy0)*size_t(srcW)+size_t(sx0))*4;
+          const unsigned char* p10=srcRgba.data()+(size_t(sy0)*size_t(srcW)+size_t(sx1))*4;
+          const unsigned char* p01=srcRgba.data()+(size_t(sy1)*size_t(srcW)+size_t(sx0))*4;
+          const unsigned char* p11=srcRgba.data()+(size_t(sy1)*size_t(srcW)+size_t(sx1))*4;
+          if((p00[3]|p10[3]|p01[3]|p11[3])==0)continue;
+          // Clean ringing-free bilinear sampling (no negative-lobe overshoot, no staircase S-curve)
+          const float tx=sfx-float(sx0), ty=sfy-float(sy0);
+          const float w00=(1.f-tx)*(1.f-ty), w10=tx*(1.f-ty), w01=(1.f-tx)*ty, w11=tx*ty;
+          const float fa=p00[3]*w00+p10[3]*w10+p01[3]*w01+p11[3]*w11;
+          const unsigned char effA=static_cast<unsigned char>(std::clamp(int(fa+0.5f),0,255));
+          if(effA>2){
+            unsigned char* dst=canvas.data()+(size_t(py)*size_t(kOutW)+size_t(px))*4;
+            if(effA>dst[3]){
+              if(dst[3]==0)++outBakedPx;
+              dst[0]=static_cast<unsigned char>(std::clamp(int(p00[0]*w00+p10[0]*w10+p01[0]*w01+p11[0]*w11+0.5f),0,255));
+              dst[1]=static_cast<unsigned char>(std::clamp(int(p00[1]*w00+p10[1]*w10+p01[1]*w01+p11[1]*w11+0.5f),0,255));
+              dst[2]=static_cast<unsigned char>(std::clamp(int(p00[2]*w00+p10[2]*w10+p01[2]*w01+p11[2]*w11+0.5f),0,255));
+              dst[3]=effA;
+            }
+          }
+        }
+      }
+    }
+
+    if(outBakedPx<200)return false;
+
+    std::vector<unsigned char> bleed=canvas;
+    const int dx8[8]={-1,1,0,0,-1,-1,1,1}, dy8[8]={0,0,-1,1,-1,1,-1,1};
+    for(int pass=0;pass<2;++pass){
+      const std::vector<unsigned char>& srcB=(pass==0)?canvas:bleed;
+      std::vector<unsigned char> nextB=srcB;
+      for(int py=1;py<kOutH-1;++py){
+        for(int px=1;px<kOutW-1;++px){
+          const size_t idx=(size_t(py)*size_t(kOutW)+size_t(px))*4;
+          if(srcB[idx+3]!=0)continue;
+          int bestA=0;
+          size_t bestN=0;
+          for(int d=0;d<8;++d){
+            const size_t nIdx=(size_t(py+dy8[d])*size_t(kOutW)+size_t(px+dx8[d]))*4;
+            if(srcB[nIdx+3]>bestA){bestA=srcB[nIdx+3];bestN=nIdx;}
+          }
+          if(bestA>16){
+            nextB[idx+0]=srcB[bestN+0];
+            nextB[idx+1]=srcB[bestN+1];
+            nextB[idx+2]=srcB[bestN+2];
+            nextB[idx+3]=static_cast<unsigned char>(bestA);
+          }
+        }
+      }
+      bleed.swap(nextB);
+    }
+    for(size_t i=0;i<bleed.size();i+=4){
+      std::swap(bleed[i+0],bleed[i+2]);
+    }
+
+    std::string safeChar=safeCharIn;
+    for(char& ch2:safeChar){
+      if(!((ch2>='a'&&ch2<='z')||(ch2>='A'&&ch2<='Z')||(ch2>='0'&&ch2<='9')||ch2=='_'||ch2=='-'))ch2='_';
+    }
+    std::filesystem::path cacheDir=pluginDir/L".eff-cache";
+    std::error_code ec;
+    std::filesystem::create_directories(cacheDir,ec);
+    const std::string prefix=std::string(isMilk?"milk_3d_":"graffiti_3d_")+safeChar+"_";
+    for(const auto& ent:std::filesystem::directory_iterator(cacheDir,ec)){
+      if(ent.is_regular_file(ec)){
+        const std::string fn=ent.path().filename().string();
+        if(fn.rfind(prefix,0)==0&&fn.size()>4&&fn.substr(fn.size()-4)==".png"){
+          std::filesystem::remove(ent.path(),ec);
+        }
+      }
+    }
+    const std::string outName=prefix+std::to_string(GetTickCount64()%100000ULL)+".png";
+    const std::filesystem::path outPath=cacheDir/outName;
+
+    struct ComGuard{HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);~ComGuard(){if(SUCCEEDED(hr))CoUninitialize();}} com;
+    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+    Microsoft::WRL::ComPtr<IWICStream> stream;
+    Microsoft::WRL::ComPtr<IWICBitmapEncoder> encoder;
+    Microsoft::WRL::ComPtr<IWICBitmapFrameEncode> frame;
+    WICPixelFormatGUID fmt=GUID_WICPixelFormat32bppBGRA;
+    if(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)))&&
+       SUCCEEDED(factory->CreateStream(&stream))&&
+       SUCCEEDED(stream->InitializeFromFilename(outPath.wstring().c_str(),GENERIC_WRITE))&&
+       SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng,nullptr,&encoder))&&
+       SUCCEEDED(encoder->Initialize(stream.Get(),WICBitmapEncoderNoCache))&&
+       SUCCEEDED(encoder->CreateNewFrame(&frame,nullptr))&&
+       SUCCEEDED(frame->Initialize(nullptr))&&
+       SUCCEEDED(frame->SetSize(UINT(kOutW),UINT(kOutH)))&&
+       SUCCEEDED(frame->SetPixelFormat(&fmt))&&
+       SUCCEEDED(frame->WritePixels(UINT(kOutH),UINT(kOutW*4),UINT(bleed.size()),bleed.data()))&&
+       SUCCEEDED(frame->Commit())&&
+       SUCCEEDED(encoder->Commit())){
+      auto u8s=outPath.u8string();
+      outPathUtf8.assign(reinterpret_cast<const char*>(u8s.data()),u8s.size());
+      Log("[GLOW-AUTO-ALIGN-3D-BAKE] ch=%s mesh=%s tris=%zu px=%zu S=%.2f dMid=%.3f xRight=%.0f out=%s",
+          matchedChar.c_str(),matchedMesh.c_str(),bestTris.size(),outBakedPx,S,globalDMid,xRightSign,outPathUtf8.c_str());
+      return true;
+    }
+  }catch(const std::exception& be){
+    Log("[GLOW-AUTO-ALIGN-3D-BAKE-ERR] %s",be.what());
+  }
+  return false;
+}
+#pragma optimize("", on)
 
 void Frame() noexcept {
   using namespace RuntimeControls;
@@ -954,9 +1549,12 @@ void Frame() noexcept {
           bmId=Scalar<int>(api.propertyId,nullptr,ba);
         }
 
-        struct Vert { float x,y,z,u,v; };
+        using Vert = GraffitiVert;
+        using Tri3 = GraffitiTri;
         std::vector<Vert> bestVerts;
         std::vector<Vert> fallbackVerts;
+        std::vector<Tri3> bestTris;
+        std::vector<Tri3> fallbackTris;
         std::string matchedChar,matchedMesh,matchedMat,readMode;
         std::string fbChar,fbMesh,fbMat,fbMode;
         int matchedSubmesh=-1,fbSubmesh=-1;
@@ -1024,6 +1622,7 @@ void Frame() noexcept {
 
             std::vector<Vert> allVerts;
             std::vector<uint8_t> inSkin;
+            std::vector<Tri3> meshTris;
             std::string mode;
 
             // Path 1: CPU-readable mesh (EFF .effres mods)
@@ -1042,7 +1641,7 @@ void Frame() noexcept {
                       allVerts[i]={posRaw[i*3+0],posRaw[i*3+1],posRaw[i*3+2],uvRaw[i*2+0],uvRaw[i*2+1]};
                     }
                     inSkin.assign(n,0);
-                    if(ma.getTriangles&&subCount>1){
+                    if(ma.getTriangles&&(subCount>1||targetSlot==1||targetSlot==2)){
                       for(int sm:skinSubmeshes){
                         if(sm>=subCount)continue;
                         int smIdx=sm;void* sa[]={&smIdx};
@@ -1052,9 +1651,19 @@ void Frame() noexcept {
                           std::vector<int> tris(tLen);
                           if(CopyRaw((char*)tArr.Get()+32,tris.data(),tLen*sizeof(int))){
                             for(int vi:tris)if(vi>=0&&size_t(vi)<n)inSkin[size_t(vi)]=1;
+                            if(targetSlot==1||targetSlot==2){
+                              meshTris.reserve(meshTris.size()+tLen/3);
+                              for(size_t k=0;k+2<tLen;k+=3){
+                                const int i0=tris[k],i1=tris[k+1],i2=tris[k+2];
+                                if(i0>=0&&i1>=0&&i2>=0&&size_t(i0)<n&&size_t(i1)<n&&size_t(i2)<n){
+                                  meshTris.push_back({{allVerts[size_t(i0)],allVerts[size_t(i1)],allVerts[size_t(i2)]}});
+                                }
+                              }
+                            }
                           }
                         }
                       }
+                      if(subCount<=1)std::fill(inSkin.begin(),inSkin.end(),1);
                     }else{
                       std::fill(inSkin.begin(),inSkin.end(),1);
                     }
@@ -1138,12 +1747,16 @@ void Frame() noexcept {
                     }
                     inSkin.assign(size_t(vCnt),0);
                     bool filteredSub=false;
-                    if(subCount>1&&hasNativeIb&&ma.icIdxStart&&ma.icIdxCount&&ma.icIdxFmt){
+                    if((subCount>1||targetSlot==1||targetSlot==2)&&hasNativeIb&&ma.icIdxStart&&ma.icIdxCount&&ma.icIdxFmt){
                       void* ibPtr=fetchNativeIb();
                       const int idxFmt=ma.icIdxFmt(meshObj.Get()); // 0=UInt16, 1=UInt32
                       const size_t idxSize=(idxFmt==1)?4u:2u;
                       std::vector<unsigned char> ibBytes;
                       if(readD3D11Buffer(ibPtr,ibBytes)){
+                        auto readIdx=[&](uint32_t pos)->uint32_t{
+                          if(idxSize==4){uint32_t v32=0;std::memcpy(&v32,ibBytes.data()+size_t(pos)*4,4);return v32;}
+                          uint16_t v16=0;std::memcpy(&v16,ibBytes.data()+size_t(pos)*2,2);return v16;
+                        };
                         for(int sm:skinSubmeshes){
                           if(sm>=subCount)continue;
                           const uint32_t iStart=ma.icIdxStart(meshObj.Get(),sm);
@@ -1151,11 +1764,19 @@ void Frame() noexcept {
                           const uint32_t baseV=ma.icBaseVert?ma.icBaseVert(meshObj.Get(),sm):0u;
                           if(size_t(iStart+iCount)*idxSize<=ibBytes.size()){
                             for(uint32_t k=0;k<iCount;++k){
-                              uint32_t vi=0;
-                              if(idxSize==4){std::memcpy(&vi,ibBytes.data()+size_t(iStart+k)*4,4);}
-                              else{uint16_t v16=0;std::memcpy(&v16,ibBytes.data()+size_t(iStart+k)*2,2);vi=v16;}
-                              vi+=baseV;
-                              if(vi<uint32_t(vCnt)){inSkin[vi]=1;filteredSub=true;}
+                              const uint32_t vi=readIdx(iStart+k)+baseV;
+                              if(vi<uint32_t(vCnt)){inSkin[vi]=1;if(subCount>1)filteredSub=true;}
+                            }
+                            if(targetSlot==1||targetSlot==2){
+                              meshTris.reserve(meshTris.size()+size_t(iCount/3));
+                              for(uint32_t k=0;k+2<iCount;k+=3){
+                                const uint32_t i0=readIdx(iStart+k)+baseV;
+                                const uint32_t i1=readIdx(iStart+k+1)+baseV;
+                                const uint32_t i2=readIdx(iStart+k+2)+baseV;
+                                if(i0<uint32_t(vCnt)&&i1<uint32_t(vCnt)&&i2<uint32_t(vCnt)){
+                                  meshTris.push_back({{allVerts[i0],allVerts[i1],allVerts[i2]}});
+                                }
+                              }
                             }
                           }
                         }
@@ -1187,12 +1808,14 @@ void Frame() noexcept {
                   Log("[GLOW-AUTO-ALIGN-MESH] ch=%s mesh=%s mode=%s verts=%zu x=[%.2f..%.2f] y=[%.2f..%.2f] z=[%.2f..%.2f]",
                       ch.c_str(),mName.c_str(),mode.c_str(),skinVerts.size(),mx0,mx1,my0,my1,mz0,mz1);
                   bestVerts.insert(bestVerts.end(),skinVerts.begin(),skinVerts.end());
+                  if(!meshTris.empty())bestTris.insert(bestTris.end(),meshTris.begin(),meshTris.end());
                   ++mergedMeshes;
                   if(matchedChar.empty()||skinVerts.size()>2000){
                     matchedChar=ch;matchedMat=firstSkinMatName;matchedSubmesh=skinSubmeshes.front();readMode=mode;matchedMesh=mName;
                   }
                 }else{
                   fallbackVerts.insert(fallbackVerts.end(),skinVerts.begin(),skinVerts.end());
+                  if(!meshTris.empty())fallbackTris.insert(fallbackTris.end(),meshTris.begin(),meshTris.end());
                   ++fbMeshes;
                   if(fbChar.empty()||skinVerts.size()>2000){
                     fbChar=ch;fbMat=firstSkinMatName;fbSubmesh=skinSubmeshes.front();fbMode=mode;fbMesh=mName;
@@ -1205,6 +1828,7 @@ void Frame() noexcept {
         }
         if(bestVerts.size()<80&&fallbackVerts.size()>=80){
           bestVerts=std::move(fallbackVerts);
+          bestTris=std::move(fallbackTris);
           matchedChar=fbChar;matchedMesh=fbMesh;matchedMat=fbMat;matchedSubmesh=fbSubmesh;readMode=fbMode;mergedMeshes=fbMeshes;
         }
 
@@ -1403,27 +2027,53 @@ void Frame() noexcept {
             const char* slotTag="Tattoo";
             float appliedScale=outScale;
             if(targetSlot==1||targetSlot==2){
-              // BodyMilk & BodyGraffiti are full-body 1024x1024 UV overlays (standard belly anchor at U=0.160, V_top=0.330, ~0.0075 UV/cm).
-              // For mirrored/non-standard UV mods (e.g. sweetpie), use denser seamless tiling (0.60) so both breasts & limbs are evenly covered!
-              constexpr float kSrcBellyU=0.160f;
-              constexpr float kSrcBellyV=0.330f;
-              constexpr double kSrcUvPerCm=0.0075;
-              slotTag=(targetSlot==1)?"Milk":"Graffiti";
-              const bool isNonStandardUV=isMirroredUV||(std::fabs(uCenter-kSrcBellyU)>0.20f);
-              appliedScale=isNonStandardUV?0.60f:((avgGrad>1e-4)?std::clamp(float(avgGrad/kSrcUvPerCm),0.95f,1.45f):1.0f);
-              const float fullOX=std::clamp(uCenter-0.5f-(kSrcBellyU-0.5f)*appliedScale,-0.50f,0.50f);
-              const float fullOY=std::clamp(
-                  outFlipY?(vCenter-0.5f-(kSrcBellyV-0.5f)*appliedScale)
-                          :(vCenter-0.5f+(kSrcBellyV-0.5f)*appliedScale),
-                  -0.50f,0.50f);
-              auto& dstLayer=(targetSlot==1)?dstProf.quick.bodyMilk:dstProf.quick.bodyGraffiti;
-              dstLayer.offsetX=fullOX;
-              dstLayer.offsetY=fullOY;
-              dstLayer.scale=appliedScale;
-              dstLayer.flipY=outFlipY;
-              dstLayer.rotate=0.f;
-              dstLayer.tile=true;
-              dstLayer.autoAligned=true;
+              bool baked3dOk=false;
+              size_t bakedPxCount=0;
+              if((targetSlot==1||targetSlot==2)&&bestTris.size()>=50){
+                const bool isMilk=(targetSlot==1);
+                std::string outPathUtf8;
+                const std::string safeChar=targetChar.empty()?(matchedChar.empty()?"global":matchedChar):targetChar;
+                if(Bake3DBodyGraffitiPng(isMilk,bestVerts,bestTris,panel.globalMaterials.configPath.parent_path(),
+                                         safeChar,matchedChar,matchedMesh,
+                                         zUp,upSign,frontSign,hWomb,effSpan,isMirroredUV,aU,
+                                         outPathUtf8,bakedPxCount)){
+                  auto& dstLayer=isMilk?dstProf.quick.bodyMilk:dstProf.quick.bodyGraffiti;
+                  dstLayer.bakedTex=outPathUtf8;
+                  dstLayer.scale=1.0f;
+                  dstLayer.offsetX=0.0f;
+                  dstLayer.offsetY=0.0f;
+                  dstLayer.rotate=0.0f;
+                  dstLayer.flipY=false;
+                  dstLayer.tile=false;
+                  dstLayer.autoAligned=true;
+                  slotTag=isMilk?"Milk-3D":"Graffiti-3D";
+                  appliedScale=1.0f;
+                  baked3dOk=true;
+                }
+              }
+              if(!baked3dOk){
+                // BodyMilk & fallback BodyGraffiti: full-body UV overlay anchored at belly
+                constexpr float kSrcBellyU=0.160f;
+                constexpr float kSrcBellyV=0.330f;
+                constexpr double kSrcUvPerCm=0.0075;
+                slotTag=(targetSlot==1)?"Milk":"Graffiti";
+                const bool isNonStandardUV=isMirroredUV||(std::fabs(uCenter-kSrcBellyU)>0.20f);
+                appliedScale=isNonStandardUV?0.60f:((avgGrad>1e-4)?std::clamp(float(avgGrad/kSrcUvPerCm),0.95f,1.45f):1.0f);
+                const float fullOX=std::clamp(uCenter-0.5f-(kSrcBellyU-0.5f)*appliedScale,-0.50f,0.50f);
+                const float fullOY=std::clamp(
+                    outFlipY?(vCenter-0.5f-(kSrcBellyV-0.5f)*appliedScale)
+                            :(vCenter-0.5f+(kSrcBellyV-0.5f)*appliedScale),
+                    -0.50f,0.50f);
+                auto& dstLayer=(targetSlot==1)?dstProf.quick.bodyMilk:dstProf.quick.bodyGraffiti;
+                dstLayer.bakedTex.clear();
+                dstLayer.offsetX=fullOX;
+                dstLayer.offsetY=fullOY;
+                dstLayer.scale=appliedScale;
+                dstLayer.flipY=outFlipY;
+                dstLayer.rotate=0.f;
+                dstLayer.tile=true;
+                dstLayer.autoAligned=true;
+              }
             }else if(targetSlot==3){
               slotTag="Custom";
               appliedScale=(gradRef>1e-4)?std::clamp(float(gradRef*18.0),0.10f,1.00f):0.25f;
@@ -1463,9 +2113,15 @@ void Frame() noexcept {
   }else if(panel.open.load(std::memory_order_relaxed)){
     static uint64_t autoScanOwnerRev=~uint64_t(0);
     static ULONGLONG autoScanAt=0;
+    static ULONGLONG lastAutoScanTick=0;
     const uint64_t curRev=R::ownerRevision+RuntimeCharacterScanner::sceneOwnerRevision;
-    if(autoScanOwnerRev!=curRev){autoScanOwnerRev=curRev;autoScanAt=GetTickCount64()+450;}
-    if(autoScanAt&&GetTickCount64()>=autoScanAt){autoScanAt=0;ScanLiveShaders();}
+    const ULONGLONG nowTick=GetTickCount64();
+    if(autoScanOwnerRev!=curRev){
+      autoScanOwnerRev=curRev;
+      const ULONGLONG earliest=lastAutoScanTick?(lastAutoScanTick+4000):0;
+      autoScanAt=std::max(nowTick+900,earliest);
+    }
+    if(autoScanAt&&nowTick>=autoScanAt){autoScanAt=0;lastAutoScanTick=nowTick;ScanLiveShaders(false);}
   }
   const auto now=GetTickCount64();
   if(!materialOverrides.empty()&&now>=nextTextureKeepAlive){
@@ -1489,16 +2145,27 @@ void Frame() noexcept {
   const bool controlsChanged=controlRevision!=revision;
   auto tickGlowAnim=[&]() noexcept {
     if(!api.propertyId||tracked.empty())return;
-    try{
-      const auto gcfg=panel.globalMaterials.ReadConfig();
-      if(!gcfg.masterEnabled)return;
-      bool anyAnim=gcfg.global.quick.glowEnabled&&gcfg.global.quick.glowEmit&&gcfg.global.quick.glowAnimMode!=2;
-      if(!anyAnim){
-        for(const auto& [cid,pr]:gcfg.perChar){
-          if(pr.quick.glowEnabled&&pr.quick.glowEmit&&pr.quick.glowAnimMode!=2){anyAnim=true;break;}
+    static uint64_t cachedGlowRev=~uint64_t(0);
+    static bool cachedGlowAnim=false;
+    static EiemGlobalMaterials::Config cachedGlowCfg;
+    const uint64_t curGlowRev=panel.globalMaterials.revision.load(std::memory_order_acquire);
+    if(cachedGlowRev!=curGlowRev){
+      cachedGlowRev=curGlowRev;
+      cachedGlowCfg=panel.globalMaterials.ReadConfig();
+      cachedGlowAnim=false;
+      if(cachedGlowCfg.masterEnabled){
+        if(cachedGlowCfg.global.quick.glowEnabled&&cachedGlowCfg.global.quick.glowEmit&&cachedGlowCfg.global.quick.glowAnimMode!=2)
+          cachedGlowAnim=true;
+        else{
+          for(const auto& [cid,pr]:cachedGlowCfg.perChar){
+            if(pr.quick.glowEnabled&&pr.quick.glowEmit&&pr.quick.glowAnimMode!=2){cachedGlowAnim=true;break;}
+          }
         }
       }
-      if(!anyAnim)return;
+    }
+    if(!cachedGlowAnim)return;
+    try{
+      const auto& gcfg=cachedGlowCfg;
       static int emColId=0,emBriId=0;
       if(emColId==0){
         auto k1=Ref::Make(il2cpp_string_new("_EmissionColor"),false);void* a1[]={k1.Get()};
@@ -1563,13 +2230,24 @@ void Frame() noexcept {
     controlRevision=revision;
     if(dirtyReady){dirty=false;nextDirtyScan=now+250;}
     appliedRules=materialOverrides;
-    for(const auto& rule:appliedRules){
-      if(rule.kind==Rule::Texture&&(
-         rule.texturePath.rfind("procedural:face_basemap",0)==0||
-         rule.texturePath.rfind("procedural:hair_basemap",0)==0||
-         rule.texturePath.rfind("procedural:body_basemap",0)==0)){
-        RuntimeMaterials::ExportOverlayBridgeStandalone(rule.texturePath);
+    {
+      // Global EFMI EFF_Overlay_Bridge DDS applies to ALL characters on the GPU, so ONLY export
+      // Global (rule.character.empty()) overlay rules; per-character rules must stay isolated to Unity _BaseMap!
+      const std::string* lastFaceSpec=nullptr;
+      const std::string* lastHairSpec=nullptr;
+      const std::string* lastBodySpec=nullptr;
+      for(const auto& rule:appliedRules){
+        if(rule.kind!=Rule::Texture||!rule.character.empty())continue;
+        if(rule.texturePath.rfind("procedural:face_basemap",0)==0)lastFaceSpec=&rule.texturePath;
+        else if(rule.texturePath.rfind("procedural:hair_basemap",0)==0)lastHairSpec=&rule.texturePath;
+        else if(rule.texturePath.rfind("procedural:body_basemap",0)==0)lastBodySpec=&rule.texturePath;
       }
+      if(lastFaceSpec)RuntimeMaterials::ExportOverlayBridgeStandalone(*lastFaceSpec);
+      else EiemEfmiBridge::ClearFaceOverlay();
+      if(lastHairSpec)RuntimeMaterials::ExportOverlayBridgeStandalone(*lastHairSpec);
+      else EiemEfmiBridge::ClearHairOverlay();
+      if(lastBodySpec)RuntimeMaterials::ExportOverlayBridgeStandalone(*lastBodySpec);
+      else EiemEfmiBridge::ClearBodyOverlay();
     }
 
     if(appliedRules.empty()){
@@ -1692,6 +2370,7 @@ void Frame() noexcept {
     }
 
     size_t appliedMaterials=0,appliedProps=0;
+    std::unordered_set<void*> activeBaseMapMats;
     for(const auto& [matPtr,visit]:uniqueMats){
       if(visit.shaderName.empty()||!RuntimeShapes::Alive(matPtr))continue;
       const bool shaderIsChar=visit.shaderName.rfind("HGRP/Character",0)==0||visit.shaderName.find("Character")!=std::string::npos;
@@ -1816,6 +2495,7 @@ void Frame() noexcept {
         }
         auto& sp=spIt->second;
         sp.activeThisPass=true;
+        if(firstRule.kind==Rule::Texture&&propId==baseMapPropId)activeBaseMapMats.insert(matPtr);
         ++appliedProps;
 
         if(firstRule.kind==Rule::Keyword){
@@ -1920,6 +2600,31 @@ void Frame() noexcept {
       }
       if(it->second.saved.empty())it=tracked.erase(it);
       else ++it;
+    }
+
+    // Sweep ALL live materials (including Unity-cloned Material (Instance) parts) that are no longer
+    // targeted by a _BaseMap rule but still hold a composited overlay texture, and unwrap them immediately.
+    if(baseMapPropId!=0&&api.getMaterialTexture&&api.texture&&!RuntimeMaterials::compositeToTrueOrig.empty()){
+      size_t unwrappedClones=0;
+      for(const auto& [matPtr,visit]:uniqueMats){
+        if(activeBaseMapMats.count(matPtr)||!RuntimeShapes::Alive(matPtr))continue;
+        try{
+          int bid=baseMapPropId;
+          void* ga[]={&bid};
+          void* curTex=Call(api.getMaterialTexture,matPtr,ga);
+          if(curTex&&RuntimeMaterials::IsCompositedBaseMap(curTex)){
+            void* trueOrig=RuntimeMaterials::UnwrapOriginalBaseMap(curTex);
+            if(trueOrig&&RuntimeShapes::Alive(trueOrig)){
+              void* sa[]={&bid,trueOrig};
+              Call(api.texture,matPtr,sa);
+              ++unwrappedClones;
+            }
+          }
+        }catch(...){}
+      }
+      if(unwrappedClones>0){
+        Log("[MATERIAL-OVERRIDE-UNWRAP-CLONE] restored=%zu",unwrappedClones);
+      }
     }
 
     const auto summary=std::make_tuple(appliedRules.size(),appliedMaterials,appliedProps);

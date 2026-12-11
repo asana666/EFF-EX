@@ -2713,9 +2713,11 @@ class Window {
         auto drawBodyLayerControls=[&](const char* idTag,EiemGlobalMaterials::QuickStudio::BodyOverlayLayer& ly,int alignSlot){
           ImGui::PushID(idTag);
           ImGui::PushStyleColor(ImGuiCol_Button,{0.16f,0.52f,0.68f,1.f});
-          const char* btnLabel=(alignSlot==1||alignSlot==2)
-              ?Localized(u8"一键自动对齐全身 (以小腹为基准)","Auto-Align Full Body (Belly Anchor)")
-              :Localized(u8"一键自动对准小腹 (3D 网格)","Auto-Align Belly (3D Mesh)");
+          const char* btnLabel=(alignSlot==2)
+              ?Localized(u8"一键 3D 网格自动贴合全身涂鸦","Auto-Align Body Graffiti (3D Bake)")
+              :((alignSlot==1)
+                ?Localized(u8"一键 3D 网格自动贴合全身牛奶","Auto-Align Body Milk (3D Bake)")
+                :Localized(u8"一键自动对准小腹 (3D 网格)","Auto-Align Belly (3D Mesh)"));
           if(ImGui::Button(btnLabel)){
             store.globalMaterials.RequestAutoAlignBelly(selectedMatTarget,alignSlot);
           }
@@ -2725,6 +2727,9 @@ class Window {
             if(aseq>0&&!amsg.empty()&&store.globalMaterials.ReadAutoAlignStatusSlot()==alignSlot){
               ImGui::SameLine();
               ImGui::TextColored({0.55f,0.95f,0.75f,1.f},"%s",amsg.c_str());
+            }else if(!ly.bakedTex.empty()){
+              ImGui::SameLine();
+              ImGui::TextColored({0.45f,0.92f,0.72f,1.f},"%s",Localized(u8"(3D 已烘焙)","(3D Baked)"));
             }
           }
           if(ImGui::SliderFloat(Localized(u8"叠图浓淡","Opacity"),&ly.alpha,0.05f,1.5f,"%.2f"))changed=true;
@@ -2738,7 +2743,8 @@ class Window {
           ImGui::SameLine();
           if(ImGui::SmallButton(Localized(u8"重置参数","Reset"))){
             ly.alpha=1.0f;ly.scale=1.0f;ly.offsetX=0.f;ly.offsetY=0.f;
-            ly.rotate=0.f;ly.flipY=false;ly.tile=false;
+            ly.rotate=0.f;ly.flipY=false;ly.tile=false;ly.autoAligned=false;
+            ly.bakedTex.clear();
             changed=true;
           }
           ImGui::PopID();

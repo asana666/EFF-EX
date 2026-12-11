@@ -1127,9 +1127,14 @@ void ApplyVisibility(void* renderer,Bound& binding,const Spec& spec,bool onlyIfC
   const bool changed=WriteVisibility(renderer,binding);
   binding.visibilityRevision=RuntimeControls::StateRevision(spec.package);
   binding.visibilityCheckedRevision=RuntimeControls::valueRevision;
-  if(changed||(first&&binding.animationCompanion))
-    Log("[CONTROL-RUNTIME-VISIBILITY] package=%s part=%s renderer=%p authorVisible=%d nativeEnabled=%d enabled=%d",
-        spec.package.c_str(),spec.part.c_str(),renderer,int(binding.authorVisible),int(binding.nativeEnabled),int(ActualEnabled(renderer)));
+  if(changed||(first&&binding.animationCompanion)){
+    static unsigned visLogCount=0;
+    if(first||settings.DetailedDiagnostics()||visLogCount<64){
+      ++visLogCount;
+      Log("[CONTROL-RUNTIME-VISIBILITY] package=%s part=%s renderer=%p authorVisible=%d nativeEnabled=%d enabled=%d",
+          spec.package.c_str(),spec.part.c_str(),renderer,int(binding.authorVisible),int(binding.nativeEnabled),int(ActualEnabled(renderer)));
+    }
+  }
 }
 void RegisterRenderer(void* renderer,void* mesh,bool modelReady=true) {
   if (registrationPaused) return;
@@ -1371,8 +1376,18 @@ void Update() {
   RuntimeAnimations::Frame(elapsed,frame,focused);
   RuntimeControls::RefreshCharacterSurface();
   RuntimeCharacterSurface::Frame();
+  static LARGE_INTEGER qFreq{}; if(!qFreq.QuadPart)QueryPerformanceFrequency(&qFreq);
+  LARGE_INTEGER t0{},t1{}; QueryPerformanceCounter(&t0);
   RuntimeControls::RefreshMaterialOverrides();
   RuntimeMaterialOverrides::Frame();
+  QueryPerformanceCounter(&t1);
+  static double matOvMsSum=0; static unsigned matOvFrames=0;
+  matOvMsSum += double(t1.QuadPart-t0.QuadPart)*1000.0/double(qFreq.QuadPart);
+  if(++matOvFrames>=300){
+    if(settings.DetailedDiagnostics())
+      Log("[EFF-PERF-MATOV] frames=300 avgMs=%.3f totalMs=%.1f",matOvMsSum/300.0,matOvMsSum);
+    matOvMsSum=0; matOvFrames=0;
+  }
 }
 void ApplyOutputs(int frame) {
 #if defined(EIEM_MOD_ANIMATION_PROBE)
@@ -1451,9 +1466,14 @@ void Tick(void* self, void* info) {
   try { Update(); } catch(const std::exception& e) { Log("[SHAPE-RUNTIME-GAP] update=%s",e.what()); }
 }
 void FrameTick(void* self,void* info) {
+  static LARGE_INTEGER qFreq{}; if(!qFreq.QuadPart)QueryPerformanceFrequency(&qFreq);
+  LARGE_INTEGER tA{},tB{},tC{},tD{},tE{},tF{},tG{},tH{};
+  QueryPerformanceCounter(&tA);
   originalFrameTick(self,info);
+  QueryPerformanceCounter(&tB);
   try {
     Update();
+    QueryPerformanceCounter(&tC);
     RuntimeGameBones::Tail();
     RuntimeStage::PinStagePlacement();
     RuntimeBones::FrameRetargets();
@@ -1461,11 +1481,29 @@ void FrameTick(void* self,void* info) {
       RuntimeBones::ApplyBonePoses(lastFrame);
       RuntimeGlobalBonePoses::Apply(lastFrame, true);
     }
+    QueryPerformanceCounter(&tD);
     RuntimeGlobalCloth::Frame();
+    QueryPerformanceCounter(&tE);
     RuntimeControls::RefreshBoneRules();
     RuntimeBodySculpt::Frame();
+    QueryPerformanceCounter(&tF);
     RuntimeFaceStudio::Frame();
+    QueryPerformanceCounter(&tG);
     RuntimeGlobalAttachments::Frame();
+    QueryPerformanceCounter(&tH);
+    static double sOrig=0,sUpd=0,sBones=0,sCloth=0,sSculpt=0,sFace=0,sAttach=0;
+    static unsigned sCount=0;
+    const double k=1000.0/double(qFreq.QuadPart);
+    sOrig+=(tB.QuadPart-tA.QuadPart)*k; sUpd+=(tC.QuadPart-tB.QuadPart)*k;
+    sBones+=(tD.QuadPart-tC.QuadPart)*k; sCloth+=(tE.QuadPart-tD.QuadPart)*k;
+    sSculpt+=(tF.QuadPart-tE.QuadPart)*k; sFace+=(tG.QuadPart-tF.QuadPart)*k;
+    sAttach+=(tH.QuadPart-tG.QuadPart)*k;
+    if(++sCount>=300){
+      if(settings.DetailedDiagnostics())
+        Log("[EFF-PERF-300] orig=%.2fms upd=%.2fms bones=%.2fms cloth=%.2fms sculpt=%.2fms face=%.2fms attach=%.2fms",
+            sOrig/300.0,sUpd/300.0,sBones/300.0,sCloth/300.0,sSculpt/300.0,sFace/300.0,sAttach/300.0);
+      sOrig=sUpd=sBones=sCloth=sSculpt=sFace=sAttach=0; sCount=0;
+    }
 #if defined(EIEM_GAME_ANIMATION_ORDER_PROBE)
     GameAnimationOrderProbe::Frame();
 #endif

@@ -86,6 +86,7 @@ struct QuickStudio {
     bool flipY = false;
     bool tile = false;
     bool autoAligned = false;
+    std::string bakedTex;
   };
   BodyOverlayLayer bodyMilk;
   BodyOverlayLayer bodyGraffiti;
@@ -534,10 +535,12 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
     if (q.bodyGraffiti.enabled) {
       os << "&bgraf=1";
       appendLayer("bg", q.bodyGraffiti);
+      if (!q.bodyGraffiti.bakedTex.empty()) os << "&bg_tex=" << q.bodyGraffiti.bakedTex;
     }
     if (q.bodyMilk.enabled) {
       os << "&bmilk=1";
       appendLayer("bm", q.bodyMilk);
+      if (!q.bodyMilk.bakedTex.empty()) os << "&bm_tex=" << q.bodyMilk.bakedTex;
     }
     if (q.bodyCustom.enabled && !q.bodyCustomTex.empty()) {
       os << "&bcust=1";
@@ -785,6 +788,9 @@ inline void ParseProfileField(Profile& prof, const std::string& sub, CustomOverr
     else if (key == "body_graf_flip") q.bodyGraffiti.flipY = ParseBool(val, q.bodyGraffiti.flipY);
     else if (key == "body_graf_tile") q.bodyGraffiti.tile = ParseBool(val, q.bodyGraffiti.tile);
     else if (key == "body_graf_auto_aligned") q.bodyGraffiti.autoAligned = ParseBool(val, q.bodyGraffiti.autoAligned);
+    else if (key == "body_graf_baked") q.bodyGraffiti.bakedTex = val;
+    else if (key == "body_milk_baked") q.bodyMilk.bakedTex = val;
+    else if (key == "body_custom_baked") q.bodyCustom.bakedTex = val;
     else if (key == "body_custom_enabled") q.bodyCustom.enabled = ParseBool(val, q.bodyCustom.enabled);
     else if (key == "body_custom_auto_aligned") q.bodyCustom.autoAligned = ParseBool(val, q.bodyCustom.autoAligned);
     else if (key == "body_custom_tex" || key == "body_overlay_tex") q.bodyCustomTex = val;
@@ -970,6 +976,7 @@ inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, c
     ss << pfx << "_flip=" << (ly.flipY ? "true" : "false") << "\n";
     ss << pfx << "_tile=" << (ly.tile ? "true" : "false") << "\n";
     ss << pfx << "_auto_aligned=" << (ly.autoAligned ? "true" : "false") << "\n";
+    if (!ly.bakedTex.empty()) ss << pfx << "_baked=" << ly.bakedTex << "\n";
   };
   writeBodyLayer("body_milk", q.bodyMilk);
   writeBodyLayer("body_graf", q.bodyGraffiti);
@@ -1123,18 +1130,8 @@ public:
       path = configPath;
     }
     bool anyHairOv = snap.masterEnabled && (snap.global.quick.hairOverlayEnabled && (snap.global.quick.hairOverlayMilk || !snap.global.quick.hairOverlayTex.empty()));
-    if (snap.masterEnabled && !anyHairOv) {
-      for (const auto& kv : snap.perChar) {
-        if (kv.second.quick.hairOverlayEnabled && (kv.second.quick.hairOverlayMilk || !kv.second.quick.hairOverlayTex.empty())) { anyHairOv = true; break; }
-      }
-    }
     if (!anyHairOv) EiemEfmiBridge::ClearHairOverlay();
     bool anyBodyOv = snap.masterEnabled && snap.global.quick.HasActiveBodyOverlay();
-    if (snap.masterEnabled && !anyBodyOv) {
-      for (const auto& kv : snap.perChar) {
-        if (kv.second.quick.HasActiveBodyOverlay()) { anyBodyOv = true; break; }
-      }
-    }
     if (!anyBodyOv) EiemEfmiBridge::ClearBodyOverlay();
     return SaveConfigFile(path, snap);
   }

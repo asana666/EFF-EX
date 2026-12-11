@@ -1154,6 +1154,7 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
     const int kOutW=(totalUvTriArea>0.01&&totalUvTriArea<0.38)?4096:2048;
     const int kOutH=kOutW;
     std::vector<unsigned char> canvas(size_t(kOutW)*size_t(kOutH)*4,0);
+    std::vector<unsigned char> uvCovered(size_t(kOutW)*size_t(kOutH),0);
     constexpr float kPi=3.14159265358979323846f;
     constexpr float kHalfPi=0.5f*kPi;
 
@@ -1278,6 +1279,7 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
           const float w1=((x2-fx)*(y0-fy)-(y2-fy)*(x0-fx))*invArea;
           const float w2=1.0f-w0-w1;
           if(w0<-0.015f||w1<-0.015f||w2<-0.015f)continue;
+          uvCovered[size_t(py)*size_t(kOutW)+size_t(px)]=1;
           const float su=std::clamp(w0*suV[0]+w1*suV[1]+w2*suV[2],suMin,suMax);
           float sv=0.f;
           if(wrapArmV){
@@ -1327,7 +1329,9 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
       std::vector<unsigned char> nextB=srcB;
       for(int py=1;py<kOutH-1;++py){
         for(int px=1;px<kOutW-1;++px){
-          const size_t idx=(size_t(py)*size_t(kOutW)+size_t(px))*4;
+          const size_t pIdx=size_t(py)*size_t(kOutW)+size_t(px);
+          if(uvCovered[pIdx]!=0)continue;
+          const size_t idx=pIdx*4;
           if(srcB[idx+3]!=0)continue;
           int bestA=0;
           size_t bestN=0;

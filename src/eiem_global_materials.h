@@ -566,6 +566,42 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
     }
     r.texturePath = os.str();
     out.push_back(std::move(r));
+
+    const bool customIsMilk = (q.bodyCustom.enabled && !q.bodyCustomTex.empty() &&
+                               LowerAscii(q.bodyCustomTex).find("milk") != std::string::npos);
+    if (q.bodyMilk.enabled || customIsMilk) {
+      MO wm;
+      wm.shader = q.skinShader.empty() ? "HGRP/CharacterNPR_Skin" : q.skinShader;
+      wm.property = "_MetallicGlossMap";
+      wm.character = character;
+      wm.characterOnly = true;
+      wm.excludeFace = true;
+      wm.kind = MO::Texture;
+      std::ostringstream wos;
+      wos.imbue(std::locale::classic());
+      wos << std::fixed << std::setprecision(3) << "procedural:body_wetmap?v=1";
+      auto appendWetLayer = [&](const char* pfx, const QuickStudio::BodyOverlayLayer& ly) {
+        wos << "&" << pfx << "_a=" << std::clamp(ly.alpha, 0.05f, 1.5f)
+            << "&" << pfx << "_s=" << std::clamp(ly.scale, 0.05f, 2.0f)
+            << "&" << pfx << "_ox=" << std::clamp(ly.offsetX, -0.50f, 0.50f)
+            << "&" << pfx << "_oy=" << std::clamp(ly.offsetY, -0.50f, 0.50f)
+            << "&" << pfx << "_r=" << std::clamp(ly.rotate, -180.f, 180.f)
+            << "&" << pfx << "_f=" << (ly.flipY ? 1 : 0)
+            << "&" << pfx << "_t=" << (ly.tile ? 1 : 0);
+      };
+      if (q.bodyMilk.enabled) {
+        wos << "&bmilk=1";
+        appendWetLayer("bm", q.bodyMilk);
+        if (!q.bodyMilk.bakedTex.empty()) wos << "&bm_tex=" << q.bodyMilk.bakedTex;
+      }
+      if (customIsMilk) {
+        wos << "&bcust=1";
+        appendWetLayer("bc", q.bodyCustom);
+        wos << "&tex=" << q.bodyCustomTex;
+      }
+      wm.texturePath = wos.str();
+      out.push_back(std::move(wm));
+    }
   }
 
   if (q.glowEnabled && q.glowEmit && (q.glowPattern > 0 || !q.glowCustomTex.empty())) {

@@ -2320,7 +2320,8 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     }else ++it;
   }
   const bool isHairSpecEarly=(spec.find("procedural:hair_basemap")==0);
-  const bool isBodySpecEarly=(spec.find("procedural:body_basemap")==0);
+  const bool isBodyWetSpec=(spec.find("procedural:body_wetmap")==0);
+  const bool isBodySpecEarly=(spec.find("procedural:body_basemap")==0)||isBodyWetSpec;
   const bool needBridgeEarly=false; // Direction B: never bypass faceComposites cache
   auto found=faceComposites.find(origTex);
   if(!needBridgeEarly&&found!=faceComposites.end()&&found->second.params==spec&&
@@ -2603,7 +2604,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     const bool hasBodyTattooEarly=(spec.find("btat=1")!=std::string::npos);
     int bakedMaxDim=0;
     for(const auto& lv:layers){if(lv.isBaked3D)bakedMaxDim=std::max(bakedMaxDim,std::max(lv.w,lv.h));}
-    const int kTargetBody=std::clamp(std::max(2048,bakedMaxDim),2048,4096);
+    const int kTargetBody=isBodyWetSpec?2048:std::clamp(std::max(2048,bakedMaxDim),2048,4096);
     const int kMaxCap=kTargetBody;
     int cw=std::clamp(origW,128,kMaxCap);
     int ch=std::clamp(origH,128,kMaxCap);
@@ -2730,7 +2731,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     if(cIt!=origBaseCache.end()&&cIt->second.w==cw&&cIt->second.h==ch&&cIt->second.rgba.size()==expectedBytes){
       rgba=cIt->second.rgba;
     }else{
-      int depth=0,rtFmt=0,rtRw=2;
+      int depth=0,rtFmt=0,rtRw=isBodyWetSpec?1:2;
       if(compositeApi.rtGetTemp5){
         void* a[]={&cw,&ch,&depth,&rtFmt,&rtRw};
         rt=Call(compositeApi.rtGetTemp5,nullptr,a);
@@ -2758,7 +2759,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
         return nullptr;
       }
       int fmt=4,mips=1;
-      unsigned char linear=0,uninit=0;
+      unsigned char linear=isBodyWetSpec?1:0,uninit=0;
       if(api.textureCtor6){
         void* a[]={&cw,&ch,&fmt,&mips,&linear,&uninit};
         Call(api.textureCtor6,tex.Get(),a);
@@ -2826,10 +2827,17 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
           for(int px=0;px<cw;++px,srcRow+=4,dstRow+=4){
             if(srcRow[3]==0)continue;
             const float blend=std::min(float(srcRow[3])*kInv255*alphaMul,1.f);
-            const float ib=1.f-blend;
-            dstRow[0]=static_cast<unsigned char>(int(dstRow[0]*ib+srcRow[0]*blend+0.5f));
-            dstRow[1]=static_cast<unsigned char>(int(dstRow[1]*ib+srcRow[1]*blend+0.5f));
-            dstRow[2]=static_cast<unsigned char>(int(dstRow[2]*ib+srcRow[2]*blend+0.5f));
+            if(isBodyWetSpec){
+              const float wet=std::min(blend*1.65f,1.f);
+              const float iw=1.f-wet;
+              dstRow[2]=static_cast<unsigned char>(int(dstRow[2]*iw+26.f*wet+0.5f));
+              dstRow[3]=static_cast<unsigned char>(int(dstRow[3]*iw+215.f*wet+0.5f));
+            }else{
+              const float ib=1.f-blend;
+              dstRow[0]=static_cast<unsigned char>(int(dstRow[0]*ib+srcRow[0]*blend+0.5f));
+              dstRow[1]=static_cast<unsigned char>(int(dstRow[1]*ib+srcRow[1]*blend+0.5f));
+              dstRow[2]=static_cast<unsigned char>(int(dstRow[2]*ib+srcRow[2]*blend+0.5f));
+            }
           }
         }
         continue;
@@ -2873,13 +2881,20 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
           const float ta=(ovData[o00+3]*w00+ovData[o10+3]*w10+ovData[o01+3]*w01+ovData[o11+3]*w11)*kInv255;
           if(ta<=1e-3f)continue;
           const float blend=std::min(ta*alphaMul,1.f);
-          const float ib=1.f-blend;
-          const float hr=(ovData[o00+0]*w00+ovData[o10+0]*w10+ovData[o01+0]*w01+ovData[o11+0]*w11);
-          const float hg=(ovData[o00+1]*w00+ovData[o10+1]*w10+ovData[o01+1]*w01+ovData[o11+1]*w11);
-          const float hb=(ovData[o00+2]*w00+ovData[o10+2]*w10+ovData[o01+2]*w01+ovData[o11+2]*w11);
-          dstRow[0]=static_cast<unsigned char>(int(dstRow[0]*ib+hr*blend+0.5f));
-          dstRow[1]=static_cast<unsigned char>(int(dstRow[1]*ib+hg*blend+0.5f));
-          dstRow[2]=static_cast<unsigned char>(int(dstRow[2]*ib+hb*blend+0.5f));
+          if(isBodyWetSpec){
+            const float wet=std::min(blend*1.65f,1.f);
+            const float iw=1.f-wet;
+            dstRow[2]=static_cast<unsigned char>(int(dstRow[2]*iw+26.f*wet+0.5f));
+            dstRow[3]=static_cast<unsigned char>(int(dstRow[3]*iw+215.f*wet+0.5f));
+          }else{
+            const float ib=1.f-blend;
+            const float hr=(ovData[o00+0]*w00+ovData[o10+0]*w10+ovData[o01+0]*w01+ovData[o11+0]*w11);
+            const float hg=(ovData[o00+1]*w00+ovData[o10+1]*w10+ovData[o01+1]*w01+ovData[o11+1]*w11);
+            const float hb=(ovData[o00+2]*w00+ovData[o10+2]*w10+ovData[o01+2]*w01+ovData[o11+2]*w11);
+            dstRow[0]=static_cast<unsigned char>(int(dstRow[0]*ib+hr*blend+0.5f));
+            dstRow[1]=static_cast<unsigned char>(int(dstRow[1]*ib+hg*blend+0.5f));
+            dstRow[2]=static_cast<unsigned char>(int(dstRow[2]*ib+hb*blend+0.5f));
+          }
         }
       }
     }
@@ -2892,7 +2907,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     auto outTex=Ref::Make(il2cpp_object_new(api.textureClass),false);
     if(outTex.Get()){
       int ofmt=4,omips=1;
-      unsigned char olin=0,ouninit=0;
+      unsigned char olin=isBodyWetSpec?1:0,ouninit=0;
       if(api.textureCtor6){
         void* a[]={&cw,&ch,&ofmt,&omips,&olin,&ouninit};
         Call(api.textureCtor6,outTex.Get(),a);

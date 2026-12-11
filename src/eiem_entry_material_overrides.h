@@ -2135,7 +2135,8 @@ void Frame() noexcept {
          rule.texturePath.rfind("procedural:heart_basemap",0)!=0&&
          rule.texturePath.rfind("procedural:face_basemap",0)!=0&&
          rule.texturePath.rfind("procedural:hair_basemap",0)!=0&&
-         rule.texturePath.rfind("procedural:body_basemap",0)!=0){
+         rule.texturePath.rfind("procedural:body_basemap",0)!=0&&
+         rule.texturePath.rfind("procedural:body_wetmap",0)!=0){
         RuntimeMaterials::RequestDissolveTexture(rule.texturePath);
       }
     }
@@ -2405,7 +2406,7 @@ void Frame() noexcept {
           }
           if(!isFace)continue;
         }
-        else if(rule.excludeFace||(rule.kind==Rule::Texture&&rule.texturePath.rfind("procedural:body_basemap",0)==0)){
+        else if(rule.excludeFace||(rule.kind==Rule::Texture&&(rule.texturePath.rfind("procedural:body_basemap",0)==0||rule.texturePath.rfind("procedural:body_wetmap",0)==0))){
           std::string mn;
           try{mn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,matPtr)));}catch(...){}
           bool isFace=(mn.find("face")!=std::string::npos);
@@ -2523,7 +2524,8 @@ void Frame() noexcept {
               }
             }else if(texRule.texturePath.rfind("procedural:face_basemap",0)==0||
                      texRule.texturePath.rfind("procedural:hair_basemap",0)==0||
-                     texRule.texturePath.rfind("procedural:body_basemap",0)==0){
+                     texRule.texturePath.rfind("procedural:body_basemap",0)==0||
+                     texRule.texturePath.rfind("procedural:body_wetmap",0)==0){
               void* compTex=RuntimeMaterials::CompositeFaceOverlayOnBaseMap(sp.origTexture.Get(),texRule.texturePath);
               if(compTex&&RuntimeShapes::Alive(compTex)){
                 int pid=propId;

@@ -430,10 +430,12 @@ inline void CompileMaterialOverrides(const Config& cfg,
       en.characterOnly = true;
       out.push_back(std::move(en));
 
-      const float levelScale = std::clamp(prof.eyeHighlightEnable, 0.f, 2.f);
-      const float mr = levelScale * prof.eyeHighlightTint[0];
-      const float mg = levelScale * prof.eyeHighlightTint[1];
-      const float mb = levelScale * prof.eyeHighlightTint[2];
+      // Never multiply _EyeHighLightColor RGB below 1.0: Endfield 3D highlight meshes are opaque/cutout,
+      // so scaling color to 0 turns them into solid black dots; dimming/hiding is handled by 3D bone scale!
+      const float boostScale = std::max(1.f, std::clamp(prof.eyeHighlightEnable, 0.f, 2.f));
+      const float mr = boostScale * prof.eyeHighlightTint[0];
+      const float mg = boostScale * prof.eyeHighlightTint[1];
+      const float mb = boostScale * prof.eyeHighlightTint[2];
       if (!EiemGlobalMaterials::Nearly(mr, 1.f) || !EiemGlobalMaterials::Nearly(mg, 1.f) || !EiemGlobalMaterials::Nearly(mb, 1.f)) {
         MO col;
         col.shader = "HGRP/CharacterNPR_Eye";

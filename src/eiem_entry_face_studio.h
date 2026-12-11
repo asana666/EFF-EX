@@ -341,11 +341,23 @@ void OnFaceUpdated(void* core) noexcept {
     }
     // Drive real 3D eye highlight mesh bones when eyeHighlightOverride is active
     // (unless the user already manually set eye_highlighscale_* in morphWeights!)
+    std::set<int> shrinkHighlightBones;
+    const float hlShrinkScale = (prof->eyeHighlightEnable <= 0.05f) ? 0.f : std::clamp(prof->eyeHighlightEnable, 0.f, 1.f);
     if (wantHighlightBones) {
       if (prof->eyeHighlightEnable < 1.f) {
-        const float shrink = std::clamp(1.f - prof->eyeHighlightEnable, 0.f, 1.f);
-        if (!prof->morphWeights.count("eye_highlighscale_d_L_ctrl")) accumulateCtrl("eye_highlighscale_d_L_ctrl", shrink);
-        if (!prof->morphWeights.count("eye_highlighscale_d_R_ctrl")) accumulateCtrl("eye_highlighscale_d_R_ctrl", shrink);
+        const bool userManual = prof->morphWeights.count("eye_highlighscale_d_L_ctrl") ||
+                                prof->morphWeights.count("eye_highlighscale_d_R_ctrl");
+        if (!userManual) {
+          for (const auto& [cname, blist] : entry.controlOffsets) {
+            const auto low = EiemGlobalMaterials::LowerAscii(cname);
+            if (low.find("highligh") != std::string::npos) {
+              for (const auto& [bid, off] : blist) {
+                shrinkHighlightBones.insert(bid);
+                blendedByBone[bid]; // ensure bone is written & restored cleanly
+              }
+            }
+          }
+        }
       } else {
         const float grow = std::clamp((prof->eyeHighlightEnable - 1.f) * 1.4f, 0.f, 2.f);
         if (!prof->morphWeights.count("eye_highlighscale_u_L_ctrl")) accumulateCtrl("eye_highlighscale_u_L_ctrl", grow);
@@ -388,7 +400,12 @@ void OnFaceUpdated(void* core) noexcept {
       auto bit = blendedByBone.find(boneId);
       if (bit != blendedByBone.end()) {
         if (!bone.before) bone.before = DirectFacePose::Current(t);
-        const auto target = GameFaceAnimation::ComposeFaceBone(bone.rest, bit->second);
+        auto target = GameFaceAnimation::ComposeFaceBone(bone.rest, bit->second);
+        if (shrinkHighlightBones.count(boneId)) {
+          target[7] = bone.rest.scale[0] * hlShrinkScale;
+          target[8] = bone.rest.scale[1] * hlShrinkScale;
+          target[9] = bone.rest.scale[2] * hlShrinkScale;
+        }
         bone.applied = target;
         RuntimeBones::Write(t, target);
       } else if (bone.before && bone.applied) {

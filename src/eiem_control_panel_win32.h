@@ -2760,9 +2760,9 @@ class Window {
           ImGui::Indent(12.f);
           ImGui::TextUnformatted(Localized(u8"牛奶浓度：","Milk Density:"));
           const char* denLabels[3]={
-            Localized(u8"轻度 (12%)###bm-den0","Light (12%)###bm-den0"),
-            Localized(u8"中度 (43%)###bm-den1","Medium (43%)###bm-den1"),
-            Localized(u8"重度 (93%)###bm-den2","Heavy (93%)###bm-den2")
+            Localized(u8"轻度 (20%)###bm-den0","Light (20%)###bm-den0"),
+            Localized(u8"中度 (50%)###bm-den1","Medium (50%)###bm-den1"),
+            Localized(u8"重度 (80%)###bm-den2","Heavy (80%)###bm-den2")
           };
           for(int d=0;d<3;++d){
             ImGui::SameLine();

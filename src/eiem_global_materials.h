@@ -91,6 +91,7 @@ struct QuickStudio {
   BodyOverlayLayer bodyMilk;
   int bodyMilkDensity = 1;
   BodyOverlayLayer bodyGraffiti;
+  int bodyGraffitiStyle = 0; // 0=Simple, 1=Preset, 2=QOS
   BodyOverlayLayer bodyCustom;
   std::string bodyCustomTex;
 
@@ -566,7 +567,7 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
          << "&" << pfx << "_t=" << (ly.tile ? 1 : 0);
     };
     if (q.bodyGraffiti.enabled) {
-      os << "&bgraf=1";
+      os << "&bgraf=1&bg_sty=" << std::clamp(q.bodyGraffitiStyle, 0, 2);
       appendLayer("bg", q.bodyGraffiti);
       if (!q.bodyGraffiti.bakedTex.empty()) os << "&bg_tex=" << q.bodyGraffiti.bakedTex;
     }
@@ -867,6 +868,7 @@ inline void ParseProfileField(Profile& prof, const std::string& sub, CustomOverr
     else if (key == "body_graf_tile") q.bodyGraffiti.tile = ParseBool(val, q.bodyGraffiti.tile);
     else if (key == "body_graf_auto_aligned") q.bodyGraffiti.autoAligned = ParseBool(val, q.bodyGraffiti.autoAligned);
     else if (key == "body_graf_baked") q.bodyGraffiti.bakedTex = val;
+    else if (key == "body_graf_style") q.bodyGraffitiStyle = std::clamp(int(ParseFloat(val, float(q.bodyGraffitiStyle)) + 0.5f), 0, 2);
     else if (key == "body_milk_baked") q.bodyMilk.bakedTex = val;
     else if (key == "body_custom_baked") q.bodyCustom.bakedTex = val;
     else if (key == "body_custom_enabled") q.bodyCustom.enabled = ParseBool(val, q.bodyCustom.enabled);
@@ -1061,6 +1063,7 @@ inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, c
   writeBodyLayer("body_milk", q.bodyMilk);
   ss << "body_milk_density=" << std::clamp(q.bodyMilkDensity, 0, 2) << "\n";
   writeBodyLayer("body_graf", q.bodyGraffiti);
+  ss << "body_graf_style=" << std::clamp(q.bodyGraffitiStyle, 0, 2) << "\n";
   writeBodyLayer("body_custom", q.bodyCustom);
   ss << "body_custom_tex=" << q.bodyCustomTex << "\n";
   ss << "glow_enabled=" << (q.glowEnabled ? "true" : "false") << "\n";

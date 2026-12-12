@@ -2705,6 +2705,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
   std::string bmTexPath=parseStrParam("bm_tex");
   std::string bcTexPath=parseStrParam("bc_tex");
   const int milkDensity=std::clamp(int(parseParam("bm_den",1.f)+0.5f),0,2);
+  const int grafStyle=std::clamp(int(parseParam("bg_sty",0.f)+0.5f),0,2);
   const bool useBodyTattoo=(spec.find("btat=1")!=std::string::npos); if(!useGraf&&!useMilk&&!useHairMilk&&!useBodyMilk&&!useBodyGraf&&!useBodyTattoo&&customTexPath.empty())return nullptr;
 
   auto decodePngMem=[](const unsigned char* bytes,size_t len,int& outW,int& outH,std::vector<unsigned char>& outRgba)->bool{
@@ -2861,12 +2862,14 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
       }catch(...){}
     }
     if(!pushedBaked){
-      static bool bodyGrafLoaded=false;
+      static int bodyGrafLoadedSty=-1;
       static int bodyGrafW=0,bodyGrafH=0;
       static std::vector<unsigned char> bodyGrafRgba;
-      if(!bodyGrafLoaded){
-        bodyGrafLoaded=true;
-        if(!loadDiskOverlayPng(L"body_overlays",L"body_graffiti_1024.png",bodyGrafW,bodyGrafH,bodyGrafRgba)){
+      if(bodyGrafLoadedSty!=grafStyle){
+        bodyGrafLoadedSty=grafStyle;
+        bodyGrafW=0;bodyGrafH=0;bodyGrafRgba.clear();
+        const wchar_t* gf=(grafStyle==1)?L"body_graffiti_preset_4k.png":((grafStyle==2)?L"body_graffiti_qos_4k.png":L"body_graffiti_1024.png");
+        if(!loadDiskOverlayPng(L"body_overlays",gf,bodyGrafW,bodyGrafH,bodyGrafRgba)){
           auto bgb=EiemFaceOverlayAssets::DecodeBodyGraffitiPng();decodePngMem(bgb.data(),bgb.size(),bodyGrafW,bodyGrafH,bodyGrafRgba);
         }
       }

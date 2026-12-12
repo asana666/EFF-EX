@@ -919,6 +919,10 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
           if(milkDensity==1)srcName=L"body_milk_medium_4k.png";
           else if(milkDensity==2)srcName=L"body_milk_heavy_4k.png";
           else srcName=L"body_milk_1024.png";
+        }else{
+          if(milkDensity==1)srcName=L"body_graffiti_preset_4k.png";
+          else if(milkDensity==2)srcName=L"body_graffiti_qos_4k.png";
+          else srcName=L"body_graffiti_1024.png";
         }
         std::filesystem::path cands[2]={
           pluginDir/L"body_overlays"/srcName,
@@ -2427,7 +2431,8 @@ void Frame() noexcept {
                 const int bKind=(targetSlot==1)?1:((targetSlot==3)?2:0);
                 std::string outPathUtf8;
                 const std::string safeChar=targetChar.empty()?(matchedChar.empty()?"global":matchedChar):targetChar;
-                if(Bake3DBodyGraffitiPng(bKind,dstProf.quick.bodyMilkDensity,dstProf.quick.bodyCustomTex,
+                const int bakeVariant=(targetSlot==1)?dstProf.quick.bodyMilkDensity:((targetSlot==2)?dstProf.quick.bodyGraffitiStyle:0);
+                if(Bake3DBodyGraffitiPng(bKind,bakeVariant,dstProf.quick.bodyCustomTex,
                                          bestVerts,bestTris,panel.globalMaterials.configPath.parent_path(),
                                          safeChar,matchedChar,matchedMesh,
                                          zUp,upSign,frontSign,hWomb,effSpan,isMirroredUV,aU,

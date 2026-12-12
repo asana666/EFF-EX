@@ -2751,6 +2751,7 @@ class Window {
             ly.rotate=0.f;ly.flipY=false;ly.tile=false;ly.autoAligned=false;
             ly.bakedTex.clear();
             if(alignSlot==1)q.bodyMilkDensity=1;
+            if(alignSlot==2)q.bodyGraffitiStyle=0;
             changed=true;
           }
           ImGui::PopID();
@@ -2784,6 +2785,26 @@ class Window {
         if(ImGui::Checkbox(Localized(u8"启用身体涂鸦叠图###body-graf-en","Enable Body Graffiti Overlay###body-graf-en"),&q.bodyGraffiti.enabled)){changed=true;if(q.bodyGraffiti.enabled&&!q.bodyGraffiti.autoAligned&&std::fabs(q.bodyGraffiti.offsetX)<1e-4f&&std::fabs(q.bodyGraffiti.offsetY)<1e-4f)firstEnableAlignSlot=2;}
         if(q.bodyGraffiti.enabled){
           ImGui::Indent(12.f);
+          ImGui::TextUnformatted(Localized(u8"涂鸦款式：","Graffiti Style:"));
+          const char* grafLabels[3]={
+            Localized(u8"简易###bg-sty0","Simple###bg-sty0"),
+            Localized(u8"预设###bg-sty1","Preset###bg-sty1"),
+            Localized(u8"QOS###bg-sty2","QOS###bg-sty2")
+          };
+          for(int s=0;s<3;++s){
+            ImGui::SameLine();
+            const bool active=(q.bodyGraffitiStyle==s);
+            if(active)ImGui::PushStyleColor(ImGuiCol_Button,{0.24f,0.62f,0.48f,1.f});
+            if(ImGui::SmallButton(grafLabels[s])&&q.bodyGraffitiStyle!=s){
+              q.bodyGraffitiStyle=s;
+              changed=true;
+              if(q.bodyGraffiti.autoAligned||!q.bodyGraffiti.bakedTex.empty()){
+                q.bodyGraffiti.bakedTex.clear();
+                firstEnableAlignSlot=2;
+              }
+            }
+            if(active)ImGui::PopStyleColor();
+          }
           drawBodyLayerControls("body-graf",q.bodyGraffiti,2);
           ImGui::Unindent(12.f);
         }

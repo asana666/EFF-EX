@@ -1039,10 +1039,10 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
           const float dLo=ds[n*5/100];
           const float dHi=ds[std::min(n-1,n*95/100)];
           dMidSlice[i]=0.5f*(dLo+dHi);
-          torsoHalfD[i]=std::clamp(0.5f*(dHi-dLo),0.045f*S,0.22f*S);
+          torsoHalfD[i]=std::clamp(0.5f*(dHi-dLo),0.032f*S,0.22f*S);
           auto& ax=sliceAbsX[i];
           std::sort(ax.begin(),ax.end());
-          torsoHalfW[i]=std::clamp(ax[std::min(ax.size()-1,ax.size()*96/100)],0.075f*S,armStart);
+          torsoHalfW[i]=std::clamp(ax[std::min(ax.size()-1,ax.size()*96/100)],0.032f*S,armStart);
           sliceValid[i]=true;
           allMids.push_back(dMidSlice[i]);
         }
@@ -1106,15 +1106,19 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
           legRMin[i]=bMin; legRMax[i]=bMax; legRMidD[i]=bMD; legRHalfD[i]=bHD;
         }
       }
-      // 3-tap box smooth on dMidSlice, torsoHalfW, and torsoHalfD to eliminate sudden jumps at separate breast/hip submeshes
-      float smD[kSlices]{}, smW[kSlices]{}, smHD[kSlices]{};
-      for(int i=0;i<kSlices;++i){
-        const int i0=std::max(0,i-1), i1=std::min(kSlices-1,i+1);
-        smD[i]=(dMidSlice[i0]+2.f*dMidSlice[i]+dMidSlice[i1])*0.25f;
-        smW[i]=(torsoHalfW[i0]+2.f*torsoHalfW[i]+torsoHalfW[i1])*0.25f;
-        smHD[i]=(torsoHalfD[i0]+2.f*torsoHalfD[i]+torsoHalfD[i1])*0.25f;
-      }
-      for(int i=0;i<kSlices;++i){dMidSlice[i]=smD[i];torsoHalfW[i]=smW[i];torsoHalfD[i]=smHD[i];}
+      // 3-tap box smooth on torso AND leg slices to eliminate sudden jumps at neck/breast/hip/knee submeshes
+      static_assert(kSlices==48);
+      auto smoothArr=[](float* arr){
+        float tmp[48]{};
+        for(int i=0;i<48;++i){
+          const int i0=(i>0)?(i-1):0, i1=(i<47)?(i+1):47;
+          tmp[i]=(arr[i0]+2.f*arr[i]+arr[i1])*0.25f;
+        }
+        for(int i=0;i<48;++i)arr[i]=tmp[i];
+      };
+      smoothArr(dMidSlice); smoothArr(torsoHalfW); smoothArr(torsoHalfD);
+      smoothArr(legLMin); smoothArr(legLMax); smoothArr(legLMidD); smoothArr(legLHalfD);
+      smoothArr(legRMin); smoothArr(legRMax); smoothArr(legRMidD); smoothArr(legRHalfD);
     }
     auto sampleSlice=[&](const float* arr,float dy)->float{
       const float f=std::clamp((dy-dyLo)/(dyHi-dyLo)*float(kSlices)-0.5f,0.f,float(kSlices-1));
@@ -1258,53 +1262,105 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
     constexpr float kPi=3.14159265358979323846f;
     constexpr float kHalfPi=0.5f*kPi;
 
-    // Normalized elliptical arc-length projection for Torso & Legs:
-    // Wraps smoothly around front, sides, and back with zero side-hip barcode streaking and zero center pinching!
-    auto calcOrthoCoord=[&](const GraffitiVert& vk,const ZoneSpec& z,bool isLegTri,bool triRightLeg,float& outSu,float& outSv){
+    auto smoothstep01=[](float e0,float e1,float x)->float{
+      const float t=std::clamp((x-e0)/(e1-e0),0.0f,1.0f);
+      return t*t*(3.0f-2.0f*t);
+    };
+    // Smooth per-vertex hip-to-leg blend factor (eliminates hard horizontal cut at dy==dyCrotch)
+    auto calcLegBlend=[&](float dy,float lx)->float{
+      const float tv=smoothstep01(dyCrotch+0.05f*S,dyCrotch-0.10f*S,dy);
+      const float tc=(dy>dyCrotch-0.07f*S)?smoothstep01(0.005f*S,0.045f*S,std::fabs(lx)):1.0f;
+      return tv*tc;
+    };
+
+    // Full-canvas continuous 360-degree cylindrical projection (Neck -> Torso -> Smooth Hip Blend -> Legs):
+    // Zero front/back split seam, zero inner-thigh jump, zero side clamping!
+    auto calcSeamlessCoord=[&](const GraffitiVert& vk,bool triRightLeg,float cyTri,float& outSu,float& outSv){
+      const float lx=vk.x*xRightSign;
+      const float dy=(getH(vk)-hWomb)*upSign;
+      const float vd=getD(vk)*frontSign;
+      const auto& zRef=zones[0];
+      const float sv=dyToSv(dy,zRef);
+      outSv=std::clamp(0.02f+(sv-zRef.svTop)/std::max(1e-4f,zRef.svBot-zRef.svTop)*0.96f,0.01f,0.99f);
+
+      const float tLeg=calcLegBlend(dy,lx);
+      const bool useRight=(cyTri<dyCrotch-0.05f*S)?triRightLeg:(lx>=0.0f);
+      const float torsoMidD=getSliceDMid(dy);
+      const float torsoHW=std::max(0.032f*S,sampleSlice(torsoHalfW,dy));
+      const float torsoHD=std::max(0.032f*S,sampleSlice(torsoHalfD,dy));
+
+      const float lMin=useRight?sampleSlice(legRMin,dy):sampleSlice(legLMin,dy);
+      const float lMax=useRight?sampleSlice(legRMax,dy):sampleSlice(legLMax,dy);
+      const float legCenter=0.5f*(lMin+lMax);
+      const float legMidD=useRight?sampleSlice(legRMidD,dy):sampleSlice(legLMidD,dy);
+      const float legHW=std::max(0.022f*S,0.5f*(lMax-lMin));
+      const float legHD=std::max(0.024f*S,useRight?sampleSlice(legRHalfD,dy):sampleSlice(legLHalfD,dy));
+
+      const float cX=tLeg*legCenter;
+      const float cD=torsoMidD*(1.0f-tLeg)+legMidD*tLeg;
+      const float rW=torsoHW*(1.0f-tLeg)+legHW*tLeg;
+      const float rD=torsoHD*(1.0f-tLeg)+legHD*tLeg;
+      const float ux=(lx-cX)/std::max(0.022f*S,rW);
+      const float ud=(vd-cD)/std::max(0.022f*S,rD);
+      const float th=std::atan2(ux,ud); // [-pi, +pi], 0=front, +-pi=back
+      outSu=0.5f+th/(2.0f*kPi);         // [0, 1] continuous periodic wrap
+    };
+
+    // 4-zone anatomical projection (body_graffiti_1024.png / light body_milk_1024.png):
+    // Smooth per-vertex hip-to-leg blend eliminates hard thigh cut; true neck radius eliminates neck side pinch!
+    auto calcOrthoCoord=[&](const GraffitiVert& vk,const ZoneSpec& z,bool triRightLeg,float cyTri,float& outSu,float& outSv){
       const float lx=vk.x*xRightSign;
       const float dy=(getH(vk)-hWomb)*upSign;
       const float vd=getD(vk)*frontSign;
       const float sv=dyToSv(dy,z);
-      const float srcHW=svToSrcHalfW(sv,z);
-      const float uC=isFullCanvas?(z.isFront?0.27f:0.73f):z.uCenter;
-      const float effHW=isFullCanvas?0.23f:srcHW;
-      outSv=isFullCanvas?std::clamp(0.03f+(sv-z.svTop)/std::max(1e-4f,z.svBot-z.svTop)*0.94f,0.02f,0.98f):sv;
-      if(!isLegTri){
-        const float hw3d=std::max(0.075f*S,sampleSlice(torsoHalfW,dy));
-        const float hd3d=std::max(0.045f*S,sampleSlice(torsoHalfD,dy));
-        const float ux=lx/hw3d;
-        const float ud=(vd-getSliceDMid(dy))/hd3d;
-        const float th=std::atan2(ux,ud);
-        if(z.isFront){
-          const float nx=std::clamp(th/kHalfPi,-1.0f,1.0f);
-          outSu=uC+nx*effHW;
-        }else{
-          const float bTh=(th>=0.f)?(kPi-th):(-kPi-th);
-          const float nx=std::clamp(bTh/kHalfPi,-1.0f,1.0f);
-          outSu=uC-nx*effHW;
-        }
+      const float effHW=svToSrcHalfW(sv,z);
+      const float uC=z.uCenter;
+      outSv=sv;
+
+      // Torso / Neck normalized elliptical projection (min clamp 0.032*S fits slim necks cleanly)
+      const float hw3d=std::max(0.032f*S,sampleSlice(torsoHalfW,dy));
+      const float hd3d=std::max(0.032f*S,sampleSlice(torsoHalfD,dy));
+      const float uxT=lx/hw3d;
+      const float udT=(vd-getSliceDMid(dy))/hd3d;
+      const float thT=std::atan2(uxT,udT);
+      float suTorso=uC;
+      if(z.isFront){
+        const float nx=std::clamp(thT/kHalfPi,-1.0f,1.0f);
+        suTorso=uC+nx*effHW;
       }else{
-        const float lMin=triRightLeg?sampleSlice(legRMin,dy):sampleSlice(legLMin,dy);
-        const float lMax=triRightLeg?sampleSlice(legRMax,dy):sampleSlice(legLMax,dy);
-        const float legMidD=triRightLeg?sampleSlice(legRMidD,dy):sampleSlice(legLMidD,dy);
-        const float legHD=std::max(0.030f*S,triRightLeg?sampleSlice(legRHalfD,dy):sampleSlice(legLHalfD,dy));
-        const float legCenter=0.5f*(lMin+lMax);
-        const float legHW=std::max(0.025f*S,0.5f*(lMax-lMin));
-        const float ux=(lx-legCenter)/legHW;
-        const float ud=(vd-legMidD)/legHD;
-        const float th=std::atan2(ux,ud);
-        const float legSpan=effHW;
-        if(z.isFront){
-          const float nx=std::clamp(th/kHalfPi,-1.0f,1.0f);
-          const float tLeg=0.5f+0.5f*nx;
-          outSu=triRightLeg?(uC+tLeg*legSpan):(uC-legSpan+tLeg*legSpan);
-        }else{
-          const float bTh=(th>=0.f)?(kPi-th):(-kPi-th);
-          const float nx=std::clamp(bTh/kHalfPi,-1.0f,1.0f);
-          const float tLeg=0.5f+0.5f*nx;
-          outSu=triRightLeg?(uC-tLeg*legSpan):(uC+legSpan-tLeg*legSpan);
-        }
+        const float bTh=(thT>=0.f)?(kPi-thT):(-kPi-thT);
+        const float nx=std::clamp(bTh/kHalfPi,-1.0f,1.0f);
+        suTorso=uC-nx*effHW;
       }
+
+      const float tLeg=calcLegBlend(dy,lx);
+      if(tLeg<=1e-4f){
+        outSu=suTorso;
+        return;
+      }
+
+      const bool useRight=(cyTri<dyCrotch-0.05f*S)?triRightLeg:(lx>=0.0f);
+      const float lMin=useRight?sampleSlice(legRMin,dy):sampleSlice(legLMin,dy);
+      const float lMax=useRight?sampleSlice(legRMax,dy):sampleSlice(legLMax,dy);
+      const float legMidD=useRight?sampleSlice(legRMidD,dy):sampleSlice(legLMidD,dy);
+      const float legHD=std::max(0.024f*S,useRight?sampleSlice(legRHalfD,dy):sampleSlice(legLHalfD,dy));
+      const float legCenter=0.5f*(lMin+lMax);
+      const float legHW=std::max(0.022f*S,0.5f*(lMax-lMin));
+      const float uxL=(lx-legCenter)/legHW;
+      const float udL=(vd-legMidD)/legHD;
+      const float thL=std::atan2(uxL,udL);
+      float suLeg=uC;
+      if(z.isFront){
+        const float nx=std::clamp(thL/kHalfPi,-1.0f,1.0f);
+        const float tL=0.5f+0.5f*nx;
+        suLeg=useRight?(uC+tL*effHW):(uC-effHW+tL*effHW);
+      }else{
+        const float bTh=(thL>=0.f)?(kPi-thL):(-kPi-thL);
+        const float nx=std::clamp(bTh/kHalfPi,-1.0f,1.0f);
+        const float tL=0.5f+0.5f*nx;
+        suLeg=useRight?(uC-tL*effHW):(uC+effHW-tL*effHW);
+      }
+      outSu=suTorso*(1.0f-tLeg)+suLeg*tLeg;
     };
 
     for(const auto& tri:bestTris){
@@ -1325,6 +1381,7 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
       float suV[3]{}, svV[3]{};
       float suMin=0.f, suMax=1.f, svMin=0.f, svMax=1.f;
       bool wrapArmV=false;
+      bool wrapU=false;
 
       if(isArmTri){
         const auto& az=armZones[armSide];
@@ -1350,16 +1407,31 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
         for(int k=0;k<3;++k)svV[k]=tWrap[k];
       }else{
         if(cy<dyBot-0.08f*S||cy>dyTop+0.08f*S)continue;
-        const float localMid=getSliceDMid(cy);
-        const bool triFront=(cd>=localMid);
-        const bool isLegTri=(cy<dyCrotch);
         const bool triRightLeg=(cx>=0.f);
-        const auto& z=zones[triFront?0:1];
-        suMin=isFullCanvas?(triFront?0.03f:0.49f):std::max(0.0f,z.uCenter-z.hwHip);
-        suMax=isFullCanvas?(triFront?0.51f:0.97f):std::min(0.60f,z.uCenter+z.hwHip);
-        svMin=isFullCanvas?0.02f:z.svTop; svMax=isFullCanvas?0.98f:z.svBot;
-        for(int k=0;k<3;++k){
-          calcOrthoCoord(tri.v[k],z,isLegTri,triRightLeg,suV[k],svV[k]);
+        if(isFullCanvas){
+          wrapU=true;
+          svMin=0.01f; svMax=0.99f;
+          for(int k=0;k<3;++k){
+            calcSeamlessCoord(tri.v[k],triRightLeg,cy,suV[k],svV[k]);
+          }
+          const float uMinW=std::min({suV[0],suV[1],suV[2]});
+          const float uMaxW=std::max({suV[0],suV[1],suV[2]});
+          if(uMaxW-uMinW>0.5f){
+            for(int k=0;k<3;++k){if(suV[k]<0.5f)suV[k]+=1.0f;}
+          }
+        }else{
+          // Use blended leg depth midpoint below hips so front/back split matches each leg's true center
+          const float tLegTri=calcLegBlend(cy,cx);
+          const float legMidTri=triRightLeg?sampleSlice(legRMidD,cy):sampleSlice(legLMidD,cy);
+          const float localMid=getSliceDMid(cy)*(1.0f-tLegTri)+legMidTri*tLegTri;
+          const bool triFront=(cd>=localMid);
+          const auto& z=zones[triFront?0:1];
+          suMin=std::max(0.0f,z.uCenter-z.hwHip);
+          suMax=std::min(0.60f,z.uCenter+z.hwHip);
+          svMin=z.svTop; svMax=z.svBot;
+          for(int k=0;k<3;++k){
+            calcOrthoCoord(tri.v[k],z,triRightLeg,cy,suV[k],svV[k]);
+          }
         }
       }
 
@@ -1384,7 +1456,13 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
           const float w2=1.0f-w0-w1;
           if(w0<-0.015f||w1<-0.015f||w2<-0.015f)continue;
           uvCovered[size_t(py)*size_t(kOutW)+size_t(px)]=1;
-          const float su=std::clamp(w0*suV[0]+w1*suV[1]+w2*suV[2],suMin,suMax);
+          float su=0.f;
+          if(wrapU){
+            su=w0*suV[0]+w1*suV[1]+w2*suV[2];
+            su=su-std::floor(su);
+          }else{
+            su=std::clamp(w0*suV[0]+w1*suV[1]+w2*suV[2],suMin,suMax);
+          }
           float sv=0.f;
           if(wrapArmV){
             float tw=w0*svV[0]+w1*svV[1]+w2*svV[2];
@@ -1394,11 +1472,12 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
             sv=std::clamp(w0*svV[0]+w1*svV[1]+w2*svV[2],svMin,svMax);
           }
 
-          const float sfx=std::clamp(su,0.f,1.f)*float(srcW-1);
+          const float sfx=wrapU?(su*float(srcW)):(std::clamp(su,0.f,1.f)*float(srcW-1));
           const float sfy=std::clamp(sv,0.f,1.f)*float(srcH-1);
-          const int sx0=std::clamp(int(sfx),0,srcW-1);
+          const int sxBase=int(std::floor(sfx));
+          const int sx0=wrapU?(((sxBase%srcW)+srcW)%srcW):std::clamp(sxBase,0,srcW-1);
           const int sy0=std::clamp(int(sfy),0,srcH-1);
-          const int sx1=std::min(sx0+1,srcW-1);
+          const int sx1=wrapU?((sx0+1)%srcW):std::min(sx0+1,srcW-1);
           const int sy1=std::min(sy0+1,srcH-1);
           const unsigned char* p00=srcRgba.data()+(size_t(sy0)*size_t(srcW)+size_t(sx0))*4;
           const unsigned char* p10=srcRgba.data()+(size_t(sy0)*size_t(srcW)+size_t(sx1))*4;
@@ -1406,7 +1485,7 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
           const unsigned char* p11=srcRgba.data()+(size_t(sy1)*size_t(srcW)+size_t(sx1))*4;
           if((p00[3]|p10[3]|p01[3]|p11[3])==0)continue;
           // Clean ringing-free bilinear sampling (no negative-lobe overshoot, no staircase S-curve)
-          const float tx=sfx-float(sx0), ty=sfy-float(sy0);
+          const float tx=sfx-float(sxBase), ty=sfy-float(sy0);
           const float w00=(1.f-tx)*(1.f-ty), w10=tx*(1.f-ty), w01=(1.f-tx)*ty, w11=tx*ty;
           const float fa=p00[3]*w00+p10[3]*w10+p01[3]*w01+p11[3]*w11;
           const unsigned char effA=static_cast<unsigned char>(std::clamp(int(fa+0.5f),0,255));
@@ -1428,7 +1507,7 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
 
     std::vector<unsigned char> bleed=canvas;
     const int dx8[8]={-1,1,0,0,-1,-1,1,1}, dy8[8]={0,0,-1,1,-1,1,-1,1};
-    for(int pass=0;pass<2;++pass){
+    for(int pass=0;pass<6;++pass){
       const std::vector<unsigned char>& srcB=(pass==0)?canvas:bleed;
       std::vector<unsigned char> nextB=srcB;
       for(int py=1;py<kOutH-1;++py){

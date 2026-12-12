@@ -914,20 +914,25 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
         }
         if(pngBytes.size()<4||(pngBytes[0]=='D'&&pngBytes[1]=='D'&&pngBytes[2]=='S'&&pngBytes[3]==' '))return false;
       }else{
-        const wchar_t* srcName=L"body_graffiti_1024.png";
+        const wchar_t* srcName=L"body_graffiti_simple_4k.png";
+        const wchar_t* legacyName=nullptr;
         if(isMilk){
           if(milkDensity==1)srcName=L"body_milk_medium_4k.png";
           else if(milkDensity==2)srcName=L"body_milk_heavy_4k.png";
-          else srcName=L"body_milk_1024.png";
+          else { srcName=L"body_milk_light_4k.png"; legacyName=L"body_milk_1024.png"; }
         }else{
           if(milkDensity==1)srcName=L"body_graffiti_preset_4k.png";
           else if(milkDensity==2)srcName=L"body_graffiti_qos_4k.png";
-          else srcName=L"body_graffiti_1024.png";
+          else { srcName=L"body_graffiti_simple_4k.png"; legacyName=L"body_graffiti_1024.png"; }
         }
-        std::filesystem::path cands[2]={
+        std::vector<std::filesystem::path> cands={
           pluginDir/L"body_overlays"/srcName,
           std::filesystem::path(L"C:\\Users\\asus\\Desktop\\EFF-EX\\assets\\body_overlays")/srcName
         };
+        if(legacyName){
+          cands.push_back(pluginDir/L"body_overlays"/legacyName);
+          cands.push_back(std::filesystem::path(L"C:\\Users\\asus\\Desktop\\EFF-EX\\assets\\body_overlays")/legacyName);
+        }
         for(const auto& p:cands){
           if(!p.empty()&&std::filesystem::is_regular_file(p,ec)){
             const auto fsz=std::filesystem::file_size(p,ec);
@@ -1196,7 +1201,7 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
       return arr[i0]*(1.f-frac)+arr[i1]*frac;
     };
 
-    // 3. Full-body anatomical zones matching the actual painted silhouette of body_milk_1024.png & body_graffiti_1024.png
+    // 3. Full-body anatomical zones matching the actual painted silhouette of body_milk_light_4k.png & body_graffiti_simple_4k.png
     // Tight silhouette envelope eliminates empty side margins so breasts, waist sides, ribs, hips, and legs are 100% covered!
     struct ZoneSpec {
       bool isFront;
@@ -1310,7 +1315,7 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
       outSu=0.5f+th/(2.0f*kPi);         // [0, 1] continuous periodic wrap
     };
 
-    // 4-zone anatomical projection (body_graffiti_1024.png / light body_milk_1024.png):
+    // 4-zone anatomical projection (body_graffiti_simple_4k.png / body_milk_light_4k.png):
     // Smooth per-vertex hip-to-leg blend eliminates hard thigh cut; true neck radius eliminates neck side pinch!
     auto calcOrthoCoord=[&](const GraffitiVert& vk,const ZoneSpec& z,bool triRightLeg,float cyTri,float& outSu,float& outSv){
       const float lx=vk.x*xRightSign;

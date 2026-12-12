@@ -2786,7 +2786,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     static std::vector<unsigned char> milkRgba;
     if(!milkLoaded){
       milkLoaded=true;
-      if(!loadDiskOverlayPng(L"face_overlays",L"face_milk_1024.png",milkW,milkH,milkRgba)){
+      if(!loadDiskOverlayPng(L"face_overlays",L"face_milk_2k.png",milkW,milkH,milkRgba)&&!loadDiskOverlayPng(L"face_overlays",L"face_milk_1024.png",milkW,milkH,milkRgba)){
         auto mb=EiemFaceOverlayAssets::DecodeFaceMilkPng();decodePngMem(mb.data(),mb.size(),milkW,milkH,milkRgba);
       }
     }
@@ -2798,7 +2798,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     static std::vector<unsigned char> grafRgba;
     if(!grafLoaded){
       grafLoaded=true;
-      if(!loadDiskOverlayPng(L"face_overlays",L"face_graffiti_1024.png",grafW,grafH,grafRgba)){
+      if(!loadDiskOverlayPng(L"face_overlays",L"face_graffiti_2k.png",grafW,grafH,grafRgba)&&!loadDiskOverlayPng(L"face_overlays",L"face_graffiti_1024.png",grafW,grafH,grafRgba)){
         auto gb=EiemFaceOverlayAssets::DecodeFaceGraffitiPng();decodePngMem(gb.data(),gb.size(),grafW,grafH,grafRgba);
       }
     }
@@ -2810,7 +2810,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     static std::vector<unsigned char> hairMilkRgba;
     if(!hairMilkLoaded){
       hairMilkLoaded=true;
-      if(!loadDiskOverlayPng(L"hair_overlays",L"hair_milk_1024.png",hairMilkW,hairMilkH,hairMilkRgba)){
+      if(!loadDiskOverlayPng(L"hair_overlays",L"hair_milk_2k.png",hairMilkW,hairMilkH,hairMilkRgba)&&!loadDiskOverlayPng(L"hair_overlays",L"hair_milk_1024.png",hairMilkW,hairMilkH,hairMilkRgba)){
         auto hmb=EiemFaceOverlayAssets::DecodeHairMilkPng();decodePngMem(hmb.data(),hmb.size(),hairMilkW,hairMilkH,hairMilkRgba);
       }
     }
@@ -2868,8 +2868,8 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
       if(bodyGrafLoadedSty!=grafStyle){
         bodyGrafLoadedSty=grafStyle;
         bodyGrafW=0;bodyGrafH=0;bodyGrafRgba.clear();
-        const wchar_t* gf=(grafStyle==1)?L"body_graffiti_preset_4k.png":((grafStyle==2)?L"body_graffiti_qos_4k.png":L"body_graffiti_1024.png");
-        if(!loadDiskOverlayPng(L"body_overlays",gf,bodyGrafW,bodyGrafH,bodyGrafRgba)){
+        const wchar_t* gf=(grafStyle==1)?L"body_graffiti_preset_4k.png":((grafStyle==2)?L"body_graffiti_qos_4k.png":L"body_graffiti_simple_4k.png");
+        if(!loadDiskOverlayPng(L"body_overlays",gf,bodyGrafW,bodyGrafH,bodyGrafRgba)&&(grafStyle!=0||!loadDiskOverlayPng(L"body_overlays",L"body_graffiti_1024.png",bodyGrafW,bodyGrafH,bodyGrafRgba))){
           auto bgb=EiemFaceOverlayAssets::DecodeBodyGraffitiPng();decodePngMem(bgb.data(),bgb.size(),bodyGrafW,bodyGrafH,bodyGrafRgba);
         }
       }
@@ -2923,8 +2923,8 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
       if(bodyMilkLoadedDen!=milkDensity){
         bodyMilkLoadedDen=milkDensity;
         bodyMilkW=0;bodyMilkH=0;bodyMilkRgba.clear();
-        const wchar_t* mf=(milkDensity==1)?L"body_milk_medium_4k.png":((milkDensity==2)?L"body_milk_heavy_4k.png":L"body_milk_1024.png");
-        if(!loadDiskOverlayPng(L"body_overlays",mf,bodyMilkW,bodyMilkH,bodyMilkRgba)){
+        const wchar_t* mf=(milkDensity==1)?L"body_milk_medium_4k.png":((milkDensity==2)?L"body_milk_heavy_4k.png":L"body_milk_light_4k.png");
+        if(!loadDiskOverlayPng(L"body_overlays",mf,bodyMilkW,bodyMilkH,bodyMilkRgba)&&(milkDensity!=0||!loadDiskOverlayPng(L"body_overlays",L"body_milk_1024.png",bodyMilkW,bodyMilkH,bodyMilkRgba))){
           auto bmb=EiemFaceOverlayAssets::DecodeBodyMilkPng();decodePngMem(bmb.data(),bmb.size(),bodyMilkW,bodyMilkH,bodyMilkRgba);
         }
       }

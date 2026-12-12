@@ -373,6 +373,9 @@ struct TrackedMaterial {
 struct Root {
   Ref object;
   std::vector<Ref> renderers;
+  std::string character;
+  bool isCharacter=false;
+  bool isUiModel=false;
 };
 
 std::unordered_map<void*,Root> roots;
@@ -503,6 +506,31 @@ inline void ForceClearGlowEmission(void* material,int emMapPropId) noexcept {
   }catch(...){}
 }
 
+inline void* SafeGetMaterialTexture(void* mat,int propId) {
+  if(!mat||!RuntimeShapes::Alive(mat)||propId==0||!api.getMaterialTexture)return nullptr;
+  struct HasTexApi { bool tried=false; void* hasTexture=nullptr; void* hasPropInt=nullptr; };
+  static HasTexApi ht;
+  if(!ht.tried){
+    ht.tried=true;
+    size_t ac=0;
+    if(auto asms=il2cpp_domain_get_assemblies(il2cpp_domain_get(),&ac)){
+      if(auto mc=FindClass("UnityEngine","Material",asms,ac)){
+        ht.hasTexture=Exact(mc,"HasTexture",{"System.Int32"},"System.Boolean",false);
+        ht.hasPropInt=Exact(mc,"HasProperty",{"System.Int32"},"System.Boolean",false);
+      }
+    }
+  }
+  int id=propId;
+  void* a[]={&id};
+  try{
+    if(ht.hasTexture){
+      if(!Scalar<unsigned char>(ht.hasTexture,mat,a))return nullptr;
+    }else if(ht.hasPropInt){
+      if(!Scalar<unsigned char>(ht.hasPropInt,mat,a))return nullptr;
+    }
+    return Call(api.getMaterialTexture,mat,a);
+  }catch(...){return nullptr;}
+}
 void RestoreProp(void* material,int id,const SavedProp& sp){
   try{
     if(sp.kind==Rule::Texture){
@@ -514,7 +542,7 @@ void RestoreProp(void* material,int id,const SavedProp& sp){
         if(api.getMaterialTexture){
           int gid=id;
           void* ga[]={&gid};
-          curTex=Call(api.getMaterialTexture,material,ga);
+          curTex=SafeGetMaterialTexture(material,gid);
           if(!tex&&curTex&&RuntimeMaterials::IsCompositedBaseMap(curTex)){
             void* unwrapped=RuntimeMaterials::UnwrapOriginalBaseMap(curTex);
             if(unwrapped&&RuntimeShapes::Alive(unwrapped))tex=unwrapped;
@@ -573,7 +601,7 @@ __declspec(noinline) void RestoreAll() noexcept {
             if(!RuntimeShapes::Alive(mat))continue;
             if(hasComp&&bmId!=0){
               void* ga[]={&bmId};
-              void* curTex=Call(api.getMaterialTexture,mat,ga);
+              void* curTex=SafeGetMaterialTexture(mat,bmId);
               if(RuntimeMaterials::IsCompositedBaseMap(curTex)){
                 void* trueOrig=RuntimeMaterials::UnwrapOriginalBaseMap(curTex);
                 if(trueOrig&&RuntimeShapes::Alive(trueOrig)){
@@ -584,7 +612,7 @@ __declspec(noinline) void RestoreAll() noexcept {
             }
             if(emId!=0){
               void* ega[]={&emId};
-              void* curEm=Call(api.getMaterialTexture,mat,ega);
+              void* curEm=SafeGetMaterialTexture(mat,emId);
               if(IsSyntheticGlowTexture(curEm)){
                 ForceClearGlowEmission(mat,emId);
               }
@@ -2006,7 +2034,7 @@ void Frame() noexcept {
               bool isFace=(mn.find("face")!=std::string::npos);
               if(!isFace&&api.getMaterialTexture&&bmId!=0){
                 int bid=bmId;void* ba[]={&bid};
-                void* bt=RuntimeMaterials::UnwrapOriginalBaseMap(Call(api.getMaterialTexture,mat,ba));
+                void* bt=RuntimeMaterials::UnwrapOriginalBaseMap(SafeGetMaterialTexture(mat,bmId));
                 if(RuntimeShapes::Alive(bt)){
                   if(EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,bt))).find("face")!=std::string::npos)isFace=true;
                 }
@@ -2690,8 +2718,70 @@ void Frame() noexcept {
   const bool dirtyReady=dirty&&now>=nextDirtyScan;
   static ULONGLONG nextPrimaryScan=0;
   static std::string cachedPrimaryChar;
-  const bool primaryScanDue=(!appliedRules.empty()&&now>=nextPrimaryScan);
-  if(ruleRevision==materialOverrideRevision&&!ownersChanged&&!controlsChanged&&!dirtyReady&&!primaryScanDue){
+  auto detectPrimaryChar=[&](const auto& mapRef)->std::string {
+    std::set<std::string> worldChars;
+    for(const auto& [rp,oi]:mapRef){
+      if(oi.isCharacter&&!oi.isUiModel&&!oi.character.empty())worldChars.insert(oi.character);
+    }
+    if(worldChars.size()<=1)return worldChars.empty()?std::string():*worldChars.begin();
+    struct CamPosApi { bool tried=false; void* getMain=nullptr; void* getPos=nullptr; void* getFwd=nullptr; };
+    static CamPosApi camApi;
+    if(!camApi.tried){
+      camApi.tried=true;
+      size_t ac=0;
+      if(auto asms=il2cpp_domain_get_assemblies(il2cpp_domain_get(),&ac)){
+        if(auto cc=FindClass("UnityEngine","Camera",asms,ac))
+          camApi.getMain=Exact(cc,"get_main",{},"UnityEngine.Camera",true);
+        if(auto tc=FindClass("UnityEngine","Transform",asms,ac)){
+          camApi.getPos=Exact(tc,"get_position",{},"UnityEngine.Vector3",false);
+          camApi.getFwd=Exact(tc,"get_forward",{},"UnityEngine.Vector3",false);
+        }
+      }
+    }
+    if(!camApi.getMain||!camApi.getPos||!camApi.getFwd||!RuntimeShapes::api.transform||!R::api.goTransform)return cachedPrimaryChar;
+    bool hasCam=false;
+    std::array<float,3> camPos{0.f,0.f,0.f}, camFwd{0.f,0.f,1.f};
+    try{
+      if(auto cam=Call(camApi.getMain,nullptr);RuntimeShapes::Alive(cam)){
+        if(auto camTr=Call(RuntimeShapes::api.transform,cam);RuntimeShapes::Alive(camTr)){
+          camPos=Scalar<std::array<float,3>>(camApi.getPos,camTr);
+          camFwd=Scalar<std::array<float,3>>(camApi.getFwd,camTr);
+          hasCam=true;
+        }
+      }
+    }catch(...){}
+    if(!hasCam)return cachedPrimaryChar;
+    std::string bestCh;
+    float bestScore=1e9f;
+    for(const auto& [rp,oi]:mapRef){
+      if(!oi.isCharacter||oi.isUiModel||oi.character.empty()||!RuntimeShapes::Alive(rp))continue;
+      try{
+        auto tr=Call(R::api.goTransform,rp);
+        if(!RuntimeShapes::Alive(tr))continue;
+        const auto pos=Scalar<std::array<float,3>>(camApi.getPos,tr);
+        if(!std::isfinite(pos[0])||!std::isfinite(pos[1])||!std::isfinite(pos[2]))continue;
+        const float dx=pos[0]-camPos[0], dy=pos[1]-camPos[1], dz=pos[2]-camPos[2];
+        const float dist=std::sqrt(dx*dx+dy*dy+dz*dz);
+        const float inv=dist>1e-4f?(1.f/dist):0.f;
+        const float align=(dx*camFwd[0]+dy*camFwd[1]+dz*camFwd[2])*inv;
+        float score=dist-3.0f*std::max(0.f,align);
+        if(oi.character==cachedPrimaryChar)score-=0.6f;
+        if(score<bestScore){bestScore=score;bestCh=oi.character;}
+      }catch(...){}
+    }
+    return bestCh.empty()?cachedPrimaryChar:bestCh;
+  };
+  bool primaryCharChanged=false;
+  if(!appliedRules.empty()&&!roots.empty()&&now>=nextPrimaryScan){
+    nextPrimaryScan=now+500;
+    std::string nextCh=detectPrimaryChar(roots);
+    if(!nextCh.empty()&&nextCh!=cachedPrimaryChar){
+      Log("[VRAM-TIER] primary_char=%s (cached_roots=%zu)",nextCh.c_str(),roots.size());
+      cachedPrimaryChar=std::move(nextCh);
+      primaryCharChanged=true;
+    }
+  }
+  if(ruleRevision==materialOverrideRevision&&!ownersChanged&&!controlsChanged&&!dirtyReady&&!primaryCharChanged){
     tickGlowAnim();
     return;
   }
@@ -2763,75 +2853,12 @@ void Frame() noexcept {
     for(const auto& [key,clone]:R::liveMaterialClones)add(clone.root,clone.path,false);
     for(const auto& [key,so]:RuntimeCharacterScanner::sceneOwners)add(so.root,{},false);
 
-    // Identify the active main controlled character (closest in-world playable char in front of Camera.main)
-    // so only the main character uses full-res (4K body + 8K glow) while squadmates automatically use half-res (2K body + 4K glow).
-    if(now>=nextPrimaryScan||cachedPrimaryChar.empty()){
+    if(cachedPrimaryChar.empty()||ownersChanged){
       nextPrimaryScan=now+500;
-      std::set<std::string> worldChars;
-      for(const auto& [rp,oi]:owners){
-        if(oi.isCharacter&&!oi.isUiModel&&!oi.character.empty())worldChars.insert(oi.character);
-      }
-      if(worldChars.size()<=1){
-        cachedPrimaryChar=worldChars.empty()?std::string():*worldChars.begin();
-      }else{
-        struct CamPosApi {
-          bool tried=false;
-          void* getMain=nullptr;
-          void* getPos=nullptr;
-          void* getFwd=nullptr;
-        };
-        static CamPosApi camApi;
-        if(!camApi.tried){
-          camApi.tried=true;
-          size_t ac=0;
-          if(auto asms=il2cpp_domain_get_assemblies(il2cpp_domain_get(),&ac)){
-            if(auto cc=FindClass("UnityEngine","Camera",asms,ac))
-              camApi.getMain=Exact(cc,"get_main",{},"UnityEngine.Camera",true);
-            if(auto tc=FindClass("UnityEngine","Transform",asms,ac)){
-              camApi.getPos=Exact(tc,"get_position",{},"UnityEngine.Vector3",false);
-              camApi.getFwd=Exact(tc,"get_forward",{},"UnityEngine.Vector3",false);
-            }
-          }
-        }
-        bool hasCam=false;
-        std::array<float,3> camPos{0.f,0.f,0.f}, camFwd{0.f,0.f,1.f};
-        if(camApi.getMain&&camApi.getPos&&camApi.getFwd&&RuntimeShapes::api.transform){
-          try{
-            if(auto cam=Call(camApi.getMain,nullptr);RuntimeShapes::Alive(cam)){
-              if(auto camTr=Call(RuntimeShapes::api.transform,cam);RuntimeShapes::Alive(camTr)){
-                camPos=Scalar<std::array<float,3>>(camApi.getPos,camTr);
-                camFwd=Scalar<std::array<float,3>>(camApi.getFwd,camTr);
-                hasCam=true;
-              }
-            }
-          }catch(...){}
-        }
-        if(hasCam&&R::api.goTransform){
-          std::string bestCh;
-          float bestScore=1e9f;
-          for(const auto& [rp,oi]:owners){
-            if(!oi.isCharacter||oi.isUiModel||oi.character.empty())continue;
-            try{
-              auto tr=Call(R::api.goTransform,rp);
-              if(!RuntimeShapes::Alive(tr))continue;
-              const auto pos=Scalar<std::array<float,3>>(camApi.getPos,tr);
-              if(!std::isfinite(pos[0])||!std::isfinite(pos[1])||!std::isfinite(pos[2]))continue;
-              const float dx=pos[0]-camPos[0], dy=pos[1]-camPos[1], dz=pos[2]-camPos[2];
-              const float dist=std::sqrt(dx*dx+dy*dy+dz*dz);
-              const float inv=dist>1e-4f?(1.f/dist):0.f;
-              const float align=(dx*camFwd[0]+dy*camFwd[1]+dz*camFwd[2])*inv;
-              float score=dist-3.0f*std::max(0.f,align);
-              if(oi.character==cachedPrimaryChar)score-=0.6f; // hysteresis to prevent oscillation
-              if(score<bestScore){bestScore=score;bestCh=oi.character;}
-            }catch(...){}
-          }
-          if(!bestCh.empty()){
-            if(bestCh!=cachedPrimaryChar){
-              Log("[VRAM-TIER] primary_char=%s (world_chars=%zu)",bestCh.c_str(),worldChars.size());
-            }
-            cachedPrimaryChar=std::move(bestCh);
-          }
-        }
+      std::string nextCh=detectPrimaryChar(owners);
+      if(!nextCh.empty()){
+        if(nextCh!=cachedPrimaryChar)Log("[VRAM-TIER] primary_char=%s",nextCh.c_str());
+        cachedPrimaryChar=std::move(nextCh);
       }
     }
     const std::string primaryChar=cachedPrimaryChar;
@@ -2855,13 +2882,15 @@ void Frame() noexcept {
     for(const auto& [rootPtr,owner]:owners){
       auto found=roots.find(rootPtr);
       if(found==roots.end()||found->second.object.Get()!=rootPtr||rescanRoots){
-        Root candidate{owner.root,{}};
+        Root candidate{owner.root,{},owner.character,owner.isCharacter,owner.isUiModel};
         for(const auto& comp:R::Components(rootPtr)){
           auto obj=comp.Get();
           if(RuntimeShapes::Alive(obj)&&RuntimeShapes::RendererKind(obj))
             candidate.renderers.push_back(Ref::Make(obj,true));
         }
         found=roots.insert_or_assign(rootPtr,std::move(candidate)).first;
+      }else{
+        found->second.character=owner.character;found->second.isCharacter=owner.isCharacter;found->second.isUiModel=owner.isUiModel;
       }
       for(const auto& comp:found->second.renderers){
         auto rObj=comp.Get();
@@ -2949,7 +2978,7 @@ void Frame() noexcept {
           if(!isFace&&api.getMaterialTexture){
             try{
               int bid=rulePropIds[ri];void* ba[]={&bid};
-              void* bt=RuntimeMaterials::UnwrapOriginalBaseMap(Call(api.getMaterialTexture,matPtr,ba));
+              void* bt=RuntimeMaterials::UnwrapOriginalBaseMap(SafeGetMaterialTexture(matPtr,bid));
               if(RuntimeShapes::Alive(bt)){
                 auto tn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,bt)));
                 if(tn.find("face")!=std::string::npos)isFace=true;
@@ -2965,7 +2994,7 @@ void Frame() noexcept {
           if(!isFace&&api.getMaterialTexture&&baseMapPropId!=0){
             try{
               int bid=baseMapPropId;void* ba[]={&bid};
-              void* bt=RuntimeMaterials::UnwrapOriginalBaseMap(Call(api.getMaterialTexture,matPtr,ba));
+              void* bt=RuntimeMaterials::UnwrapOriginalBaseMap(SafeGetMaterialTexture(matPtr,bid));
               if(RuntimeShapes::Alive(bt)){
                 auto tn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,bt)));
                 if(tn.find("face")!=std::string::npos)isFace=true;
@@ -3028,14 +3057,14 @@ void Frame() noexcept {
             sp.kind=firstRule.kind;
             const bool matHasGlowClone=[&]()->bool{
               if(emMapPropId==0||!api.getMaterialTexture)return false;
-              try{int eid=emMapPropId;void* ea[]={&eid};return IsSyntheticGlowTexture(Call(api.getMaterialTexture,matPtr,ea));}
+              try{return IsSyntheticGlowTexture(SafeGetMaterialTexture(matPtr,emMapPropId));}
               catch(...){return false;}
             }();
             if(firstRule.kind==Rule::Texture){
               if(api.getMaterialTexture){
                 int pid=propId;
                 void* a[]={&pid};
-                void* origTex=RuntimeMaterials::UnwrapOriginalBaseMap(Call(api.getMaterialTexture,matPtr,a));
+                void* origTex=RuntimeMaterials::UnwrapOriginalBaseMap(SafeGetMaterialTexture(matPtr,propId));
                 if(RuntimeShapes::Alive(origTex)&&!IsSyntheticGlowTexture(origTex)){
                   sp.origTexture=Ref::Make(origTex,true);sp.hadOrigTexture=true;
                 }
@@ -3207,7 +3236,7 @@ void Frame() noexcept {
         try{
           int bid=baseMapPropId;
           void* ga[]={&bid};
-          void* curTex=Call(api.getMaterialTexture,matPtr,ga);
+          void* curTex=SafeGetMaterialTexture(matPtr,bid);
           if(curTex&&RuntimeMaterials::IsCompositedBaseMap(curTex)){
             void* trueOrig=RuntimeMaterials::UnwrapOriginalBaseMap(curTex);
             if(trueOrig&&RuntimeShapes::Alive(trueOrig)){
@@ -3232,7 +3261,7 @@ void Frame() noexcept {
         try{
           int eid=emMapPropId;
           void* ga[]={&eid};
-          void* curEm=Call(api.getMaterialTexture,matPtr,ga);
+          void* curEm=SafeGetMaterialTexture(matPtr,eid);
           if(IsSyntheticGlowTexture(curEm)){
             ForceClearGlowEmission(matPtr,emMapPropId);
             ++clearedGlows;

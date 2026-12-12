@@ -169,6 +169,36 @@ struct QuickStudio {
     }
   }
 
+  void ApplyGlowTransformToAllSlots() {
+    SaveCurrentGlowToSlot();
+    const GlowTattooSlot cur = glowPerPattern[glowPattern];
+    for (int pid = 0; pid <= 11; ++pid) {
+      auto it = glowPerPattern.find(pid);
+      GlowTattooSlot sl = (it != glowPerPattern.end()) ? it->second : cur;
+      sl.scale = glowScale;
+      sl.aspect = glowAspect;
+      sl.offsetX = glowOffsetX;
+      sl.offsetY = glowOffsetY;
+      sl.rotate = glowRotate;
+      sl.flipY = glowFlipY;
+      glowPerPattern[pid] = sl;
+    }
+  }
+
+  void ApplyGlowVisualToAllSlots() {
+    SaveCurrentGlowToSlot();
+    const GlowTattooSlot cur = glowPerPattern[glowPattern];
+    for (int pid = 0; pid <= 11; ++pid) {
+      auto it = glowPerPattern.find(pid);
+      GlowTattooSlot sl = (it != glowPerPattern.end()) ? it->second : cur;
+      sl.useTint = glowUseTint;
+      sl.color = glowColor;
+      sl.brightness = glowBrightness;
+      sl.animMode = glowAnimMode;
+      glowPerPattern[pid] = sl;
+    }
+  }
+
   // Outline
   bool outlineEnabled = false;
   std::string outlineShader = "HGRP/CharacterNPR*";

@@ -1448,6 +1448,212 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
   }
   return false;
 }
+
+__declspec(noinline) bool Bake3DBellyProjectionMap(
+    const std::vector<GraffitiVert>& bestVerts,
+    const std::vector<GraffitiTri>& bestTris,
+    const std::filesystem::path& pluginDir,
+    const std::string& safeCharIn,
+    const std::string& matchedChar,
+    const std::string& matchedMesh,
+    bool zUp, float upSign, float frontSign, float hWomb, float effSpan,
+    bool isMirroredUV, double aU,
+    std::string& outPathUtf8, size_t& outBakedPx) noexcept {
+  outPathUtf8.clear();
+  outBakedPx = 0;
+  try {
+    auto getH = [&](const GraffitiVert& v) { return zUp ? v.z : v.y; };
+    auto getD = [&](const GraffitiVert& v) { return zUp ? v.y : v.z; };
+    const float S = std::clamp(effSpan / 1.55f, 0.70f, 1.35f);
+    const float xRightSign = (!isMirroredUV && std::fabs(aU) > 1e-4) ? (aU > 0.0 ? 1.0f : -1.0f) : (zUp ? 1.0f : -1.0f);
+    const float armStart = 0.195f * S;
+    const float dyLo = -0.32f * S, dyHi = 0.48f * S;
+
+    constexpr int kSlices = 32;
+    std::vector<float> sliceDs[kSlices], sliceAbsX[kSlices];
+    for (const auto& v : bestVerts) {
+      const float lx = v.x * xRightSign;
+      const float dy = (getH(v) - hWomb) * upSign;
+      const float vd = getD(v) * frontSign;
+      if (std::fabs(lx) <= armStart + 0.025f * S && dy >= dyLo && dy <= dyHi) {
+        const int bi = std::clamp(int((dy - dyLo) / (dyHi - dyLo) * float(kSlices)), 0, kSlices - 1);
+        sliceDs[bi].push_back(vd);
+        sliceAbsX[bi].push_back(std::fabs(lx));
+      }
+    }
+    float dMid[kSlices]{}, halfW[kSlices]{}, halfD[kSlices]{};
+    bool valid[kSlices]{};
+    float gMid = 0.f; int gCnt = 0;
+    for (int i = 0; i < kSlices; ++i) {
+      if (sliceDs[i].size() >= 6) {
+        std::sort(sliceDs[i].begin(), sliceDs[i].end());
+        std::sort(sliceAbsX[i].begin(), sliceAbsX[i].end());
+        const size_t n = sliceDs[i].size();
+        const float d05 = sliceDs[i][n * 5 / 100], d95 = sliceDs[i][std::min(n - 1, n * 95 / 100)];
+        dMid[i] = 0.5f * (d05 + d95);
+        halfD[i] = std::max(0.045f * S, 0.5f * (d95 - d05));
+        halfW[i] = std::max(0.075f * S, sliceAbsX[i][std::min(n - 1, n * 92 / 100)]);
+        valid[i] = true;
+        gMid += dMid[i]; ++gCnt;
+      }
+    }
+    if (gCnt > 0) gMid /= float(gCnt);
+    for (int i = 0; i < kSlices; ++i) {
+      if (valid[i]) continue;
+      int bestDist = 999; float bm = gMid, bw = 0.11f * S, bd = 0.08f * S;
+      for (int j = 0; j < kSlices; ++j) {
+        if (valid[j] && std::abs(j - i) < bestDist) {
+          bestDist = std::abs(j - i); bm = dMid[j]; bw = halfW[j]; bd = halfD[j];
+        }
+      }
+      dMid[i] = bm; halfW[i] = bw; halfD[i] = bd;
+    }
+    auto smpSlice = [&](const float arr[kSlices], float dy) -> float {
+      const float f = std::clamp((dy - dyLo) / (dyHi - dyLo) * float(kSlices) - 0.5f, 0.f, float(kSlices - 1));
+      const int i0 = std::clamp(int(std::floor(f)), 0, kSlices - 1);
+      const int i1 = std::min(i0 + 1, kSlices - 1);
+      return arr[i0] * (1.f - (f - float(i0))) + arr[i1] * (f - float(i0));
+    };
+
+    // Physical normalization: R_ref = 0.070 * S (~7cm half-width -> 14cm full tattoo at scale=1.0 on every character!)
+    const float invR = 1.0f / std::max(0.03f, 0.070f * S);
+    constexpr float kPi = 3.14159265358979323846f;
+    constexpr int kMapW = 1024, kMapH = 1024;
+    constexpr int16_t kInv = -32768;
+    std::vector<int16_t> grid(size_t(kMapW) * size_t(kMapH) * 2, kInv);
+    std::vector<unsigned char> cov(size_t(kMapW) * size_t(kMapH), 0);
+    int minX = kMapW, maxX = -1, minY = kMapH, maxY = -1;
+    double sumUvGrad = 0.0;
+    size_t cntUvGrad = 0;
+
+    for (const auto& tri : bestTris) {
+      const GraffitiVert& a = tri.v[0]; const GraffitiVert& b = tri.v[1]; const GraffitiVert& c = tri.v[2];
+      if (a.u < -0.05f || a.u > 1.05f || b.u < -0.05f || b.u > 1.05f || c.u < -0.05f || c.u > 1.05f ||
+          a.v < -0.05f || a.v > 1.05f || b.v < -0.05f || b.v > 1.05f || c.v < -0.05f || c.v > 1.05f) continue;
+      if (std::fabs(a.u - b.u) > 0.45f || std::fabs(b.u - c.u) > 0.45f || std::fabs(c.u - a.u) > 0.45f ||
+          std::fabs(a.v - b.v) > 0.45f || std::fabs(b.v - c.v) > 0.45f || std::fabs(c.v - a.v) > 0.45f) continue;
+      const float cx = (a.x + b.x + c.x) * (1.f / 3.f) * xRightSign;
+      const float cy = ((getH(a) + getH(b) + getH(c)) * (1.f / 3.f) - hWomb) * upSign;
+      const float cd = (getD(a) + getD(b) + getD(c)) * (1.f / 3.f) * frontSign;
+      if (cy < dyLo || cy > dyHi || std::fabs(cx) > armStart + 0.02f * S) continue;
+      if (cd < smpSlice(dMid, cy) - 0.015f * S) continue; // front torso only
+
+      float bxV[3]{}, byV[3]{};
+      for (int k = 0; k < 3; ++k) {
+        const GraffitiVert& vk = tri.v[k];
+        const float lx = vk.x * xRightSign;
+        const float dy = (getH(vk) - hWomb) * upSign;
+        const float vd = getD(vk) * frontSign;
+        const float hw3d = std::max(0.075f * S, smpSlice(halfW, dy));
+        const float hd3d = std::max(0.045f * S, smpSlice(halfD, dy));
+        const float ux = lx / hw3d;
+        const float ud = std::max(0.001f, (vd - smpSlice(dMid, dy)) / hd3d);
+        const float th = std::clamp(std::atan2(ux, ud), -0.55f * kPi, 0.55f * kPi);
+        // Smooth elliptical arc-length along waist/belly so wide tattoos wrap cleanly without side stretching
+        const float arcX = th * hw3d;
+        bxV[k] = arcX * invR;
+        byV[k] = dy * invR;
+      }
+      const float uvArea = 0.5f * std::fabs((b.u - a.u) * (c.v - a.v) - (b.v - a.v) * (c.u - a.u));
+      const float bArea = 0.5f * std::fabs((bxV[1] - bxV[0]) * (byV[2] - byV[0]) - (byV[1] - byV[0]) * (bxV[2] - bxV[0]));
+      if (bArea > 1e-5f && uvArea > 1e-7f && std::fabs(cy) < 0.14f * S && std::fabs(cx) < 0.10f * S) {
+        sumUvGrad += std::sqrt(double(uvArea) / double(bArea));
+        ++cntUvGrad;
+      }
+
+      // Rasterize in Unity UV row order (py=0 -> v=0 bottom, py=kMapH-1 -> v=1 top)
+      const float x0 = a.u * float(kMapW - 1), y0 = a.v * float(kMapH - 1);
+      const float x1 = b.u * float(kMapW - 1), y1 = b.v * float(kMapH - 1);
+      const float x2 = c.u * float(kMapW - 1), y2 = c.v * float(kMapH - 1);
+      const float area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+      if (std::fabs(area) < 1e-3f) continue;
+      const float invArea = 1.0f / area;
+      const int tx0 = std::clamp(int(std::floor(std::min({x0, x1, x2}))), 0, kMapW - 1);
+      const int tx1 = std::clamp(int(std::ceil (std::max({x0, x1, x2}))), 0, kMapW - 1);
+      const int ty0 = std::clamp(int(std::floor(std::min({y0, y1, y2}))), 0, kMapH - 1);
+      const int ty1 = std::clamp(int(std::ceil (std::max({y0, y1, y2}))), 0, kMapH - 1);
+      for (int py = ty0; py <= ty1; ++py) {
+        const float fy = float(py) + 0.5f;
+        for (int px = tx0; px <= tx1; ++px) {
+          const float fx = float(px) + 0.5f;
+          const float w0 = ((x1 - fx) * (y2 - fy) - (y1 - fy) * (x2 - fx)) * invArea;
+          const float w1 = ((x2 - fx) * (y0 - fy) - (y2 - fy) * (x0 - fx)) * invArea;
+          const float w2 = 1.0f - w0 - w1;
+          if (w0 < -0.015f || w1 < -0.015f || w2 < -0.015f) continue;
+          const float bx = w0 * bxV[0] + w1 * bxV[1] + w2 * bxV[2];
+          const float by = w0 * byV[0] + w1 * byV[1] + w2 * byV[2];
+          if (std::fabs(bx) > 7.9f || std::fabs(by) > 7.9f) continue;
+          const size_t pi = size_t(py) * size_t(kMapW) + size_t(px);
+          grid[pi * 2 + 0] = static_cast<int16_t>(std::clamp(int(std::lround(bx * 4000.f)), -32000, 32000));
+          grid[pi * 2 + 1] = static_cast<int16_t>(std::clamp(int(std::lround(by * 4000.f)), -32000, 32000));
+          if (!cov[pi]) { cov[pi] = 1; ++outBakedPx; }
+          if (px < minX) minX = px; if (px > maxX) maxX = px;
+          if (py < minY) minY = py; if (py > maxY) maxY = py;
+        }
+      }
+    }
+    if (outBakedPx < 64 || maxX < minX || maxY < minY) return false;
+
+    // 2-pixel seam bleed strictly outside UV-covered pixels so island edges interpolate cleanly
+    for (int pass = 0; pass < 2; ++pass) {
+      std::vector<int16_t> next = grid;
+      std::vector<unsigned char> nextCov = cov;
+      const int bx0 = std::max(1, minX - 2), bx1 = std::min(kMapW - 2, maxX + 2);
+      const int by0 = std::max(1, minY - 2), by1 = std::min(kMapH - 2, maxY + 2);
+      for (int py = by0; py <= by1; ++py) {
+        for (int px = bx0; px <= bx1; ++px) {
+          const size_t pi = size_t(py) * size_t(kMapW) + size_t(px);
+          if (cov[pi]) continue;
+          static constexpr int ox[4] = {-1, 1, 0, 0};
+          static constexpr int oy[4] = {0, 0, -1, 1};
+          for (int d = 0; d < 4; ++d) {
+            const size_t ni = size_t(py + oy[d]) * size_t(kMapW) + size_t(px + ox[d]);
+            if (cov[ni]) {
+              next[pi * 2 + 0] = grid[ni * 2 + 0];
+              next[pi * 2 + 1] = grid[ni * 2 + 1];
+              nextCov[pi] = 1;
+              if (px < minX) minX = px; if (px > maxX) maxX = px;
+              if (py < minY) minY = py; if (py > maxY) maxY = py;
+              break;
+            }
+          }
+        }
+      }
+      grid.swap(next);
+      cov.swap(nextCov);
+    }
+
+    std::string cleanName = safeCharIn.empty() ? "global" : safeCharIn;
+    for (char& ch : cleanName) {
+      if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-')) ch = '_';
+    }
+    std::filesystem::path outDir = pluginDir / L".eff-cache";
+    std::error_code ec;
+    std::filesystem::create_directories(outDir, ec);
+    const std::string fname = "baked_tattoo3d_" + cleanName + ".bin";
+    std::filesystem::path outPath = outDir / std::filesystem::path(fname);
+    std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    struct Header {
+      uint32_t magic;
+      uint32_t w, h;
+      int32_t minX, maxX, minY, maxY;
+      float uvPerR;
+    } hdr{0x33544245u, uint32_t(kMapW), uint32_t(kMapH), minX, maxX, minY, maxY,
+          (cntUvGrad > 0) ? std::clamp(float(sumUvGrad / double(cntUvGrad)), 0.01f, 0.50f) : 0.08f};
+    out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+    out.write(reinterpret_cast<const char*>(grid.data()), std::streamsize(grid.size() * sizeof(int16_t)));
+    out.close();
+    if (!out) return false;
+    auto u8 = outPath.u8string();
+    outPathUtf8.assign(reinterpret_cast<const char*>(u8.data()), u8.size());
+    Log("[TATTOO-3D-BAKE] char=%s mesh=%s out=%s px=%zu bbox=[%d..%d,%d..%d] uvPerR=%.4f",
+        matchedChar.c_str(), matchedMesh.c_str(), outPathUtf8.c_str(), outBakedPx, minX, maxX, minY, maxY, hdr.uvPerR);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
 #pragma optimize("", on)
 
 void Frame() noexcept {
@@ -1692,7 +1898,7 @@ void Frame() noexcept {
                       allVerts[i]={posRaw[i*3+0],posRaw[i*3+1],posRaw[i*3+2],uvRaw[i*2+0],uvRaw[i*2+1]};
                     }
                     inSkin.assign(n,0);
-                    if(ma.getTriangles&&(subCount>1||targetSlot==1||targetSlot==2)){
+                    if(ma.getTriangles&&(subCount>1||(targetSlot>=0&&targetSlot<=3))){
                       for(int sm:skinSubmeshes){
                         if(sm>=subCount)continue;
                         int smIdx=sm;void* sa[]={&smIdx};
@@ -1702,7 +1908,7 @@ void Frame() noexcept {
                           std::vector<int> tris(tLen);
                           if(CopyRaw((char*)tArr.Get()+32,tris.data(),tLen*sizeof(int))){
                             for(int vi:tris)if(vi>=0&&size_t(vi)<n)inSkin[size_t(vi)]=1;
-                            if(targetSlot==1||targetSlot==2){
+                            if(targetSlot>=0&&targetSlot<=3){
                               meshTris.reserve(meshTris.size()+tLen/3);
                               for(size_t k=0;k+2<tLen;k+=3){
                                 const int i0=tris[k],i1=tris[k+1],i2=tris[k+2];
@@ -1798,7 +2004,7 @@ void Frame() noexcept {
                     }
                     inSkin.assign(size_t(vCnt),0);
                     bool filteredSub=false;
-                    if((subCount>1||targetSlot==1||targetSlot==2)&&hasNativeIb&&ma.icIdxStart&&ma.icIdxCount&&ma.icIdxFmt){
+                    if((subCount>1||(targetSlot>=0&&targetSlot<=3))&&hasNativeIb&&ma.icIdxStart&&ma.icIdxCount&&ma.icIdxFmt){
                       void* ibPtr=fetchNativeIb();
                       const int idxFmt=ma.icIdxFmt(meshObj.Get()); // 0=UInt16, 1=UInt32
                       const size_t idxSize=(idxFmt==1)?4u:2u;
@@ -1818,7 +2024,7 @@ void Frame() noexcept {
                               const uint32_t vi=readIdx(iStart+k)+baseV;
                               if(vi<uint32_t(vCnt)){inSkin[vi]=1;if(subCount>1)filteredSub=true;}
                             }
-                            if(targetSlot==1||targetSlot==2){
+                            if(targetSlot>=0&&targetSlot<=3){
                               meshTris.reserve(meshTris.size()+size_t(iCount/3));
                               for(uint32_t k=0;k+2<iCount;k+=3){
                                 const uint32_t i0=readIdx(iStart+k)+baseV;
@@ -2139,13 +2345,43 @@ void Frame() noexcept {
                 }
               }
             }else{
-              dstProf.quick.glowOffsetX=outOX;
-              dstProf.quick.glowOffsetY=outOY;
-              dstProf.quick.glowScale=outScale;
-              dstProf.quick.glowAspect=outAspect;
-              dstProf.quick.glowFlipY=outFlipY;
-              dstProf.quick.glowAutoAligned=true;
-              dstProf.quick.SaveCurrentGlowToSlot();
+              bool bakedTattoo3dOk=false;
+              size_t bakedTatPx=0;
+              if(dstProf.quick.glowUse3D&&bestTris.size()>=50){
+                std::string outMapUtf8;
+                const std::string safeChar=targetChar.empty()?(matchedChar.empty()?"global":matchedChar):targetChar;
+                if(Bake3DBellyProjectionMap(bestVerts,bestTris,panel.globalMaterials.configPath.parent_path(),
+                                            safeChar,matchedChar,matchedMesh,
+                                            zUp,upSign,frontSign,hWomb,effSpan,isMirroredUV,aU,
+                                            outMapUtf8,bakedTatPx)){
+                  dstProf.quick.glow3DMap=outMapUtf8;
+                  dstProf.quick.glowOffsetX=0.f;
+                  dstProf.quick.glowOffsetY=0.f;
+                  dstProf.quick.glowScale=1.0f;
+                  dstProf.quick.glowAspect=1.0f;
+                  dstProf.quick.glowRotate=0.f;
+                  dstProf.quick.glowFlipY=false;
+                  dstProf.quick.glowAutoAligned=true;
+                  // Normalize any legacy 2D-space per-pattern transforms to neutral 3D defaults while keeping colors/brightness
+                  for(auto& [pid,sl]:dstProf.quick.glowPerPattern){
+                    sl.scale=1.0f;sl.aspect=1.0f;sl.offsetX=0.f;sl.offsetY=0.f;sl.rotate=0.f;sl.flipY=false;
+                  }
+                  dstProf.quick.SaveCurrentGlowToSlot();
+                  slotTag="Tattoo-3D";
+                  appliedScale=1.0f;
+                  bakedTattoo3dOk=true;
+                }
+              }
+              if(!bakedTattoo3dOk){
+                dstProf.quick.glow3DMap.clear();
+                dstProf.quick.glowOffsetX=outOX;
+                dstProf.quick.glowOffsetY=outOY;
+                dstProf.quick.glowScale=outScale;
+                dstProf.quick.glowAspect=outAspect;
+                dstProf.quick.glowFlipY=outFlipY;
+                dstProf.quick.glowAutoAligned=true;
+                dstProf.quick.SaveCurrentGlowToSlot();
+              }
             }
             panel.globalMaterials.WriteConfig(std::move(cfg));
             panel.globalMaterials.SaveNow();
@@ -2271,6 +2507,39 @@ void Frame() noexcept {
       }
     }catch(...){}
   };
+  auto isRendererVisibleFast=[&](void* rObj) noexcept -> bool {
+    try{
+      if(RuntimeShapes::api.getEnabled&&Scalar<unsigned char>(RuntimeShapes::api.getEnabled,rObj)==0)return false;
+      if(RuntimeShapes::api.rendererGameObject){
+        void* go=Call(RuntimeShapes::api.rendererGameObject,rObj);
+        if(RuntimeShapes::Alive(go)){
+          if(RuntimeShapes::api.activeInHierarchyIcall){
+            if(RuntimeShapes::api.activeInHierarchyIcall(go)==0)return false;
+          }else if(RuntimeShapes::api.activeInHierarchy){
+            if(Scalar<unsigned char>(RuntimeShapes::api.activeInHierarchy,go)==0)return false;
+          }
+        }
+      }
+    }catch(...){}
+    return true;
+  };
+  static ULONGLONG nextVisPollAt=0;
+  static uint64_t lastVisHash=0;
+  if(!roots.empty()&&!materialOverrides.empty()&&now>=nextVisPollAt){
+    nextVisPollAt=now+300;
+    uint64_t vh=1469598103934665603ULL;
+    for(const auto& [rp,rt]:roots){
+      for(const auto& comp:rt.renderers){
+        void* rObj=comp.Get();
+        if(!RuntimeShapes::Alive(rObj))continue;
+        const uint64_t bit=isRendererVisibleFast(rObj)?1ULL:0ULL;
+        vh^=(reinterpret_cast<uintptr_t>(rObj)<<1)|bit;
+        vh*=1099511628211ULL;
+      }
+    }
+    if(lastVisHash!=0&&vh!=lastVisHash){dirty=true;nextDirtyScan=0;}
+    lastVisHash=vh;
+  }
   const bool dirtyReady=dirty&&now>=nextDirtyScan;
   if(ruleRevision==materialOverrideRevision&&!ownersChanged&&!controlsChanged&&!dirtyReady){
     tickGlowAnim();
@@ -2373,6 +2642,7 @@ void Frame() noexcept {
         auto rObj=comp.Get();
         if(!RuntimeShapes::Alive(rObj)||!seenRenderers.insert(rObj).second)continue;
         if(api.shadowMode&&Scalar<int>(api.shadowMode,rObj)==3)continue;
+        if(!isRendererVisibleFast(rObj))continue;
         std::string meshName,sourceMeshName;
         if(anyMeshFilter){
           const auto m=RuntimeShapes::SourceMesh(rObj);
@@ -2426,6 +2696,8 @@ void Frame() noexcept {
 
     size_t appliedMaterials=0,appliedProps=0;
     std::unordered_set<void*> activeBaseMapMats;
+    int newCompositesThisFrame=0;
+    bool deferredComposites=false;
     for(const auto& [matPtr,visit]:uniqueMats){
       if(visit.shaderName.empty()||!RuntimeShapes::Alive(matPtr))continue;
       const bool shaderIsChar=visit.shaderName.rfind("HGRP/Character",0)==0||visit.shaderName.find("Character")!=std::string::npos;
@@ -2576,7 +2848,25 @@ void Frame() noexcept {
                      texRule.texturePath.rfind("procedural:hair_basemap",0)==0||
                      texRule.texturePath.rfind("procedural:body_basemap",0)==0||
                      texRule.texturePath.rfind("procedural:body_wetmap",0)==0){
-              void* compTex=RuntimeMaterials::CompositeFaceOverlayOnBaseMap(sp.origTexture.Get(),texRule.texturePath);
+              std::string compSpec=texRule.texturePath;
+              std::string origTexName;
+              if(RuntimeShapes::Alive(sp.origTexture.Get())){try{origTexName=String(Call(RuntimeShapes::api.name,sp.origTexture.Get()));}catch(...){}}
+              if(compSpec.rfind("procedural:body_basemap",0)==0){
+                const std::string matLow=EiemGlobalMaterials::LowerAscii(baseMatName);
+                const std::string texLow=EiemGlobalMaterials::LowerAscii(origTexName);
+                const bool isSecondary=(matLow.find("_lod_")!=std::string::npos||matLow.find("lod_")!=std::string::npos||
+                                        matLow.find("vfxinstance")!=std::string::npos||
+                                        texLow.find("_fx")!=std::string::npos||texLow.find("_lod")!=std::string::npos||
+                                        texLow.find("crotchanus")!=std::string::npos||texLow.find("crotchinner")!=std::string::npos);
+                if(isSecondary&&!RuntimeMaterials::IsFaceOverlayCached(sp.origTexture.Get(),compSpec))compSpec+="&lod=1";
+              }
+              const bool wasCached=RuntimeMaterials::IsFaceOverlayCached(sp.origTexture.Get(),compSpec);
+              if(!wasCached&&newCompositesThisFrame>=1){
+                deferredComposites=true;
+                continue;
+              }
+              void* compTex=RuntimeMaterials::CompositeFaceOverlayOnBaseMap(sp.origTexture.Get(),compSpec);
+              if(!wasCached)++newCompositesThisFrame;
               if(compTex&&RuntimeShapes::Alive(compTex)){
                 int pid=propId;
                 void* ta[]={&pid,compTex};
@@ -2638,6 +2928,8 @@ void Frame() noexcept {
         WriteMaterialValue(matPtr,propId,finalKind,cur);
       }
     }
+
+    if(deferredComposites){dirty=true;nextDirtyScan=now+16;}
 
     // Granularly restore any previously modified property that is no longer targeted
     for(auto it=tracked.begin();it!=tracked.end();){

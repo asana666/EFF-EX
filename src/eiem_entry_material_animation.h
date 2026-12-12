@@ -1197,6 +1197,112 @@ inline bool SampleGlowSourceHQ(const CachedGlowSource* src, float su, float sv,
   return true;
 }
 
+struct Cached3DBellyMap {
+  uint64_t stamp = 0;
+  int w = 0, h = 0;
+  int minX = 0, maxX = -1, minY = 0, maxY = -1;
+  float uvPerR = 0.08f;
+  std::vector<int16_t> data; // interleaved (bx, by) quantized * 4000, -32768 = invalid
+};
+inline std::unordered_map<std::string, Cached3DBellyMap> gBellyMap3DCache;
+
+inline const Cached3DBellyMap* Load3DBellyMap(const std::string& pathUtf8) noexcept {
+  if (pathUtf8.empty()) return nullptr;
+  try {
+    int wl = MultiByteToWideChar(CP_UTF8, 0, pathUtf8.c_str(), int(pathUtf8.size()), nullptr, 0);
+    if (wl <= 0) return nullptr;
+    std::wstring wp(size_t(wl), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, pathUtf8.c_str(), int(pathUtf8.size()), wp.data(), wl);
+    std::filesystem::path fpath(wp);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(fpath, ec)) return nullptr;
+    const auto fsz = std::filesystem::file_size(fpath, ec);
+    const auto fwt = std::filesystem::last_write_time(fpath, ec);
+    if (ec || fsz < 32) return nullptr;
+    const uint64_t stamp = uint64_t(fsz) ^ (uint64_t(fwt.time_since_epoch().count()) * 1315423911ULL);
+    if (auto it = gBellyMap3DCache.find(pathUtf8); it != gBellyMap3DCache.end() && it->second.stamp == stamp) {
+      return &it->second;
+    }
+    std::ifstream in(fpath, std::ios::binary);
+    if (!in) return nullptr;
+    struct Header {
+      uint32_t magic;
+      uint32_t w, h;
+      int32_t minX, maxX, minY, maxY;
+      float uvPerR;
+    } hdr{};
+    if (!in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) return nullptr;
+    if (hdr.magic != 0x33544245u || hdr.w == 0 || hdr.h == 0 || hdr.w > 2048 || hdr.h > 2048) return nullptr;
+    const size_t nShorts = size_t(hdr.w) * size_t(hdr.h) * 2;
+    if (fsz < sizeof(hdr) + nShorts * sizeof(int16_t)) return nullptr;
+    Cached3DBellyMap m;
+    m.stamp = stamp;
+    m.w = int(hdr.w);
+    m.h = int(hdr.h);
+    m.minX = std::clamp(int(hdr.minX), 0, m.w - 1);
+    m.maxX = std::clamp(int(hdr.maxX), 0, m.w - 1);
+    m.minY = std::clamp(int(hdr.minY), 0, m.h - 1);
+    m.maxY = std::clamp(int(hdr.maxY), 0, m.h - 1);
+    m.uvPerR = std::clamp(hdr.uvPerR, 0.01f, 0.50f);
+    m.data.resize(nShorts);
+    if (!in.read(reinterpret_cast<char*>(m.data.data()), std::streamsize(nShorts * sizeof(int16_t)))) return nullptr;
+    if (gBellyMap3DCache.size() >= 8) gBellyMap3DCache.clear();
+    auto& slot = gBellyMap3DCache[pathUtf8];
+    slot = std::move(m);
+    return &slot;
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+inline bool Sample3DBellyCoord(const Cached3DBellyMap* m, float u, float v, float& outBx, float& outBy) noexcept {
+  const float fx = std::clamp(u * float(m->w) - 0.5f, 0.f, float(m->w - 1));
+  const float fy = std::clamp(v * float(m->h) - 0.5f, 0.f, float(m->h - 1));
+  const int x0 = int(fx), y0 = int(fy);
+  const int x1 = (x0 + 1 < m->w) ? (x0 + 1) : x0;
+  const int y1 = (y0 + 1 < m->h) ? (y0 + 1) : y0;
+  const float tx = fx - float(x0), ty = fy - float(y0);
+  const float ws[4] = {(1.f - tx) * (1.f - ty), tx * (1.f - ty), (1.f - tx) * ty, tx * ty};
+  const size_t idx[4] = {
+      (size_t(y0) * size_t(m->w) + size_t(x0)) * 2,
+      (size_t(y0) * size_t(m->w) + size_t(x1)) * 2,
+      (size_t(y1) * size_t(m->w) + size_t(x0)) * 2,
+      (size_t(y1) * size_t(m->w) + size_t(x1)) * 2};
+  constexpr int16_t kInv = -32768;
+  constexpr float kInvQ = 1.f / 4000.f;
+  float bx[4], by[4];
+  bool ok[4];
+  int bestK = -1;
+  float bestW = -1.f;
+  for (int k = 0; k < 4; ++k) {
+    const int16_t qx = m->data[idx[k]];
+    const int16_t qy = m->data[idx[k] + 1];
+    ok[k] = (qx != kInv && qy != kInv);
+    if (ok[k]) {
+      bx[k] = float(qx) * kInvQ;
+      by[k] = float(qy) * kInvQ;
+      if (ws[k] > bestW) { bestW = ws[k]; bestK = k; }
+    }
+  }
+  if (bestK < 0) return false;
+  // Blend only corners belonging to the same continuous 3D patch (guard against UV island jumps)
+  float sumW = 0.f, sumX = 0.f, sumY = 0.f;
+  const float rx = bx[bestK], ry = by[bestK];
+  for (int k = 0; k < 4; ++k) {
+    if (!ok[k]) continue;
+    if (std::fabs(bx[k] - rx) > 0.35f || std::fabs(by[k] - ry) > 0.35f) continue;
+    sumW += ws[k];
+    sumX += bx[k] * ws[k];
+    sumY += by[k] * ws[k];
+  }
+  if (sumW <= 1e-5f) {
+    outBx = rx; outBy = ry;
+  } else {
+    outBx = sumX / sumW; outBy = sumY / sumW;
+  }
+  return true;
+}
+
 // Pure-CPU 1024x1024 Glow Tattoo RGBA synthesizer (shared by Unity _EmissionMap & EFMI Route 2 Bridge)
 inline bool SynthesizeGlowTattooCanvas(int pat, float scale, float aspect, float ox, float oy,
                                        float rotDeg, bool flipY, bool neonCore,
@@ -1273,8 +1379,21 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
       }
       return fallback;
     };
+    auto parseStr = [&](const char* key) -> std::string {
+      const std::string k = std::string(key) + "=";
+      size_t pos = 0;
+      while ((pos = spec.find(k, pos)) != std::string::npos) {
+        if (pos == 0 || spec[pos - 1] == '?' || spec[pos - 1] == '&') {
+          pos += k.size();
+          auto e = spec.find('&', pos);
+          return spec.substr(pos, e == std::string::npos ? e : e - pos);
+        }
+        pos += 1;
+      }
+      return {};
+    };
     const int pat = std::clamp(int(std::lround(parseP("bt_pat", 1.f))), 0, 11);
-    const float scale = std::clamp(parseP("bt_s", 0.22f), 0.03f, 2.0f);
+    const float scale = std::clamp(parseP("bt_s", 0.22f), 0.03f, 2.5f);
     const float aspect = std::clamp(parseP("bt_asp", 1.0f), 0.35f, 2.5f);
     const float ox = std::clamp(parseP("bt_ox", 0.f), -0.50f, 0.50f);
     const float oy = std::clamp(parseP("bt_oy", 0.f), -0.50f, 0.50f);
@@ -1284,10 +1403,8 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
     const float tr = useTint ? std::clamp(parseP("bt_cr", 1.f), 0.f, 1.f) : 1.f;
     const float tg = useTint ? std::clamp(parseP("bt_cg", 1.f), 0.f, 1.f) : 1.f;
     const float tb = useTint ? std::clamp(parseP("bt_cb", 1.f), 0.f, 1.f) : 1.f;
-    std::string customTex;
-    if (auto tp = spec.find("&bttex="); tp != std::string::npos) {
-      customTex = spec.substr(tp + 7);
-    }
+    const std::string customTex = parseStr("bttex");
+    const Cached3DBellyMap* map3d = Load3DBellyMap(parseStr("bt_3d"));
     std::filesystem::path srcPath;
     if (pat > 0) {
       srcPath = ResolveGlowTemplatePath(pat);
@@ -1308,26 +1425,44 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
     const float invScaleY = 1.f / scale;
     const float srcAsp = float(src->w) / float(src->h);
     const float halfSpan = std::max(scale * aspect, scale) * 1.45f;
-    const int minX = std::max(0, int(std::floor((0.5f + ox - halfSpan) * cw)));
-    const int maxX = std::min(cw - 1, int(std::ceil((0.5f + ox + halfSpan) * cw)));
-    const int minY = std::max(0, int(std::floor((0.5f + oy - halfSpan) * ch)));
-    const int maxY = std::min(ch - 1, int(std::ceil((0.5f + oy + halfSpan) * ch)));
+    int minX = std::max(0, int(std::floor((0.5f + ox - halfSpan) * cw)));
+    int maxX = std::min(cw - 1, int(std::ceil((0.5f + ox + halfSpan) * cw)));
+    int minY = std::max(0, int(std::floor((0.5f + oy - halfSpan) * ch)));
+    int maxY = std::min(ch - 1, int(std::ceil((0.5f + oy + halfSpan) * ch)));
+    if (map3d && map3d->maxX >= map3d->minX && map3d->maxY >= map3d->minY) {
+      minX = std::max(0, int(std::floor(float(map3d->minX) / float(map3d->w) * float(cw))) - 2);
+      maxX = std::min(cw - 1, int(std::ceil(float(map3d->maxX + 1) / float(map3d->w) * float(cw))) + 2);
+      minY = std::max(0, int(std::floor(float(map3d->minY) / float(map3d->h) * float(ch))) - 2);
+      maxY = std::min(ch - 1, int(std::ceil(float(map3d->maxY + 1) / float(map3d->h) * float(ch))) + 2);
+    }
     const int sw = src->w;
-    const float invCw2 = 2.f / float(cw), invCh2 = 2.f / float(ch);
+    const float invCw = 1.f / float(cw), invCh = 1.f / float(ch);
+    const float invCw2 = 2.f * invCw, invCh2 = 2.f * invCh;
+    const float effScale3D = map3d ? (map3d->uvPerR * 2.f * scale) : scale;
+    const float stepX = float(sw) / std::max(1.f, float(cw) * effScale3D * aspect);
+    const float stepY = float(sw) / std::max(1.f, float(ch) * effScale3D);
     constexpr float kInv255 = 1.f / 255.f;
     size_t paintedPx = 0;
 
     for (int y = minY; y <= maxY; ++y) {
-      const float dy = (float(y) + 0.5f) * invCh2 - 1.f - oy * 2.f;
+      const float vUv = (float(y) + 0.5f) * invCh;
+      const float dy2d = (float(y) + 0.5f) * invCh2 - 1.f - oy * 2.f;
       for (int x = minX; x <= maxX; ++x) {
-        const float dx = (float(x) + 0.5f) * invCw2 - 1.f - ox * 2.f;
+        float dx, dy;
+        if (map3d) {
+          float bx, by;
+          if (!Sample3DBellyCoord(map3d, (float(x) + 0.5f) * invCw, vUv, bx, by)) continue;
+          dx = bx - ox * 3.0f;
+          dy = by - oy * 5.0f;
+        } else {
+          dx = (float(x) + 0.5f) * invCw2 - 1.f - ox * 2.f;
+          dy = dy2d;
+        }
         const float rx = (dx * cosR - dy * sinR) * invScaleX;
         const float ry = (dx * sinR + dy * cosR) * invScaleY;
         const float su = 0.5f + rx * 0.5f;
         const float sv = 0.5f - (flipY ? -ry : ry) * srcAsp * 0.5f;
         if (su < 0.f || su > 1.f || sv < 0.f || sv > 1.f) continue;
-        const float stepX = float(sw) / std::max(1.f, float(cw) * scale * aspect);
-        const float stepY = float(sw) / std::max(1.f, float(ch) * scale);
         float pr, pg, pb, a;
         if (!SampleGlowSourceHQ(src, su, sv, stepX, stepY, pr, pg, pb, a)) continue;
         const float invA = 1.f / a;
@@ -1381,16 +1516,29 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
       }
       return fallback;
     };
+    auto parseStrParam=[&](const char* key)->std::string{
+      const std::string k=std::string(key)+"=";
+      size_t pos=0;
+      while((pos=spec.find(k,pos))!=std::string::npos){
+        if(pos==0||spec[pos-1]=='?'||spec[pos-1]=='&'){
+          pos+=k.size();
+          auto e=spec.find('&',pos);
+          return spec.substr(pos,e==std::string::npos?e:e-pos);
+        }
+        pos+=1;
+      }
+      return {};
+    };
     const int pat=std::clamp(int(std::lround(parseParam("pat",1.f))),0,11);
-    const float scale=std::clamp(parseParam("s",0.22f),0.03f,2.0f);
+    const float scale=std::clamp(parseParam("s",0.22f),0.03f,2.5f);
     const float aspect=std::clamp(parseParam("asp",1.0f),0.35f,2.5f);
     const float ox=std::clamp(parseParam("ox",0.f),-0.50f,0.50f);
     const float oy=std::clamp(parseParam("oy",0.f),-0.50f,0.50f);
     const float rotDeg=std::clamp(parseParam("r",0.f),-180.f,180.f);
     const bool flipY=(parseParam("f",0.f)>0.5f);
     const bool neonCore=(parseParam("nc",1.f)>0.5f);
-    std::string customTex;
-    if(auto tp=spec.find("&tex=");tp!=std::string::npos)customTex=spec.substr(tp+5);
+    const std::string customTex=parseStrParam("tex");
+    const Cached3DBellyMap* map3d=Load3DBellyMap(parseStrParam("m3d"));
 
     std::filesystem::path srcPath;
     if(pat>0){
@@ -1425,25 +1573,41 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
 
     // Compute tight destination bounding box to skip 90%+ empty canvas pixels!
     const float halfSpan=std::max(scale*aspect,scale)*1.45f;
-    const int minX=std::max(0,int(std::floor((0.5f+ox-halfSpan)*kCanvas)));
-    const int maxX=std::min(kCanvas-1,int(std::ceil((0.5f+ox+halfSpan)*kCanvas)));
-    const int minY=std::max(0,int(std::floor((0.5f+oy-halfSpan)*kCanvas)));
-    const int maxY=std::min(kCanvas-1,int(std::ceil((0.5f+oy+halfSpan)*kCanvas)));
+    int minX=std::max(0,int(std::floor((0.5f+ox-halfSpan)*kCanvas)));
+    int maxX=std::min(kCanvas-1,int(std::ceil((0.5f+ox+halfSpan)*kCanvas)));
+    int minY=std::max(0,int(std::floor((0.5f+oy-halfSpan)*kCanvas)));
+    int maxY=std::min(kCanvas-1,int(std::ceil((0.5f+oy+halfSpan)*kCanvas)));
+    if(map3d&&map3d->maxX>=map3d->minX&&map3d->maxY>=map3d->minY){
+      minX=std::max(0,int(std::floor(float(map3d->minX)/float(map3d->w)*float(kCanvas)))-2);
+      maxX=std::min(kCanvas-1,int(std::ceil(float(map3d->maxX+1)/float(map3d->w)*float(kCanvas)))+2);
+      minY=std::max(0,int(std::floor(float(map3d->minY)/float(map3d->h)*float(kCanvas)))-2);
+      maxY=std::min(kCanvas-1,int(std::ceil(float(map3d->maxY+1)/float(map3d->h)*float(kCanvas)))+2);
+    }
     prevMinX=minX;prevMaxX=maxX;prevMinY=minY;prevMaxY=maxY;
+    const float invC=1.f/float(kCanvas);
+    const float effScale3D=map3d?(map3d->uvPerR*2.f*scale):scale;
+    const float stepX=float(src->w)/std::max(1.f,float(kCanvas)*effScale3D*aspect);
+    const float stepY=float(src->w)/std::max(1.f,float(kCanvas)*effScale3D);
 
     for(int py=minY;py<=maxY;++py){
-      const float v=(float(py)+0.5f)/float(kCanvas)*2.f-1.f;
-      const float dy=v-oy*2.f;
+      const float vUv=(float(py)+0.5f)*invC;
+      const float dy2d=vUv*2.f-1.f-oy*2.f;
       for(int px=minX;px<=maxX;++px){
-        const float u=(float(px)+0.5f)/float(kCanvas)*2.f-1.f;
-        const float dx=u-ox*2.f;
+        float dx,dy;
+        if(map3d){
+          float bx,by;
+          if(!Sample3DBellyCoord(map3d,(float(px)+0.5f)*invC,vUv,bx,by))continue;
+          dx=bx-ox*3.0f;
+          dy=by-oy*5.0f;
+        }else{
+          dx=(float(px)+0.5f)*invC*2.f-1.f-ox*2.f;
+          dy=dy2d;
+        }
         const float rx=(dx*cosR-dy*sinR)*invScaleX;
         const float ry=(dx*sinR+dy*cosR)*invScaleY;
         const float su=0.5f+rx*0.5f;
         const float sv=0.5f-(flipY?-ry:ry)*srcAsp*0.5f;
         if(su<0.f||su>1.f||sv<0.f||sv>1.f)continue;
-        const float stepX=float(src->w)/std::max(1.f,float(kCanvas)*scale*aspect);
-        const float stepY=float(src->w)/std::max(1.f,float(kCanvas)*scale);
         float pr,pg,pb,a;
         if(!SampleGlowSourceHQ(src,su,sv,stepX,stepY,pr,pg,pb,a))continue;
         const size_t di=(size_t(py)*size_t(kCanvas)+size_t(px))*4;
@@ -1505,7 +1669,24 @@ struct HeartCompositeEntry {
   std::string params;
 };
 std::unordered_map<void*,HeartCompositeEntry> heartComposites;
-std::unordered_map<void*,HeartCompositeEntry> faceComposites;
+struct FaceCompositeKey {
+  void* origTex = nullptr;
+  uint8_t variant = 0; // bit0=isLod, bit1=isWet, bit2=isHair
+  bool operator==(const FaceCompositeKey& o) const noexcept { return origTex == o.origTex && variant == o.variant; }
+};
+struct FaceCompositeKeyHash {
+  size_t operator()(const FaceCompositeKey& k) const noexcept {
+    return std::hash<void*>{}(k.origTex) ^ (size_t(k.variant) * 0x9e3779b97f4a7c15ULL);
+  }
+};
+inline FaceCompositeKey MakeFaceCompositeKey(void* origTex, const std::string& spec) noexcept {
+  uint8_t v = 0;
+  if (spec.find("&lod=1") != std::string::npos) v |= 1u;
+  if (spec.rfind("procedural:body_wetmap", 0) == 0) v |= 2u;
+  if (spec.rfind("procedural:hair_basemap", 0) == 0) v |= 4u;
+  return FaceCompositeKey{origTex, v};
+}
+std::unordered_map<FaceCompositeKey,HeartCompositeEntry,FaceCompositeKeyHash> faceComposites;
 std::unordered_map<void*,Ref> compositeToTrueOrig;
 
 void* UnwrapOriginalBaseMap(void* tex) noexcept {
@@ -2351,11 +2532,20 @@ __declspec(noinline) void ExportOverlayBridgeStandalone(const std::string& spec)
   else EiemEfmiBridge::ExportFaceOverlay(spec,cw,ch,bridgeCanvas.data(),true);
 }
 
+inline bool IsFaceOverlayCached(void* origTex,const std::string& spec) noexcept {
+  origTex=UnwrapOriginalBaseMap(origTex);
+  if(!RuntimeShapes::Alive(origTex))return false;
+  auto found=faceComposites.find(MakeFaceCompositeKey(origTex,spec));
+  return (found!=faceComposites.end()&&found->second.params==spec&&
+          found->second.origWeak.Get()==origTex&&
+          RuntimeShapes::Alive(found->second.composited.Get()));
+}
+
 __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std::string& spec) noexcept {
   origTex=UnwrapOriginalBaseMap(origTex);
   if(!RuntimeShapes::Alive(origTex)||!EnsureCompositeApi())return nullptr;
   for(auto it=faceComposites.begin();it!=faceComposites.end();){
-    if(it->second.origWeak.Get()!=it->first||!RuntimeShapes::Alive(it->first)){
+    if(it->second.origWeak.Get()!=it->first.origTex||!RuntimeShapes::Alive(it->first.origTex)){
       if(it->second.composited.Get()&&RuntimeShapes::Alive(it->second.composited.Get())&&api.objectDestroy){
         try{void* d[]={it->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
       }
@@ -2366,7 +2556,8 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
   const bool isBodyWetSpec=(spec.find("procedural:body_wetmap")==0);
   const bool isBodySpecEarly=(spec.find("procedural:body_basemap")==0)||isBodyWetSpec;
   const bool needBridgeEarly=false; // Direction B: never bypass faceComposites cache
-  auto found=faceComposites.find(origTex);
+  const FaceCompositeKey fkey=MakeFaceCompositeKey(origTex,spec);
+  auto found=faceComposites.find(fkey);
   if(!needBridgeEarly&&found!=faceComposites.end()&&found->second.params==spec&&
      found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())){
     return found->second.composited.Get();
@@ -2651,7 +2842,8 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     const bool hasBodyTattooEarly=(spec.find("btat=1")!=std::string::npos);
     int bakedMaxDim=0;
     for(const auto& lv:layers){if(lv.isBaked3D)bakedMaxDim=std::max(bakedMaxDim,std::max(lv.w,lv.h));}
-    const int kTargetBody=isBodyWetSpec?2048:std::clamp(std::max({2048,bakedMaxDim,hasBodyTattooEarly?4096:0}),2048,4096);
+    const bool isLodMat=(spec.find("&lod=1")!=std::string::npos);
+    const int kTargetBody=isLodMat?1024:(isBodyWetSpec?2048:std::clamp(std::max({2048,bakedMaxDim,hasBodyTattooEarly?4096:0}),2048,4096));
     const int kMaxCap=kTargetBody;
     int cw=std::clamp(origW,128,kMaxCap);
     int ch=std::clamp(origH,128,kMaxCap);
@@ -3023,16 +3215,13 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
       if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectDestroy){
         try{void* d[]={found->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
       }
-    }else if(faceComposites.size()>=48){
-      auto oldest=faceComposites.begin();
-      if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectDestroy){
-        try{void* d[]={oldest->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
-      }
-      faceComposites.erase(oldest);
+    }else if(faceComposites.size()>=64){
+      // Only erase from cache map without destroying a potentially still-bound live texture
+      faceComposites.erase(faceComposites.begin());
     }
     void* outPtr=tex.Get();
     compositeToTrueOrig.insert_or_assign(outPtr,Ref::Make(origTex,true));
-    faceComposites.insert_or_assign(origTex,HeartCompositeEntry{Ref::Make(origTex,true),std::move(tex),spec});
+    faceComposites.insert_or_assign(fkey,HeartCompositeEntry{Ref::Make(origTex,true),std::move(tex),spec});
     Log("[FACE-BASEMAP-COMPOSITE] orig=%p out=%p %dx%d layers=%zu graf=%d milk=%d hmilk=%d scale=%.2f alpha=%.2f",
         origTex,outPtr,cw,ch,layers.size(),int(useGraf),int(useMilk),int(useHairMilk),scale,alphaMul);
     return outPtr;

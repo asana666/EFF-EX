@@ -2821,9 +2821,13 @@ class Window {
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextColored({0.98f,0.58f,0.92f,1.f},"%s",Localized(u8"身体纹身（仅支持纯 EFF Mod，不支持 EFMI 桥接）","Body Tattoo (Pure EFF Mod Only, No EFMI Bridge)"));
-        if(ImGui::Checkbox(Localized(u8"启用身体纹身###glow-tat-en","Enable Body Tattoo###glow-tat-en"),&q.glowEnabled)){changed=true;if(q.glowEnabled&&!q.glowAutoAligned&&std::fabs(q.glowOffsetX)<1e-4f&&std::fabs(q.glowOffsetY)<1e-4f)firstEnableAlignSlot=0;}
+        if(ImGui::Checkbox(Localized(u8"启用身体纹身###glow-tat-en","Enable Body Tattoo###glow-tat-en"),&q.glowEnabled)){changed=true;if(q.glowEnabled&&((q.glowUse3D&&q.glow3DMap.empty())||(!q.glowAutoAligned&&std::fabs(q.glowOffsetX)<1e-4f&&std::fabs(q.glowOffsetY)<1e-4f)))firstEnableAlignSlot=0;}
         if(q.glowEnabled){
           ImGui::Indent(12.f);
+          if(ImGui::Checkbox(Localized(u8"3D 网格投影（跨角色大小统一 / 跨接缝不断裂）###gt-use3d","3D Mesh Projection (Uniform Size & Seamless)###gt-use3d"),&q.glowUse3D)){
+            changed=true;
+            firstEnableAlignSlot=0;
+          }
           if(ImGui::Checkbox(Localized(u8"启用发光特效（HDR Bloom）###glow-emit-en","Enable Glow Effect (HDR Bloom)###glow-emit-en"),&q.glowEmit))changed=true;
           if(!q.glowEmit){
             ImGui::TextDisabled("%s",Localized(u8"当前：普通纹身模式（直接合成到 _BaseMap；仅支持纯 EFF Mod，不支持 EFMI 桥接）","Mode: Normal Tattoo (_BaseMap; pure EFF Mod only, no EFMI bridge)"));
@@ -2940,13 +2944,13 @@ class Window {
           }
           if(ImGui::SliderFloat(Localized(u8"水平偏移 (OX)###gt-ox","Offset X###gt-ox"),&q.glowOffsetX,-0.50f,0.50f,"%.3f"))changed=true;
           if(ImGui::SliderFloat(Localized(u8"垂直偏移 (OY)###gt-oy","Offset Y###gt-oy"),&q.glowOffsetY,-0.50f,0.50f,"%.3f"))changed=true;
-          if(ImGui::SliderFloat(Localized(u8"纹样缩放 (Scale)###gt-sc","Scale###gt-sc"),&q.glowScale,0.03f,1.20f,"%.3f"))changed=true;
+          if(ImGui::SliderFloat(Localized(u8"纹样缩放 (Scale)###gt-sc","Scale###gt-sc"),&q.glowScale,q.glowUse3D?0.10f:0.03f,q.glowUse3D?2.50f:1.20f,"%.3f"))changed=true;
           if(ImGui::SliderFloat(Localized(u8"纵横比去畸变 (Aspect)###gt-asp","Aspect Ratio###gt-asp"),&q.glowAspect,0.35f,2.50f,"%.2f"))changed=true;
           if(ImGui::SliderFloat(Localized(u8"旋转角度###gt-rot","Rotate (°)###gt-rot"),&q.glowRotate,-180.f,180.f,"%.1f"))changed=true;
           if(ImGui::Checkbox(Localized(u8"垂直翻转###gt-flip","Flip Y###gt-flip"),&q.glowFlipY))changed=true;
           ImGui::SameLine();
           if(ImGui::SmallButton(Localized(u8"重置发光纹身###gt-rst","Reset Glow Tattoo###gt-rst"))){
-            q.glowScale=0.22f;q.glowAspect=1.0f;q.glowOffsetX=0.f;q.glowOffsetY=0.f;
+            q.glowScale=q.glowUse3D?1.0f:0.22f;q.glowAspect=1.0f;q.glowOffsetX=0.f;q.glowOffsetY=0.f;
             q.glowRotate=0.f;q.glowFlipY=false;q.glowBrightness=3.2f;q.glowMinRatio=0.45f;
             q.glowSpeed=0.65f;q.glowAnimMode=0;q.glowUseTint=false;q.glowNeonCore=true;
             changed=true;

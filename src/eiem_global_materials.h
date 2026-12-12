@@ -130,6 +130,8 @@ struct QuickStudio {
   bool glowFlipY = false;
   bool glowNeonCore = true;
   bool glowAutoAligned = false;
+  bool glowUse3D = true;
+  std::string glow3DMap;
   std::map<int, GlowTattooSlot> glowPerPattern;
 
   void SaveCurrentGlowToSlot() {
@@ -552,7 +554,7 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
     if (q.glowEnabled && (q.glowPattern > 0 || !q.glowCustomTex.empty())) {
       os << "&btat=1"
          << "&bt_pat=" << std::clamp(q.glowPattern, 0, 11)
-         << "&bt_s=" << std::clamp(q.glowScale, 0.03f, 2.0f)
+         << "&bt_s=" << std::clamp(q.glowScale, 0.03f, 2.5f)
          << "&bt_asp=" << std::clamp(q.glowAspect, 0.35f, 2.5f)
          << "&bt_ox=" << std::clamp(q.glowOffsetX, -0.50f, 0.50f)
          << "&bt_oy=" << std::clamp(q.glowOffsetY, -0.50f, 0.50f)
@@ -562,6 +564,9 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
          << "&bt_cr=" << std::clamp(q.glowColor[0], 0.f, 1.f)
          << "&bt_cg=" << std::clamp(q.glowColor[1], 0.f, 1.f)
          << "&bt_cb=" << std::clamp(q.glowColor[2], 0.f, 1.f);
+      if (q.glowUse3D && !q.glow3DMap.empty()) {
+        os << "&bt_3d=" << q.glow3DMap;
+      }
       if (q.glowPattern == 0 && !q.glowCustomTex.empty()) {
         os << "&bttex=" << q.glowCustomTex;
       }
@@ -626,13 +631,16 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
     gs.imbue(std::locale::classic());
     gs << std::fixed << std::setprecision(4)
        << "procedural:glow_tattoo?pat=" << std::clamp(q.glowPattern, 0, 11)
-       << "&s=" << std::clamp(q.glowScale, 0.03f, 2.0f)
+       << "&s=" << std::clamp(q.glowScale, 0.03f, 2.5f)
        << "&asp=" << std::clamp(q.glowAspect, 0.35f, 2.5f)
        << "&ox=" << std::clamp(q.glowOffsetX, -0.50f, 0.50f)
        << "&oy=" << std::clamp(q.glowOffsetY, -0.50f, 0.50f)
        << "&r=" << std::clamp(q.glowRotate, -180.f, 180.f)
        << "&f=" << (q.glowFlipY ? 1 : 0)
        << "&nc=" << (q.glowNeonCore ? 1 : 0);
+    if (q.glowUse3D && !q.glow3DMap.empty()) {
+      gs << "&m3d=" << q.glow3DMap;
+    }
     if (q.glowPattern == 0 && !q.glowCustomTex.empty()) {
       gs << "&tex=" << q.glowCustomTex;
     }
@@ -852,6 +860,8 @@ inline void ParseProfileField(Profile& prof, const std::string& sub, CustomOverr
     else if (key == "glow_flip") q.glowFlipY = ParseBool(val, q.glowFlipY);
     else if (key == "glow_neon_core") q.glowNeonCore = ParseBool(val, q.glowNeonCore);
     else if (key == "glow_auto_aligned") q.glowAutoAligned = ParseBool(val, q.glowAutoAligned);
+    else if (key == "glow_use_3d") q.glowUse3D = ParseBool(val, q.glowUse3D);
+    else if (key == "glow_3d_map") q.glow3DMap = val;
     else if (key.rfind("glow_slot_", 0) == 0) {
       int pid = int(std::lround(ParseFloat(key.substr(10), -1.f)));
       if (pid >= 0 && pid <= 11) {
@@ -1041,6 +1051,8 @@ inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, c
   ss << "glow_flip=" << (q.glowFlipY ? "true" : "false") << "\n";
   ss << "glow_neon_core=" << (q.glowNeonCore ? "true" : "false") << "\n";
   ss << "glow_auto_aligned=" << (q.glowAutoAligned ? "true" : "false") << "\n";
+  ss << "glow_use_3d=" << (q.glowUse3D ? "true" : "false") << "\n";
+  if (!q.glow3DMap.empty()) ss << "glow_3d_map=" << q.glow3DMap << "\n";
   for (const auto& [pid, sl] : q.glowPerPattern) {
     ss << "glow_slot_" << pid << "="
        << sl.scale << "," << sl.aspect << "," << sl.offsetX << "," << sl.offsetY << ","

@@ -109,7 +109,7 @@ struct QuickStudio {
     bool flipY = false;
     bool useTint = false;
     std::array<float, 3> color{1.0f, 0.25f, 0.78f};
-    float brightness = 3.2f;
+    float brightness = 5.5f;
     int animMode = 0; // 0=Smoothstep Breath, 1=Aurora HSV, 2=Steady
   };
   bool glowEnabled = false;
@@ -117,9 +117,9 @@ struct QuickStudio {
   int glowPattern = 1; // 1..11 built-in templates, 0=custom file
   std::string glowCustomTex;
   int glowAnimMode = 0; // 0=Smoothstep, 1=Aurora, 2=Steady
-  float glowSpeed = 0.65f;
-  float glowBrightness = 3.2f;
-  float glowMinRatio = 0.45f;
+  float glowSpeed = 0.15f;
+  float glowBrightness = 5.5f;
+  float glowMinRatio = 0.08f;
   bool glowUseTint = false;
   std::array<float, 3> glowColor{1.0f, 0.25f, 0.78f};
   float glowScale = 0.22f;
@@ -552,7 +552,7 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
       if (!q.bodyCustom.bakedTex.empty()) os << "&bc_tex=" << q.bodyCustom.bakedTex;
     }
     if (q.glowEnabled && (q.glowPattern > 0 || !q.glowCustomTex.empty())) {
-      os << "&btat=1"
+      os << "&btat=1&bt_em=" << (q.glowEmit ? 1 : 0)
          << "&bt_pat=" << std::clamp(q.glowPattern, 0, 11)
          << "&bt_s=" << std::clamp(q.glowScale, 0.03f, 2.5f)
          << "&bt_asp=" << std::clamp(q.glowAspect, 0.35f, 2.5f)

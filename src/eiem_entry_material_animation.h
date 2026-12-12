@@ -987,15 +987,16 @@ inline void ApplyB2NeonCoreConditioning(std::vector<unsigned char>& rgba,int w,i
     return sum*0.125f;
   };
 
-  // EFMI-grade deep royal-purple outer wings -> vivid neon magenta core (zero green washout!)
-  constexpr float obsEdge[3]={0.42f, 0.015f, 0.72f};
-  constexpr float obsCore[3]={0.88f, 0.06f, 1.00f};
+  // Exact 1:1 port of EFMI tattoo_blit_cs.hlsl shade_neon_core:
+  // Deep obsidian-ink outlines (13..16/255) + true 2.2 linear gamma + white-hot (0.85) neon tube core
+  constexpr float obsEdge[3]={0.16f, 0.008f, 0.22f};
+  constexpr float obsCore[3]={0.34f, 0.025f, 0.42f};
 
   for(int y=0;y<h;++y){
     for(int x=0;x<w;++x){
       const size_t i=size_t(y)*size_t(w)+size_t(x);
       const float a=aBuf[i];
-      if(a<0.08f){
+      if(a<0.10f){
         rgba[i*4+0]=rgba[i*4+1]=rgba[i*4+2]=rgba[i*4+3]=0;
         continue;
       }
@@ -1009,22 +1010,28 @@ inline void ApplyB2NeonCoreConditioning(std::vector<unsigned char>& rgba,int w,i
       const float cov1=avgRing(x,y,r1);
       const float cov2=avgRing(x,y,r2);
       const float core=std::clamp((cov1*0.5f+cov2*0.5f-0.52f)/0.48f,0.f,1.f);
-      const float hotCore=core*core;
 
-      const float or0=std::clamp(obsEdge[0]*(1.f-core)+obsCore[0]*core,0.f,1.f);
-      const float og0=std::clamp(obsEdge[1]*(1.f-core)+obsCore[1]*core,0.f,1.f);
-      const float ob0=std::clamp(obsEdge[2]*(1.f-core)+obsCore[2]*core,0.f,1.f);
-      const float oa0=0.72f*(1.f-core)+1.00f*core;
+      const float or0=obsEdge[0]*(1.f-core)+obsCore[0]*core;
+      const float og0=obsEdge[1]*(1.f-core)+obsCore[1]*core;
+      const float ob0=obsEdge[2]*(1.f-core)+obsCore[2]*core;
+      const float oa0=0.65f*(1.f-core)+1.00f*core;
 
-      // Preserve vivid hue saturation; only add narrow hot-core highlight inside thick strokes
-      const float lr=std::pow(std::clamp(r,0.f,1.f),1.8f);
-      const float lg=std::pow(std::clamp(g,0.f,1.f),2.4f);
-      const float lb=std::pow(std::clamp(b,0.f,1.f),1.8f);
-      const float gain=0.82f+0.48f*core;
-      const float cr=std::clamp((lr*(1.f-0.30f*hotCore)+1.00f*(0.30f*hotCore))*gain,0.f,1.f);
-      const float cg=std::clamp((lg*(1.f-0.18f*hotCore)+0.42f*(0.18f*hotCore))*gain,0.f,1.f);
-      const float cb=std::clamp((lb*(1.f-0.30f*hotCore)+0.96f*(0.30f*hotCore))*gain,0.f,1.f);
-      const float ca=std::clamp(0.68f+0.32f*a,0.f,1.f);
+      // True linear gamma (2.2) + white-hot core (0.85) + neon-tube radial gain (0.68 -> 1.22)
+      const float lr=std::pow(std::clamp(r,0.f,1.f),2.2f);
+      const float lg=std::pow(std::clamp(g,0.f,1.f),2.2f);
+      const float lb=std::pow(std::clamp(b,0.f,1.f),2.2f);
+      const float htr=std::max(lr,0.85f);
+      const float htg=std::max(lg,0.85f);
+      const float htb=std::max(lb,0.85f);
+      const float wHot=0.26f*core;
+      const float gain=0.68f+0.54f*core;
+      float cr=std::clamp((lr*(1.f-wHot)+htr*wHot)*gain,0.f,1.f);
+      float cg=std::clamp((lg*(1.f-wHot)+htg*wHot)*gain,0.f,1.f);
+      float cb=std::clamp((lb*(1.f-wHot)+htb*wHot)*gain,0.f,1.f);
+      const float cmx=std::max({cr,cg,cb});
+      const float cmn=std::min({cr,cg,cb});
+      if(cmx>0.02f&&(cmx-cmn)<0.005f)cb=std::clamp(cb+0.006f,0.f,1.f);
+      const float ca=std::clamp(0.60f+0.40f*a,0.f,1.f);
 
       float t=std::clamp((mx-0.08f)/(0.16f-0.08f),0.f,1.f);
       t=t*t*(3.f-2.f*t);
@@ -1397,9 +1404,12 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
     const float aspect = std::clamp(parseP("bt_asp", 1.0f), 0.35f, 2.5f);
     const float ox = std::clamp(parseP("bt_ox", 0.f), -0.50f, 0.50f);
     const float oy = std::clamp(parseP("bt_oy", 0.f), -0.50f, 0.50f);
+    constexpr float kTattooBaseOY = -0.325f;
+    const float effOy = oy + kTattooBaseOY;
     const float rotDeg = std::clamp(parseP("bt_r", 0.f), -180.f, 180.f);
     const bool flipY = (parseP("bt_f", 0.f) > 0.5f);
     const bool useTint = (parseP("bt_ut", 0.f) > 0.5f);
+    const bool glowEmitMode = (parseP("bt_em", 0.f) > 0.5f);
     const float tr = useTint ? std::clamp(parseP("bt_cr", 1.f), 0.f, 1.f) : 1.f;
     const float tg = useTint ? std::clamp(parseP("bt_cg", 1.f), 0.f, 1.f) : 1.f;
     const float tb = useTint ? std::clamp(parseP("bt_cb", 1.f), 0.f, 1.f) : 1.f;
@@ -1427,8 +1437,8 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
     const float halfSpan = std::max(scale * aspect, scale) * 1.45f;
     int minX = std::max(0, int(std::floor((0.5f + ox - halfSpan) * cw)));
     int maxX = std::min(cw - 1, int(std::ceil((0.5f + ox + halfSpan) * cw)));
-    int minY = std::max(0, int(std::floor((0.5f + oy - halfSpan) * ch)));
-    int maxY = std::min(ch - 1, int(std::ceil((0.5f + oy + halfSpan) * ch)));
+    int minY = std::max(0, int(std::floor((0.5f + effOy - halfSpan) * ch)));
+    int maxY = std::min(ch - 1, int(std::ceil((0.5f + effOy + halfSpan) * ch)));
     if (map3d && map3d->maxX >= map3d->minX && map3d->maxY >= map3d->minY) {
       minX = std::max(0, int(std::floor(float(map3d->minX) / float(map3d->w) * float(cw))) - 2);
       maxX = std::min(cw - 1, int(std::ceil(float(map3d->maxX + 1) / float(map3d->w) * float(cw))) + 2);
@@ -1446,14 +1456,14 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
 
     for (int y = minY; y <= maxY; ++y) {
       const float vUv = (float(y) + 0.5f) * invCh;
-      const float dy2d = (float(y) + 0.5f) * invCh2 - 1.f - oy * 2.f;
+      const float dy2d = (float(y) + 0.5f) * invCh2 - 1.f - effOy * 2.f;
       for (int x = minX; x <= maxX; ++x) {
         float dx, dy;
         if (map3d) {
           float bx, by;
           if (!Sample3DBellyCoord(map3d, (float(x) + 0.5f) * invCw, vUv, bx, by)) continue;
           dx = bx - ox * 3.0f;
-          dy = by - oy * 5.0f;
+          dy = by - effOy * 5.0f;
         } else {
           dx = (float(x) + 0.5f) * invCw2 - 1.f - ox * 2.f;
           dy = dy2d;
@@ -1466,9 +1476,10 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
         float pr, pg, pb, a;
         if (!SampleGlowSourceHQ(src, su, sv, stepX, stepY, pr, pg, pb, a)) continue;
         const float invA = 1.f / a;
-        const float hr = std::min(pr * invA * tr, 1.f);
-        const float hg = std::min(pg * invA * tg, 1.f);
-        const float hb = std::min(pb * invA * tb, 1.f);
+        // In Glow mode, darken _BaseMap under the tattoo to deep obsidian ink (canceling sunlit skin like RabbitFX override)
+        const float hr = glowEmitMode ? 0.015f : std::min(pr * invA * tr, 1.f);
+        const float hg = glowEmitMode ? 0.004f : std::min(pg * invA * tg, 1.f);
+        const float hb = glowEmitMode ? 0.025f : std::min(pb * invA * tb, 1.f);
         const size_t di = (size_t(y) * size_t(cw) + size_t(x)) * 4;
         ++paintedPx;
         if (baseRgba && di + 3 < baseRgba->size()) {
@@ -1534,6 +1545,8 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
     const float aspect=std::clamp(parseParam("asp",1.0f),0.35f,2.5f);
     const float ox=std::clamp(parseParam("ox",0.f),-0.50f,0.50f);
     const float oy=std::clamp(parseParam("oy",0.f),-0.50f,0.50f);
+    constexpr float kTattooBaseOY=-0.325f;
+    const float effOy=oy+kTattooBaseOY;
     const float rotDeg=std::clamp(parseParam("r",0.f),-180.f,180.f);
     const bool flipY=(parseParam("f",0.f)>0.5f);
     const bool neonCore=(parseParam("nc",1.f)>0.5f);
@@ -1575,8 +1588,8 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
     const float halfSpan=std::max(scale*aspect,scale)*1.45f;
     int minX=std::max(0,int(std::floor((0.5f+ox-halfSpan)*kCanvas)));
     int maxX=std::min(kCanvas-1,int(std::ceil((0.5f+ox+halfSpan)*kCanvas)));
-    int minY=std::max(0,int(std::floor((0.5f+oy-halfSpan)*kCanvas)));
-    int maxY=std::min(kCanvas-1,int(std::ceil((0.5f+oy+halfSpan)*kCanvas)));
+    int minY=std::max(0,int(std::floor((0.5f+effOy-halfSpan)*kCanvas)));
+    int maxY=std::min(kCanvas-1,int(std::ceil((0.5f+effOy+halfSpan)*kCanvas)));
     if(map3d&&map3d->maxX>=map3d->minX&&map3d->maxY>=map3d->minY){
       minX=std::max(0,int(std::floor(float(map3d->minX)/float(map3d->w)*float(kCanvas)))-2);
       maxX=std::min(kCanvas-1,int(std::ceil(float(map3d->maxX+1)/float(map3d->w)*float(kCanvas)))+2);
@@ -1591,14 +1604,14 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
 
     for(int py=minY;py<=maxY;++py){
       const float vUv=(float(py)+0.5f)*invC;
-      const float dy2d=vUv*2.f-1.f-oy*2.f;
+      const float dy2d=vUv*2.f-1.f-effOy*2.f;
       for(int px=minX;px<=maxX;++px){
         float dx,dy;
         if(map3d){
           float bx,by;
           if(!Sample3DBellyCoord(map3d,(float(px)+0.5f)*invC,vUv,bx,by))continue;
           dx=bx-ox*3.0f;
-          dy=by-oy*5.0f;
+          dy=by-effOy*5.0f;
         }else{
           dx=(float(px)+0.5f)*invC*2.f-1.f-ox*2.f;
           dy=dy2d;

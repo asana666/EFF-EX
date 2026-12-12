@@ -2897,8 +2897,8 @@ class Window {
             };
             if(ImGui::Combo(Localized(u8"动态光效模式###gt-anim","Animation Mode###gt-anim"),&q.glowAnimMode,animLabels,3))changed=true;
             if(q.glowAnimMode!=2){
-              if(ImGui::SliderFloat(Localized(u8"呼吸/流光速度###gt-spd","Anim Speed (Hz)###gt-spd"),&q.glowSpeed,0.10f,2.50f,"%.2f"))changed=true;
-              if(ImGui::SliderFloat(Localized(u8"呼吸低谷亮度比###gt-min","Valley Ratio###gt-min"),&q.glowMinRatio,0.15f,1.00f,"%.2f"))changed=true;
+              if(ImGui::SliderFloat(Localized(u8"呼吸/流光速度###gt-spd","Anim Speed (Hz)###gt-spd"),&q.glowSpeed,0.05f,2.50f,"%.2f"))changed=true;
+              if(ImGui::SliderFloat(Localized(u8"呼吸低谷亮度比###gt-min","Valley Ratio###gt-min"),&q.glowMinRatio,0.02f,1.00f,"%.2f"))changed=true;
             }
             if(ImGui::SliderFloat(Localized(u8"HDR 发光强度 (Bloom)###gt-bri","HDR Brightness (Bloom)###gt-bri"),&q.glowBrightness,0.30f,10.0f,"%.2f"))changed=true;
             if(ImGui::Checkbox(Localized(u8"B2 霓虹白热内核 + 暗墨防灰###gt-nc","B2 Neon White-Hot Core###gt-nc"),&q.glowNeonCore))changed=true;
@@ -2952,8 +2952,8 @@ class Window {
           ImGui::SameLine();
           if(ImGui::SmallButton(Localized(u8"重置发光纹身###gt-rst","Reset Glow Tattoo###gt-rst"))){
             q.glowScale=q.glowUse3D?1.0f:0.22f;q.glowAspect=1.0f;q.glowOffsetX=0.f;q.glowOffsetY=0.f;
-            q.glowRotate=0.f;q.glowFlipY=false;q.glowBrightness=3.2f;q.glowMinRatio=0.45f;
-            q.glowSpeed=0.65f;q.glowAnimMode=0;q.glowUseTint=false;q.glowNeonCore=true;q.glowEmit=true;
+            q.glowRotate=0.f;q.glowFlipY=false;q.glowBrightness=5.5f;q.glowMinRatio=0.08f;
+            q.glowSpeed=0.15f;q.glowAnimMode=0;q.glowUseTint=false;q.glowNeonCore=true;q.glowEmit=true;
             changed=true;
           }
           if(changed)q.SaveCurrentGlowToSlot();

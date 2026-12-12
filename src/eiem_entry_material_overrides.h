@@ -464,20 +464,65 @@ void WriteMaterialValue(void* material,int id,Rule::Kind kind,std::array<float,4
   if(setter)Call(setter,material,args);
 }
 
+inline bool IsSyntheticGlowTexture(void* tex) noexcept {
+  if(!tex||!RuntimeShapes::Alive(tex)||!RuntimeShapes::api.name)return false;
+  try{
+    const std::string nm=String(Call(RuntimeShapes::api.name,tex));
+    return nm=="EFF_GlowTattoo"||nm=="EFF_GlowTest";
+  }catch(...){return false;}
+}
+
+inline void ForceClearGlowEmission(void* material,int emMapPropId) noexcept {
+  if(!material||!RuntimeShapes::Alive(material))return;
+  try{
+    if(api.texture&&emMapPropId!=0){
+      int pid=emMapPropId;
+      void* nullTex=nullptr;
+      void* sa[]={&pid,nullTex};
+      Call(api.texture,material,sa);
+    }
+    if(api.propertyId){
+      static int useEmId=0,emBriId=0,emColId=0;
+      if(useEmId==0){
+        auto k0=Ref::Make(il2cpp_string_new("_UseEmission"),false);void* a0[]={k0.Get()};useEmId=Scalar<int>(api.propertyId,nullptr,a0);
+        auto k1=Ref::Make(il2cpp_string_new("_EmissionBrightness"),false);void* a1[]={k1.Get()};emBriId=Scalar<int>(api.propertyId,nullptr,a1);
+        auto k2=Ref::Make(il2cpp_string_new("_EmissionColor"),false);void* a2[]={k2.Get()};emColId=Scalar<int>(api.propertyId,nullptr,a2);
+      }
+      if(useEmId!=0)WriteMaterialValue(material,useEmId,Rule::Float,{0.f,0.f,0.f,0.f});
+      if(emBriId!=0)WriteMaterialValue(material,emBriId,Rule::Float,{0.f,0.f,0.f,0.f});
+      if(emColId!=0)WriteMaterialValue(material,emColId,Rule::Color,{0.f,0.f,0.f,0.f});
+    }
+    if(api.keywordOff){
+      static constexpr const char* kGlowKws[]={"_EMISSION","_USE_EMISSION","_EMISSION_ON","_USEEMISSION_ON"};
+      for(const char* kn:kGlowKws){
+        auto kw=Ref::Make(il2cpp_string_new(kn),false);
+        void* ka[]={kw.Get()};
+        Call(api.keywordOff,material,ka);
+      }
+    }
+  }catch(...){}
+}
+
 void RestoreProp(void* material,int id,const SavedProp& sp){
   try{
     if(sp.kind==Rule::Texture){
       if(api.texture){
         void* tex=RuntimeMaterials::UnwrapOriginalBaseMap(sp.origTexture.Get());
         if(tex&&!RuntimeShapes::Alive(tex))tex=nullptr;
-        if(!tex&&api.getMaterialTexture){
+        if(IsSyntheticGlowTexture(tex))tex=nullptr;
+        void* curTex=nullptr;
+        if(api.getMaterialTexture){
           int gid=id;
           void* ga[]={&gid};
-          void* curTex=Call(api.getMaterialTexture,material,ga);
-          if(curTex&&RuntimeMaterials::IsCompositedBaseMap(curTex)){
+          curTex=Call(api.getMaterialTexture,material,ga);
+          if(!tex&&curTex&&RuntimeMaterials::IsCompositedBaseMap(curTex)){
             void* unwrapped=RuntimeMaterials::UnwrapOriginalBaseMap(curTex);
             if(unwrapped&&RuntimeShapes::Alive(unwrapped))tex=unwrapped;
           }
+        }
+        if(!tex&&IsSyntheticGlowTexture(curTex)){
+          ForceClearGlowEmission(material,id);
+          return;
         }
         if(!tex&&sp.hadOrigTexture){
           Log("[MATERIAL-OVERRIDE-SKIP-NULL-RESTORE] propId=%d (avoiding solid-white null texture)",id);
@@ -508,12 +553,16 @@ __declspec(noinline) void RestoreAll() noexcept {
       for(const auto& [propId,sp]:entry.saved)RestoreProp(mat,propId,sp);
     }
   }
-  // Also sweep any Unity-cloned materials in cached roots that may still hold a composited _BaseMap
-  if(api.getMaterialTexture&&api.texture&&api.propertyId&&!RuntimeMaterials::compositeToTrueOrig.empty()){
+  // Also sweep any Unity-cloned materials in cached roots that may still hold a composited _BaseMap or EFF_GlowTattoo _EmissionMap
+  if(api.getMaterialTexture&&api.texture&&api.propertyId){
     try{
       auto bmKey=Ref::Make(il2cpp_string_new("_BaseMap"),false);
       void* ka[]={bmKey.Get()};
       int bmId=Scalar<int>(api.propertyId,nullptr,ka);
+      auto emKey=Ref::Make(il2cpp_string_new("_EmissionMap"),false);
+      void* eka[]={emKey.Get()};
+      int emId=Scalar<int>(api.propertyId,nullptr,eka);
+      const bool hasComp=!RuntimeMaterials::compositeToTrueOrig.empty();
       for(auto& [rootPtr,root]:roots){
         for(const auto& comp:root.renderers){
           void* rObj=comp.Get();
@@ -522,13 +571,22 @@ __declspec(noinline) void RestoreAll() noexcept {
           if(!matsArr.Get())continue;
           for(auto mat:FullResourceReload::ReferenceArray(matsArr.Get())){
             if(!RuntimeShapes::Alive(mat))continue;
-            void* ga[]={&bmId};
-            void* curTex=Call(api.getMaterialTexture,mat,ga);
-            if(RuntimeMaterials::IsCompositedBaseMap(curTex)){
-              void* trueOrig=RuntimeMaterials::UnwrapOriginalBaseMap(curTex);
-              if(trueOrig&&RuntimeShapes::Alive(trueOrig)){
-                void* sa[]={&bmId,trueOrig};
-                Call(api.texture,mat,sa);
+            if(hasComp&&bmId!=0){
+              void* ga[]={&bmId};
+              void* curTex=Call(api.getMaterialTexture,mat,ga);
+              if(RuntimeMaterials::IsCompositedBaseMap(curTex)){
+                void* trueOrig=RuntimeMaterials::UnwrapOriginalBaseMap(curTex);
+                if(trueOrig&&RuntimeShapes::Alive(trueOrig)){
+                  void* sa[]={&bmId,trueOrig};
+                  Call(api.texture,mat,sa);
+                }
+              }
+            }
+            if(emId!=0){
+              void* ega[]={&emId};
+              void* curEm=Call(api.getMaterialTexture,mat,ega);
+              if(IsSyntheticGlowTexture(curEm)){
+                ForceClearGlowEmission(mat,emId);
               }
             }
           }
@@ -2481,11 +2539,11 @@ void Frame() noexcept {
         const float phase=float(0.5-0.5*std::cos(6.283185307179586*tSec*double(spd)));
         float sx=phase*phase*(3.f-2.f*phase);
         sx=sx*sx;
-        const float minR=std::clamp(qPtr->glowMinRatio,0.10f,1.0f);
+        const float minR=std::clamp(qPtr->glowMinRatio,0.02f,1.0f);
         const float curBright=std::clamp(qPtr->glowBrightness,0.2f,12.0f)*(minR+(1.f-minR)*sx);
         std::array<float,4> curCol{1.f,1.f,1.f,1.f};
         if(qPtr->glowAnimMode==1){
-          const float h=float(std::fmod(tSec*double(spd)*0.28,1.0));
+          const float h=float(std::fmod(tSec*double(spd)*1.6666667,1.0));
           const float f=h*6.f;
           const int sec=int(std::floor(f))%6;
           const float frac=f-std::floor(f);
@@ -2678,11 +2736,14 @@ void Frame() noexcept {
 
     // Resolve property IDs once per frame (negative synthetic IDs for Rule::Keyword)
     std::vector<int> rulePropIds(appliedRules.size(),0);
-    int baseMapPropId=0;
+    int baseMapPropId=0,emMapPropId=0;
     {
       auto bmKey=Ref::Make(il2cpp_string_new("_BaseMap"),false);
       void* ba[]={bmKey.Get()};
       baseMapPropId=Scalar<int>(api.propertyId,nullptr,ba);
+      auto emKey=Ref::Make(il2cpp_string_new("_EmissionMap"),false);
+      void* ea[]={emKey.Get()};
+      emMapPropId=Scalar<int>(api.propertyId,nullptr,ea);
     }
     for(size_t ri=0;ri<appliedRules.size();++ri){
       if(appliedRules[ri].kind==Rule::Keyword){
@@ -2696,6 +2757,7 @@ void Frame() noexcept {
 
     size_t appliedMaterials=0,appliedProps=0;
     std::unordered_set<void*> activeBaseMapMats;
+    std::unordered_set<void*> activeEmissionMats;
     int newCompositesThisFrame=0;
     bool deferredComposites=false;
     for(const auto& [matPtr,visit]:uniqueMats){
@@ -2796,23 +2858,37 @@ void Frame() noexcept {
             sp=canonIt->second;
           }else{
             sp.kind=firstRule.kind;
+            const bool matHasGlowClone=[&]()->bool{
+              if(emMapPropId==0||!api.getMaterialTexture)return false;
+              try{int eid=emMapPropId;void* ea[]={&eid};return IsSyntheticGlowTexture(Call(api.getMaterialTexture,matPtr,ea));}
+              catch(...){return false;}
+            }();
             if(firstRule.kind==Rule::Texture){
               if(api.getMaterialTexture){
                 int pid=propId;
                 void* a[]={&pid};
                 void* origTex=RuntimeMaterials::UnwrapOriginalBaseMap(Call(api.getMaterialTexture,matPtr,a));
-                if(RuntimeShapes::Alive(origTex)){sp.origTexture=Ref::Make(origTex,true);sp.hadOrigTexture=true;}
+                if(RuntimeShapes::Alive(origTex)&&!IsSyntheticGlowTexture(origTex)){
+                  sp.origTexture=Ref::Make(origTex,true);sp.hadOrigTexture=true;
+                }
               }
             }else if(firstRule.kind==Rule::Keyword){
               sp.keywordName=firstRule.property;
-              if(api.keywordEnabled){
+              if(matHasGlowClone&&(firstRule.property=="_EMISSION"||firstRule.property=="_USE_EMISSION"||
+                                   firstRule.property=="_EMISSION_ON"||firstRule.property=="_USEEMISSION_ON")){
+                sp.origKeywordEnabled=false;
+              }else if(api.keywordEnabled){
                 auto kw=Ref::Make(il2cpp_string_new(firstRule.property.c_str()),false);
                 void* ka[]={kw.Get()};
                 sp.origKeywordEnabled=Scalar<unsigned char>(api.keywordEnabled,matPtr,ka)!=0;
               }
             }else{
-              bool hb=false;
-              sp.origValues=ReadMaterialBase(matPtr,propId,firstRule.kind,hb);
+              if(matHasGlowClone&&(firstRule.property=="_UseEmission"||firstRule.property=="_EmissionBrightness"||firstRule.property=="_EmissionColor")){
+                sp.origValues={0.f,0.f,0.f,0.f};
+              }else{
+                bool hb=false;
+                sp.origValues=ReadMaterialBase(matPtr,propId,firstRule.kind,hb);
+              }
             }
             if(allowCanon&&canonicalOriginals.size()<4096){
               canonicalOriginals.emplace(canonKey,sp);
@@ -2823,6 +2899,7 @@ void Frame() noexcept {
         auto& sp=spIt->second;
         sp.activeThisPass=true;
         if(firstRule.kind==Rule::Texture&&propId==baseMapPropId)activeBaseMapMats.insert(matPtr);
+        if(firstRule.kind==Rule::Texture&&propId==emMapPropId)activeEmissionMats.insert(matPtr);
         ++appliedProps;
 
         if(firstRule.kind==Rule::Keyword){
@@ -2855,7 +2932,6 @@ void Frame() noexcept {
                 const std::string matLow=EiemGlobalMaterials::LowerAscii(baseMatName);
                 const std::string texLow=EiemGlobalMaterials::LowerAscii(origTexName);
                 const bool isSecondary=(matLow.find("_lod_")!=std::string::npos||matLow.find("lod_")!=std::string::npos||
-                                        matLow.find("vfxinstance")!=std::string::npos||
                                         texLow.find("_fx")!=std::string::npos||texLow.find("_lod")!=std::string::npos||
                                         texLow.find("crotchanus")!=std::string::npos||texLow.find("crotchinner")!=std::string::npos);
                 if(isSecondary&&!RuntimeMaterials::IsFaceOverlayCached(sp.origTexture.Get(),compSpec))compSpec+="&lod=1";
@@ -2972,6 +3048,27 @@ void Frame() noexcept {
       }
       if(unwrappedClones>0){
         Log("[MATERIAL-OVERRIDE-UNWRAP-CLONE] restored=%zu",unwrappedClones);
+      }
+    }
+
+    // Sweep ALL live materials that are no longer targeted by an _EmissionMap glow rule
+    // but still hold our synthetic EFF_GlowTattoo texture (e.g. Unity-cloned VFXInstance materials).
+    if(emMapPropId!=0&&api.getMaterialTexture&&api.texture){
+      size_t clearedGlows=0;
+      for(const auto& [matPtr,visit]:uniqueMats){
+        if(activeEmissionMats.count(matPtr)||!RuntimeShapes::Alive(matPtr))continue;
+        try{
+          int eid=emMapPropId;
+          void* ga[]={&eid};
+          void* curEm=Call(api.getMaterialTexture,matPtr,ga);
+          if(IsSyntheticGlowTexture(curEm)){
+            ForceClearGlowEmission(matPtr,emMapPropId);
+            ++clearedGlows;
+          }
+        }catch(...){}
+      }
+      if(clearedGlows>0){
+        Log("[MATERIAL-OVERRIDE-CLEAR-GLOW] cleared=%zu",clearedGlows);
       }
     }
 

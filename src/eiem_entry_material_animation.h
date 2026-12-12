@@ -1078,8 +1078,8 @@ inline const CachedGlowSource* LoadGlowTattooSource(const std::filesystem::path&
   }
   if(rawRgba.empty()||w<=0||h<=0)return nullptr;
 
-  // Alpha-weighted downscale to max 1024px to preserve 2K/3.5K tattoo detail on 4K emission & 2K base maps
-  constexpr int kMaxSrc=1024;
+  // Alpha-weighted downscale to max 2048px to preserve full native 2K tattoo detail on 4K emission & 4K base maps
+  constexpr int kMaxSrc=2048;
   if(w>kMaxSrc||h>kMaxSrc){
     const float sc=float(kMaxSrc)/float(std::max(w,h));
     const int nw=std::max(1,int(std::lround(w*sc)));
@@ -1119,9 +1119,82 @@ inline const CachedGlowSource* LoadGlowTattooSource(const std::filesystem::path&
   }
 
   if(neonCore)ApplyB2NeonCoreConditioning(rawRgba,w,h);
-  if(glowSourceCache.size()>=16)glowSourceCache.clear();
+  if(glowSourceCache.size()>=8)glowSourceCache.clear();
   auto [it,_]=glowSourceCache.emplace(key,CachedGlowSource{w,h,std::move(rawRgba)});
   return &it->second;
+}
+
+// Alpha-weighted footprint-adaptive high-quality sampler for tattoo sources.
+// Eliminates dark/black fringe from transRGB=(0,0,0) PNGs and prevents pixel-skipping/blur on small scales.
+inline bool SampleGlowSourceHQ(const CachedGlowSource* src, float su, float sv,
+                               float stepX, float stepY,
+                               float& outPr, float& outPg, float& outPb, float& outA) noexcept {
+  const int sw = src->w, sh = src->h;
+  const unsigned char* sdata = src->rgba.data();
+  constexpr float kInv255 = 1.f / 255.f;
+  const float maxStep = std::max(stepX, stepY);
+
+  auto bilerpPremul = [&](float fx, float fy, float& pr, float& pg, float& pb, float& pa) {
+    fx = std::clamp(fx, 0.f, float(sw - 1));
+    fy = std::clamp(fy, 0.f, float(sh - 1));
+    const int x0 = int(fx), y0 = int(fy);
+    const int x1 = (x0 + 1 < sw) ? (x0 + 1) : x0;
+    const int y1 = (y0 + 1 < sh) ? (y0 + 1) : y0;
+    const size_t o00 = (size_t(y0) * size_t(sw) + size_t(x0)) * 4;
+    const size_t o10 = (size_t(y0) * size_t(sw) + size_t(x1)) * 4;
+    const size_t o01 = (size_t(y1) * size_t(sw) + size_t(x0)) * 4;
+    const size_t o11 = (size_t(y1) * size_t(sw) + size_t(x1)) * 4;
+    if ((sdata[o00 + 3] | sdata[o10 + 3] | sdata[o01 + 3] | sdata[o11 + 3]) == 0) {
+      pr = pg = pb = pa = 0.f;
+      return;
+    }
+    const float tx = fx - float(x0), ty = fy - float(y0);
+    const float w00 = (1.f - tx) * (1.f - ty), w10 = tx * (1.f - ty);
+    const float w01 = (1.f - tx) * ty, w11 = tx * ty;
+    const float aw00 = w00 * (sdata[o00 + 3] * kInv255);
+    const float aw10 = w10 * (sdata[o10 + 3] * kInv255);
+    const float aw01 = w01 * (sdata[o01 + 3] * kInv255);
+    const float aw11 = w11 * (sdata[o11 + 3] * kInv255);
+    pa = aw00 + aw10 + aw01 + aw11;
+    pr = (sdata[o00 + 0] * aw00 + sdata[o10 + 0] * aw10 + sdata[o01 + 0] * aw01 + sdata[o11 + 0] * aw11) * kInv255;
+    pg = (sdata[o00 + 1] * aw00 + sdata[o10 + 1] * aw10 + sdata[o01 + 1] * aw01 + sdata[o11 + 1] * aw11) * kInv255;
+    pb = (sdata[o00 + 2] * aw00 + sdata[o10 + 2] * aw10 + sdata[o01 + 2] * aw01 + sdata[o11 + 2] * aw11) * kInv255;
+  };
+
+  const float cx = su * float(sw) - 0.5f;
+  const float cy = sv * float(sh) - 0.5f;
+  if (maxStep <= 1.35f) {
+    bilerpPremul(cx, cy, outPr, outPg, outPb, outA);
+    return outA > 1e-3f;
+  }
+
+  const int n = std::clamp(int(std::ceil(maxStep)), 2, 4);
+  const float invN = 1.f / float(n);
+  float sumR = 0.f, sumG = 0.f, sumB = 0.f, sumA = 0.f, sumW = 0.f;
+  for (int jy = 0; jy < n; ++jy) {
+    const float uy = ((float(jy) + 0.5f) * invN - 0.5f);
+    const float fy = cy + uy * stepY;
+    for (int jx = 0; jx < n; ++jx) {
+      const float ux = ((float(jx) + 0.5f) * invN - 0.5f);
+      const float fx = cx + ux * stepX;
+      // Mild center-weighted tent kernel keeps fine strokes crisp while eliminating aliasing
+      const float kw = std::max(0.25f, 1.f - 0.65f * (ux * ux + uy * uy));
+      float pr, pg, pb, pa;
+      bilerpPremul(fx, fy, pr, pg, pb, pa);
+      sumR += pr * kw;
+      sumG += pg * kw;
+      sumB += pb * kw;
+      sumA += pa * kw;
+      sumW += kw;
+    }
+  }
+  const float invW = 1.f / std::max(sumW, 1e-6f);
+  outA = sumA * invW;
+  if (outA <= 1e-3f) return false;
+  outPr = sumR * invW;
+  outPg = sumG * invW;
+  outPb = sumB * invW;
+  return true;
 }
 
 // Pure-CPU 1024x1024 Glow Tattoo RGBA synthesizer (shared by Unity _EmissionMap & EFMI Route 2 Bridge)
@@ -1167,24 +1240,14 @@ inline bool SynthesizeGlowTattooCanvas(int pat, float scale, float aspect, float
       const float su = 0.5f + rx * 0.5f;
       const float sv = 0.5f - (flipY ? -ry : ry) * srcAsp * 0.5f;
       if (su < 0.f || su > 1.f || sv < 0.f || sv > 1.f) continue;
-      const float fx = std::clamp(su * float(src->w) - 0.5f, 0.f, float(src->w - 1));
-      const float fy = std::clamp(sv * float(src->h) - 0.5f, 0.f, float(src->h - 1));
-      const int x0 = int(fx), y0 = int(fy);
-      const int x1 = std::min(x0 + 1, src->w - 1), y1 = std::min(y0 + 1, src->h - 1);
-      const float tx = fx - float(x0), ty = fy - float(y0);
-      auto smp = [&](int ch) -> float {
-        const float c00 = src->rgba[(size_t(y0) * size_t(src->w) + size_t(x0)) * 4 + ch];
-        const float c10 = src->rgba[(size_t(y0) * size_t(src->w) + size_t(x1)) * 4 + ch];
-        const float c01 = src->rgba[(size_t(y1) * size_t(src->w) + size_t(x0)) * 4 + ch];
-        const float c11 = src->rgba[(size_t(y1) * size_t(src->w) + size_t(x1)) * 4 + ch];
-        return ((c00 * (1.f - tx) + c10 * tx) * (1.f - ty) + (c01 * (1.f - tx) + c11 * tx) * ty) / 255.f;
-      };
-      const float a = smp(3);
-      if (a <= 1e-3f) continue;
+      const float stepX = float(src->w) / std::max(1.f, float(kCanvas) * scale * aspect);
+      const float stepY = float(src->w) / std::max(1.f, float(kCanvas) * scale);
+      float pr, pg, pb, a;
+      if (!SampleGlowSourceHQ(src, su, sv, stepX, stepY, pr, pg, pb, a)) continue;
       const size_t di = (size_t(py) * size_t(kCanvas) + size_t(px)) * 4;
-      rgba[di + 0] = static_cast<unsigned char>(std::lround(std::clamp(smp(0) * a, 0.f, 1.f) * 255.f));
-      rgba[di + 1] = static_cast<unsigned char>(std::lround(std::clamp(smp(1) * a, 0.f, 1.f) * 255.f));
-      rgba[di + 2] = static_cast<unsigned char>(std::lround(std::clamp(smp(2) * a, 0.f, 1.f) * 255.f));
+      rgba[di + 0] = static_cast<unsigned char>(std::lround(std::clamp(pr, 0.f, 1.f) * 255.f));
+      rgba[di + 1] = static_cast<unsigned char>(std::lround(std::clamp(pg, 0.f, 1.f) * 255.f));
+      rgba[di + 2] = static_cast<unsigned char>(std::lround(std::clamp(pb, 0.f, 1.f) * 255.f));
       rgba[di + 3] = static_cast<unsigned char>(std::lround(std::clamp(a, 0.f, 1.f) * 255.f));
     }
   }
@@ -1249,8 +1312,7 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
     const int maxX = std::min(cw - 1, int(std::ceil((0.5f + ox + halfSpan) * cw)));
     const int minY = std::max(0, int(std::floor((0.5f + oy - halfSpan) * ch)));
     const int maxY = std::min(ch - 1, int(std::ceil((0.5f + oy + halfSpan) * ch)));
-    const int sw = src->w, sh = src->h;
-    const unsigned char* sdata = src->rgba.data();
+    const int sw = src->w;
     const float invCw2 = 2.f / float(cw), invCh2 = 2.f / float(ch);
     constexpr float kInv255 = 1.f / 255.f;
     size_t paintedPx = 0;
@@ -1264,23 +1326,14 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
         const float su = 0.5f + rx * 0.5f;
         const float sv = 0.5f - (flipY ? -ry : ry) * srcAsp * 0.5f;
         if (su < 0.f || su > 1.f || sv < 0.f || sv > 1.f) continue;
-        const float fx = std::clamp(su * float(sw) - 0.5f, 0.f, float(sw - 1));
-        const float fy = std::clamp(sv * float(sh) - 0.5f, 0.f, float(sh - 1));
-        const int x0 = int(fx), y0 = int(fy);
-        const int x1 = (x0 + 1 < sw) ? (x0 + 1) : x0;
-        const int y1 = (y0 + 1 < sh) ? (y0 + 1) : y0;
-        const size_t o00 = (size_t(y0) * size_t(sw) + size_t(x0)) * 4;
-        const size_t o10 = (size_t(y0) * size_t(sw) + size_t(x1)) * 4;
-        const size_t o01 = (size_t(y1) * size_t(sw) + size_t(x0)) * 4;
-        const size_t o11 = (size_t(y1) * size_t(sw) + size_t(x1)) * 4;
-        if ((sdata[o00 + 3] | sdata[o10 + 3] | sdata[o01 + 3] | sdata[o11 + 3]) == 0) continue;
-        const float tx = fx - float(x0), ty = fy - float(y0);
-        const float w00 = (1.f - tx) * (1.f - ty), w10 = tx * (1.f - ty), w01 = (1.f - tx) * ty, w11 = tx * ty;
-        const float a = (sdata[o00 + 3] * w00 + sdata[o10 + 3] * w10 + sdata[o01 + 3] * w01 + sdata[o11 + 3] * w11) * kInv255;
-        if (a <= 1e-3f) continue;
-        const float hr = std::min((sdata[o00 + 0] * w00 + sdata[o10 + 0] * w10 + sdata[o01 + 0] * w01 + sdata[o11 + 0] * w11) * kInv255 * tr, 1.f);
-        const float hg = std::min((sdata[o00 + 1] * w00 + sdata[o10 + 1] * w10 + sdata[o01 + 1] * w01 + sdata[o11 + 1] * w11) * kInv255 * tg, 1.f);
-        const float hb = std::min((sdata[o00 + 2] * w00 + sdata[o10 + 2] * w10 + sdata[o01 + 2] * w01 + sdata[o11 + 2] * w11) * kInv255 * tb, 1.f);
+        const float stepX = float(sw) / std::max(1.f, float(cw) * scale * aspect);
+        const float stepY = float(sw) / std::max(1.f, float(ch) * scale);
+        float pr, pg, pb, a;
+        if (!SampleGlowSourceHQ(src, su, sv, stepX, stepY, pr, pg, pb, a)) continue;
+        const float invA = 1.f / a;
+        const float hr = std::min(pr * invA * tr, 1.f);
+        const float hg = std::min(pg * invA * tg, 1.f);
+        const float hb = std::min(pb * invA * tb, 1.f);
         const size_t di = (size_t(y) * size_t(cw) + size_t(x)) * 4;
         ++paintedPx;
         if (baseRgba && di + 3 < baseRgba->size()) {
@@ -1389,25 +1442,15 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
         const float su=0.5f+rx*0.5f;
         const float sv=0.5f-(flipY?-ry:ry)*srcAsp*0.5f;
         if(su<0.f||su>1.f||sv<0.f||sv>1.f)continue;
-        const float fx=std::clamp(su*float(src->w)-0.5f,0.f,float(src->w-1));
-        const float fy=std::clamp(sv*float(src->h)-0.5f,0.f,float(src->h-1));
-        const int x0=int(fx),y0=int(fy);
-        const int x1=std::min(x0+1,src->w-1),y1=std::min(y0+1,src->h-1);
-        const float tx=fx-float(x0),ty=fy-float(y0);
-        auto smp=[&](int ch)->float{
-          const float c00=src->rgba[(size_t(y0)*size_t(src->w)+size_t(x0))*4+ch];
-          const float c10=src->rgba[(size_t(y0)*size_t(src->w)+size_t(x1))*4+ch];
-          const float c01=src->rgba[(size_t(y1)*size_t(src->w)+size_t(x0))*4+ch];
-          const float c11=src->rgba[(size_t(y1)*size_t(src->w)+size_t(x1))*4+ch];
-          return ((c00*(1.f-tx)+c10*tx)*(1.f-ty)+(c01*(1.f-tx)+c11*tx)*ty)/255.f;
-        };
-        const float a=smp(3);
-        if(a<=1e-3f)continue;
+        const float stepX=float(src->w)/std::max(1.f,float(kCanvas)*scale*aspect);
+        const float stepY=float(src->w)/std::max(1.f,float(kCanvas)*scale);
+        float pr,pg,pb,a;
+        if(!SampleGlowSourceHQ(src,su,sv,stepX,stepY,pr,pg,pb,a))continue;
         const size_t di=(size_t(py)*size_t(kCanvas)+size_t(px))*4;
-        // Premultiply RGB by alpha on pure black canvas so _EmissionMap outside tattoo is strictly 0
-        rgba[di+0]=static_cast<unsigned char>(std::lround(std::clamp(smp(0)*a,0.f,1.f)*255.f));
-        rgba[di+1]=static_cast<unsigned char>(std::lround(std::clamp(smp(1)*a,0.f,1.f)*255.f));
-        rgba[di+2]=static_cast<unsigned char>(std::lround(std::clamp(smp(2)*a,0.f,1.f)*255.f));
+        // Alpha-weighted premultiplied RGB on pure black canvas (zero black-halo edge darkening)
+        rgba[di+0]=static_cast<unsigned char>(std::lround(std::clamp(pr,0.f,1.f)*255.f));
+        rgba[di+1]=static_cast<unsigned char>(std::lround(std::clamp(pg,0.f,1.f)*255.f));
+        rgba[di+2]=static_cast<unsigned char>(std::lround(std::clamp(pb,0.f,1.f)*255.f));
         rgba[di+3]=static_cast<unsigned char>(std::lround(std::clamp(a,0.f,1.f)*255.f));
       }
     }
@@ -2369,6 +2412,8 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
   std::string customTexPath=parseStrParam("tex");
   std::string bgTexPath=parseStrParam("bg_tex");
   std::string bmTexPath=parseStrParam("bm_tex");
+  std::string bcTexPath=parseStrParam("bc_tex");
+  const int milkDensity=std::clamp(int(parseParam("bm_den",0.f)+0.5f),0,2);
   const bool useBodyTattoo=(spec.find("btat=1")!=std::string::npos); if(!useGraf&&!useMilk&&!useHairMilk&&!useBodyMilk&&!useBodyGraf&&!useBodyTattoo&&customTexPath.empty())return nullptr;
 
   auto decodePngMem=[](const unsigned char* bytes,size_t len,int& outW,int& outH,std::vector<unsigned char>& outRgba)->bool{
@@ -2578,12 +2623,14 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
       }catch(...){}
     }
     if(!pushedBaked){
-      static bool bodyMilkLoaded=false;
+      static int bodyMilkLoadedDen=-1;
       static int bodyMilkW=0,bodyMilkH=0;
       static std::vector<unsigned char> bodyMilkRgba;
-      if(!bodyMilkLoaded){
-        bodyMilkLoaded=true;
-        if(!loadDiskOverlayPng(L"body_overlays",L"body_milk_1024.png",bodyMilkW,bodyMilkH,bodyMilkRgba)){
+      if(bodyMilkLoadedDen!=milkDensity){
+        bodyMilkLoadedDen=milkDensity;
+        bodyMilkW=0;bodyMilkH=0;bodyMilkRgba.clear();
+        const wchar_t* mf=(milkDensity==1)?L"body_milk_medium_4k.png":((milkDensity==2)?L"body_milk_heavy_4k.png":L"body_milk_1024.png");
+        if(!loadDiskOverlayPng(L"body_overlays",mf,bodyMilkW,bodyMilkH,bodyMilkRgba)){
           auto bmb=EiemFaceOverlayAssets::DecodeBodyMilkPng();decodePngMem(bmb.data(),bmb.size(),bodyMilkW,bodyMilkH,bodyMilkRgba);
         }
       }
@@ -2604,7 +2651,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     const bool hasBodyTattooEarly=(spec.find("btat=1")!=std::string::npos);
     int bakedMaxDim=0;
     for(const auto& lv:layers){if(lv.isBaked3D)bakedMaxDim=std::max(bakedMaxDim,std::max(lv.w,lv.h));}
-    const int kTargetBody=isBodyWetSpec?2048:std::clamp(std::max(2048,bakedMaxDim),2048,4096);
+    const int kTargetBody=isBodyWetSpec?2048:std::clamp(std::max({2048,bakedMaxDim,hasBodyTattooEarly?4096:0}),2048,4096);
     const int kMaxCap=kTargetBody;
     int cw=std::clamp(origW,128,kMaxCap);
     int ch=std::clamp(origH,128,kMaxCap);
@@ -2618,7 +2665,46 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
       ch=std::clamp(int(std::lround(float(origH)*sc)),128,kMaxCap);
     }
 
-    if(!customTexPath.empty()){
+    bool pushedCustomBaked=false;
+    if(isBodySpecEarly&&!bcTexPath.empty()){
+      struct CachedBakedBc {
+        std::string path;
+        uint64_t stamp=0;
+        int w=0,h=0;
+        std::vector<unsigned char> rgba;
+      };
+      static CachedBakedBc bakedBcCache;
+      try{
+        int wlen=MultiByteToWideChar(CP_UTF8,0,bcTexPath.c_str(),int(bcTexPath.size()),nullptr,0);
+        std::wstring wpath(size_t(std::max(0,wlen)),L'\0');
+        if(wlen>0)MultiByteToWideChar(CP_UTF8,0,bcTexPath.c_str(),int(bcTexPath.size()),wpath.data(),wlen);
+        std::filesystem::path fpath(wpath);
+        std::error_code ec;
+        if(std::filesystem::is_regular_file(fpath,ec)){
+          const auto fsz=std::filesystem::file_size(fpath,ec);
+          const auto fwt=std::filesystem::last_write_time(fpath,ec);
+          const uint64_t stamp=uint64_t(fsz)^(uint64_t(fwt.time_since_epoch().count())*1315423911ULL);
+          if(bakedBcCache.path==bcTexPath&&bakedBcCache.stamp==stamp&&!bakedBcCache.rgba.empty()){
+            layers.push_back(makeBakedLayer(&bakedBcCache.rgba,bakedBcCache.w,bakedBcCache.h,"bc"));
+            pushedCustomBaked=true;
+          }else if(fsz>0&&fsz<=32*1024*1024){
+            std::ifstream in(fpath,std::ios::binary);
+            std::vector<unsigned char> fdata(static_cast<size_t>(fsz));
+            if(in.read(reinterpret_cast<char*>(fdata.data()),std::streamsize(fsz))){
+              int bw=0,bh=0;
+              std::vector<unsigned char> brgba;
+              if(decodePngMem(fdata.data(),fdata.size(),bw,bh,brgba)){
+                bakedBcCache.path=bcTexPath;bakedBcCache.stamp=stamp;
+                bakedBcCache.w=bw;bakedBcCache.h=bh;bakedBcCache.rgba=std::move(brgba);
+                layers.push_back(makeBakedLayer(&bakedBcCache.rgba,bakedBcCache.w,bakedBcCache.h,"bc"));
+                pushedCustomBaked=true;
+              }
+            }
+          }
+        }
+      }catch(...){}
+    }
+    if(!pushedCustomBaked&&!customTexPath.empty()){
       struct CachedFaceOverlay {
         std::string path;
         uint64_t stamp=0;

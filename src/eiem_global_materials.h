@@ -89,6 +89,7 @@ struct QuickStudio {
     std::string bakedTex;
   };
   BodyOverlayLayer bodyMilk;
+  int bodyMilkDensity = 0;
   BodyOverlayLayer bodyGraffiti;
   BodyOverlayLayer bodyCustom;
   std::string bodyCustomTex;
@@ -538,7 +539,7 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
       if (!q.bodyGraffiti.bakedTex.empty()) os << "&bg_tex=" << q.bodyGraffiti.bakedTex;
     }
     if (q.bodyMilk.enabled) {
-      os << "&bmilk=1";
+      os << "&bmilk=1&bm_den=" << std::clamp(q.bodyMilkDensity, 0, 2);
       appendLayer("bm", q.bodyMilk);
       if (!q.bodyMilk.bakedTex.empty()) os << "&bm_tex=" << q.bodyMilk.bakedTex;
     }
@@ -546,6 +547,7 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
       os << "&bcust=1";
       appendLayer("bc", q.bodyCustom);
       os << "&tex=" << q.bodyCustomTex;
+      if (!q.bodyCustom.bakedTex.empty()) os << "&bc_tex=" << q.bodyCustom.bakedTex;
     }
     if (q.glowEnabled && (q.glowPattern > 0 || !q.glowCustomTex.empty())) {
       os << "&btat=1"
@@ -590,7 +592,7 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
             << "&" << pfx << "_t=" << (ly.tile ? 1 : 0);
       };
       if (q.bodyMilk.enabled) {
-        wos << "&bmilk=1";
+        wos << "&bmilk=1&bm_den=" << std::clamp(q.bodyMilkDensity, 0, 2);
         appendWetLayer("bm", q.bodyMilk);
         if (!q.bodyMilk.bakedTex.empty()) wos << "&bm_tex=" << q.bodyMilk.bakedTex;
       }
@@ -598,6 +600,7 @@ inline void CompileProfile(const Profile& prof, const std::string& character,
         wos << "&bcust=1";
         appendWetLayer("bc", q.bodyCustom);
         wos << "&tex=" << q.bodyCustomTex;
+        if (!q.bodyCustom.bakedTex.empty()) wos << "&bc_tex=" << q.bodyCustom.bakedTex;
       }
       wm.texturePath = wos.str();
       out.push_back(std::move(wm));
@@ -815,6 +818,7 @@ inline void ParseProfileField(Profile& prof, const std::string& sub, CustomOverr
     else if (key == "body_milk_flip") q.bodyMilk.flipY = ParseBool(val, q.bodyMilk.flipY);
     else if (key == "body_milk_tile") q.bodyMilk.tile = ParseBool(val, q.bodyMilk.tile);
     else if (key == "body_milk_auto_aligned") q.bodyMilk.autoAligned = ParseBool(val, q.bodyMilk.autoAligned);
+    else if (key == "body_milk_density") q.bodyMilkDensity = std::clamp(int(ParseFloat(val, float(q.bodyMilkDensity)) + 0.5f), 0, 2);
     else if (key == "body_graf_enabled") q.bodyGraffiti.enabled = ParseBool(val, q.bodyGraffiti.enabled);
     else if (key == "body_graf_alpha") q.bodyGraffiti.alpha = std::clamp(ParseFloat(val, q.bodyGraffiti.alpha), 0.05f, 1.5f);
     else if (key == "body_graf_scale") q.bodyGraffiti.scale = std::clamp(ParseFloat(val, q.bodyGraffiti.scale), 0.05f, 2.0f);
@@ -1015,6 +1019,7 @@ inline void WriteProfileIni(std::ostringstream& ss, const std::string& prefix, c
     if (!ly.bakedTex.empty()) ss << pfx << "_baked=" << ly.bakedTex << "\n";
   };
   writeBodyLayer("body_milk", q.bodyMilk);
+  ss << "body_milk_density=" << std::clamp(q.bodyMilkDensity, 0, 2) << "\n";
   writeBodyLayer("body_graf", q.bodyGraffiti);
   writeBodyLayer("body_custom", q.bodyCustom);
   ss << "body_custom_tex=" << q.bodyCustomTex << "\n";

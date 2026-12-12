@@ -816,7 +816,9 @@ struct GraffitiTri { GraffitiVert v[3]; };
 
 #pragma optimize("g", off)
 __declspec(noinline) bool Bake3DBodyGraffitiPng(
-    bool isMilk,
+    int bakeKind /*0=graffiti,1=milk,2=custom*/,
+    int milkDensity /*0=light,1=medium,2=heavy*/,
+    const std::string& customSrcUtf8,
     const std::vector<GraffitiVert>& bestVerts,
     const std::vector<GraffitiTri>& bestTris,
     const std::filesystem::path& pluginDir,
@@ -832,27 +834,51 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
     auto getH=[&](const GraffitiVert& v){return zUp?v.z:v.y;};
     auto getD=[&](const GraffitiVert& v){return zUp?v.y:v.z;};
 
+    const bool isMilk=(bakeKind==1);
+    const bool isCustom=(bakeKind==2);
     auto loadGraffitiSrc=[&](int& outW,int& outH,std::vector<unsigned char>& outRgba)->bool{
       outW=0;outH=0;outRgba.clear();
       std::vector<unsigned char> pngBytes;
       std::error_code ec;
-      const wchar_t* srcName=isMilk?L"body_milk_1024.png":L"body_graffiti_1024.png";
-      std::filesystem::path cands[2]={
-        pluginDir/L"body_overlays"/srcName,
-        std::filesystem::path(L"C:\\Users\\asus\\Desktop\\EFF-EX\\assets\\body_overlays")/srcName
-      };
-      for(const auto& p:cands){
-        if(!p.empty()&&std::filesystem::is_regular_file(p,ec)){
-          const auto fsz=std::filesystem::file_size(p,ec);
+      if(isCustom){
+        if(customSrcUtf8.empty())return false;
+        int wl=MultiByteToWideChar(CP_UTF8,0,customSrcUtf8.c_str(),int(customSrcUtf8.size()),nullptr,0);
+        std::wstring wp(size_t(std::max(0,wl)),L'\0');
+        if(wl>0)MultiByteToWideChar(CP_UTF8,0,customSrcUtf8.c_str(),int(customSrcUtf8.size()),wp.data(),wl);
+        std::filesystem::path cp(wp);
+        if(!cp.empty()&&std::filesystem::is_regular_file(cp,ec)){
+          const auto fsz=std::filesystem::file_size(cp,ec);
           if(!ec&&fsz>0&&fsz<=32*1024*1024){
-            std::ifstream in(p,std::ios::binary);
+            std::ifstream in(cp,std::ios::binary);
             pngBytes.resize(static_cast<size_t>(fsz));
-            if(in.read(reinterpret_cast<char*>(pngBytes.data()),std::streamsize(fsz)))break;
-            pngBytes.clear();
+            if(!in.read(reinterpret_cast<char*>(pngBytes.data()),std::streamsize(fsz)))pngBytes.clear();
           }
         }
+        if(pngBytes.size()<4||(pngBytes[0]=='D'&&pngBytes[1]=='D'&&pngBytes[2]=='S'&&pngBytes[3]==' '))return false;
+      }else{
+        const wchar_t* srcName=L"body_graffiti_1024.png";
+        if(isMilk){
+          if(milkDensity==1)srcName=L"body_milk_medium_4k.png";
+          else if(milkDensity==2)srcName=L"body_milk_heavy_4k.png";
+          else srcName=L"body_milk_1024.png";
+        }
+        std::filesystem::path cands[2]={
+          pluginDir/L"body_overlays"/srcName,
+          std::filesystem::path(L"C:\\Users\\asus\\Desktop\\EFF-EX\\assets\\body_overlays")/srcName
+        };
+        for(const auto& p:cands){
+          if(!p.empty()&&std::filesystem::is_regular_file(p,ec)){
+            const auto fsz=std::filesystem::file_size(p,ec);
+            if(!ec&&fsz>0&&fsz<=32*1024*1024){
+              std::ifstream in(p,std::ios::binary);
+              pngBytes.resize(static_cast<size_t>(fsz));
+              if(in.read(reinterpret_cast<char*>(pngBytes.data()),std::streamsize(fsz)))break;
+              pngBytes.clear();
+            }
+          }
+        }
+        if(pngBytes.empty())pngBytes=isMilk?EiemFaceOverlayAssets::DecodeBodyMilkPng():EiemFaceOverlayAssets::DecodeBodyGraffitiPng();
       }
-      if(pngBytes.empty())pngBytes=isMilk?EiemFaceOverlayAssets::DecodeBodyMilkPng():EiemFaceOverlayAssets::DecodeBodyGraffitiPng();
       if(pngBytes.empty())return false;
       struct ComGuard{HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);~ComGuard(){if(SUCCEEDED(hr))CoUninitialize();}} com;
       Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
@@ -880,6 +906,22 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
     int srcW=0,srcH=0;
     std::vector<unsigned char> srcRgba;
     if(!loadGraffitiSrc(srcW,srcH,srcRgba))return false;
+
+    // Detect whether the source texture is full-canvas seamless (e.g. medium/heavy milk or custom 2D sheet)
+    // vs zoned 4-part template (front/back/arm1/arm2 where bottom-right quadrant is empty).
+    bool isFullCanvas=false;
+    {
+      size_t brCnt=0, brTotal=0;
+      const int y0=int(srcH*0.50f), y1=int(srcH*0.92f);
+      const int x0=int(srcW*0.64f), x1=int(srcW*0.96f);
+      for(int y=y0;y<y1;y+=4){
+        for(int x=x0;x<x1;x+=4){
+          ++brTotal;
+          if(srcRgba[(size_t(y)*size_t(srcW)+size_t(x))*4+3]>15)++brCnt;
+        }
+      }
+      if(brTotal>0&&double(brCnt)/double(brTotal)>0.015)isFullCanvas=true;
+    }
 
     const float S=std::clamp(effSpan/1.55f,0.70f,1.35f);
     const float xRightSign=(!isMirroredUV&&std::fabs(aU)>1e-4)?(aU>0.0?1.0f:-1.0f):(zUp?1.0f:-1.0f);
@@ -1166,7 +1208,9 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
       const float vd=getD(vk)*frontSign;
       const float sv=dyToSv(dy,z);
       const float srcHW=svToSrcHalfW(sv,z);
-      outSv=sv;
+      const float uC=isFullCanvas?(z.isFront?0.27f:0.73f):z.uCenter;
+      const float effHW=isFullCanvas?0.23f:srcHW;
+      outSv=isFullCanvas?std::clamp(0.03f+(sv-z.svTop)/std::max(1e-4f,z.svBot-z.svTop)*0.94f,0.02f,0.98f):sv;
       if(!isLegTri){
         const float hw3d=std::max(0.075f*S,sampleSlice(torsoHalfW,dy));
         const float hd3d=std::max(0.045f*S,sampleSlice(torsoHalfD,dy));
@@ -1175,11 +1219,11 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
         const float th=std::atan2(ux,ud);
         if(z.isFront){
           const float nx=std::clamp(th/kHalfPi,-1.0f,1.0f);
-          outSu=z.uCenter+nx*srcHW;
+          outSu=uC+nx*effHW;
         }else{
           const float bTh=(th>=0.f)?(kPi-th):(-kPi-th);
           const float nx=std::clamp(bTh/kHalfPi,-1.0f,1.0f);
-          outSu=z.uCenter-nx*srcHW;
+          outSu=uC-nx*effHW;
         }
       }else{
         const float lMin=triRightLeg?sampleSlice(legRMin,dy):sampleSlice(legLMin,dy);
@@ -1191,16 +1235,16 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
         const float ux=(lx-legCenter)/legHW;
         const float ud=(vd-legMidD)/legHD;
         const float th=std::atan2(ux,ud);
-        const float legSpan=srcHW;
+        const float legSpan=effHW;
         if(z.isFront){
           const float nx=std::clamp(th/kHalfPi,-1.0f,1.0f);
           const float tLeg=0.5f+0.5f*nx;
-          outSu=triRightLeg?(z.uCenter+tLeg*legSpan):(z.uCenter-legSpan+tLeg*legSpan);
+          outSu=triRightLeg?(uC+tLeg*legSpan):(uC-legSpan+tLeg*legSpan);
         }else{
           const float bTh=(th>=0.f)?(kPi-th):(-kPi-th);
           const float nx=std::clamp(bTh/kHalfPi,-1.0f,1.0f);
           const float tLeg=0.5f+0.5f*nx;
-          outSu=triRightLeg?(z.uCenter-tLeg*legSpan):(z.uCenter+legSpan-tLeg*legSpan);
+          outSu=triRightLeg?(uC-tLeg*legSpan):(uC+legSpan-tLeg*legSpan);
         }
       }
     };
@@ -1226,14 +1270,16 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
 
       if(isArmTri){
         const auto& az=armZones[armSide];
-        suMin=az.su0; suMax=az.su1; svMin=az.sv0; svMax=az.sv1;
+        suMin=isFullCanvas?0.02f:az.su0; suMax=isFullCanvas?0.98f:az.su1;
+        svMin=isFullCanvas?(armSide==0?0.04f:0.52f):az.sv0;
+        svMax=isFullCanvas?(armSide==0?0.48f:0.96f):az.sv1;
         wrapArmV=true;
         const float invArmLen=1.0f/std::max(0.05f*S,armMaxR[armSide]-armStart);
         float tWrap[3]{};
         for(int k=0;k<3;++k){
           const float r=std::fabs(tri.v[k].x*xRightSign);
           const float tAlong=std::clamp((r-armStart)*invArmLen,0.f,1.f);
-          suV[k]=az.su0+tAlong*(az.su1-az.su0);
+          suV[k]=suMin+tAlong*(suMax-suMin);
           const float dh=(getH(tri.v[k])-hWomb)*upSign-sampleArmSlice(armSide,armMidH[armSide],r);
           const float dd=getD(tri.v[k])*frontSign-sampleArmSlice(armSide,armMidD[armSide],r);
           tWrap[k]=(std::atan2(dh,dd)+kPi)/(2.0f*kPi);
@@ -1251,9 +1297,9 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
         const bool isLegTri=(cy<dyCrotch);
         const bool triRightLeg=(cx>=0.f);
         const auto& z=zones[triFront?0:1];
-        suMin=std::max(0.0f,z.uCenter-z.hwHip);
-        suMax=std::min(0.60f,z.uCenter+z.hwHip);
-        svMin=z.svTop; svMax=z.svBot;
+        suMin=isFullCanvas?(triFront?0.03f:0.49f):std::max(0.0f,z.uCenter-z.hwHip);
+        suMax=isFullCanvas?(triFront?0.51f:0.97f):std::min(0.60f,z.uCenter+z.hwHip);
+        svMin=isFullCanvas?0.02f:z.svTop; svMax=isFullCanvas?0.98f:z.svBot;
         for(int k=0;k<3;++k){
           calcOrthoCoord(tri.v[k],z,isLegTri,triRightLeg,suV[k],svV[k]);
         }
@@ -1360,7 +1406,8 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
     std::filesystem::path cacheDir=pluginDir/L".eff-cache";
     std::error_code ec;
     std::filesystem::create_directories(cacheDir,ec);
-    const std::string prefix=std::string(isMilk?"milk_3d_":"graffiti_3d_")+safeChar+"_";
+    const char* kindPfx=(bakeKind==1)?"milk_3d_":((bakeKind==2)?"custom_3d_":"graffiti_3d_");
+    const std::string prefix=std::string(kindPfx)+safeChar+"_";
     for(const auto& ent:std::filesystem::directory_iterator(cacheDir,ec)){
       if(ent.is_regular_file(ec)){
         const std::string fn=ent.path().filename().string();
@@ -2030,18 +2077,19 @@ void Frame() noexcept {
             const double avgGrad=(effDuPerCm>1e-4&&dvPerCm>1e-4)?(0.5*(effDuPerCm+dvPerCm)):gradRef;
             const char* slotTag="Tattoo";
             float appliedScale=outScale;
-            if(targetSlot==1||targetSlot==2){
+            if(targetSlot==1||targetSlot==2||targetSlot==3){
               bool baked3dOk=false;
               size_t bakedPxCount=0;
-              if((targetSlot==1||targetSlot==2)&&bestTris.size()>=50){
-                const bool isMilk=(targetSlot==1);
+              if(bestTris.size()>=50&&(targetSlot!=3||!dstProf.quick.bodyCustomTex.empty())){
+                const int bKind=(targetSlot==1)?1:((targetSlot==3)?2:0);
                 std::string outPathUtf8;
                 const std::string safeChar=targetChar.empty()?(matchedChar.empty()?"global":matchedChar):targetChar;
-                if(Bake3DBodyGraffitiPng(isMilk,bestVerts,bestTris,panel.globalMaterials.configPath.parent_path(),
+                if(Bake3DBodyGraffitiPng(bKind,dstProf.quick.bodyMilkDensity,dstProf.quick.bodyCustomTex,
+                                         bestVerts,bestTris,panel.globalMaterials.configPath.parent_path(),
                                          safeChar,matchedChar,matchedMesh,
                                          zUp,upSign,frontSign,hWomb,effSpan,isMirroredUV,aU,
                                          outPathUtf8,bakedPxCount)){
-                  auto& dstLayer=isMilk?dstProf.quick.bodyMilk:dstProf.quick.bodyGraffiti;
+                  auto& dstLayer=(targetSlot==1)?dstProf.quick.bodyMilk:((targetSlot==3)?dstProf.quick.bodyCustom:dstProf.quick.bodyGraffiti);
                   dstLayer.bakedTex=outPathUtf8;
                   dstLayer.scale=1.0f;
                   dstLayer.offsetX=0.0f;
@@ -2050,44 +2098,46 @@ void Frame() noexcept {
                   dstLayer.flipY=false;
                   dstLayer.tile=false;
                   dstLayer.autoAligned=true;
-                  slotTag=isMilk?"Milk-3D":"Graffiti-3D";
+                  slotTag=(targetSlot==1)?"Milk-3D":((targetSlot==3)?"Custom-3D":"Graffiti-3D");
                   appliedScale=1.0f;
                   baked3dOk=true;
                 }
               }
               if(!baked3dOk){
-                // BodyMilk & fallback BodyGraffiti: full-body UV overlay anchored at belly
-                constexpr float kSrcBellyU=0.160f;
-                constexpr float kSrcBellyV=0.330f;
-                constexpr double kSrcUvPerCm=0.0075;
-                slotTag=(targetSlot==1)?"Milk":"Graffiti";
-                const bool isNonStandardUV=isMirroredUV||(std::fabs(uCenter-kSrcBellyU)>0.20f);
-                appliedScale=isNonStandardUV?0.60f:((avgGrad>1e-4)?std::clamp(float(avgGrad/kSrcUvPerCm),0.95f,1.45f):1.0f);
-                const float fullOX=std::clamp(uCenter-0.5f-(kSrcBellyU-0.5f)*appliedScale,-0.50f,0.50f);
-                const float fullOY=std::clamp(
-                    outFlipY?(vCenter-0.5f-(kSrcBellyV-0.5f)*appliedScale)
-                            :(vCenter-0.5f+(kSrcBellyV-0.5f)*appliedScale),
-                    -0.50f,0.50f);
-                auto& dstLayer=(targetSlot==1)?dstProf.quick.bodyMilk:dstProf.quick.bodyGraffiti;
-                dstLayer.bakedTex.clear();
-                dstLayer.offsetX=fullOX;
-                dstLayer.offsetY=fullOY;
-                dstLayer.scale=appliedScale;
-                dstLayer.flipY=outFlipY;
-                dstLayer.rotate=0.f;
-                dstLayer.tile=true;
-                dstLayer.autoAligned=true;
+                if(targetSlot==3){
+                  slotTag="Custom";
+                  appliedScale=(gradRef>1e-4)?std::clamp(float(gradRef*18.0),0.10f,1.00f):0.25f;
+                  dstProf.quick.bodyCustom.bakedTex.clear();
+                  dstProf.quick.bodyCustom.offsetX=outOX;
+                  dstProf.quick.bodyCustom.offsetY=outOY;
+                  dstProf.quick.bodyCustom.scale=appliedScale;
+                  dstProf.quick.bodyCustom.flipY=outFlipY;
+                  dstProf.quick.bodyCustom.rotate=0.f;
+                  dstProf.quick.bodyCustom.tile=false;
+                  dstProf.quick.bodyCustom.autoAligned=true;
+                }else{
+                  constexpr float kSrcBellyU=0.160f;
+                  constexpr float kSrcBellyV=0.330f;
+                  constexpr double kSrcUvPerCm=0.0075;
+                  slotTag=(targetSlot==1)?"Milk":"Graffiti";
+                  const bool isNonStandardUV=isMirroredUV||(std::fabs(uCenter-kSrcBellyU)>0.20f);
+                  appliedScale=isNonStandardUV?0.60f:((avgGrad>1e-4)?std::clamp(float(avgGrad/kSrcUvPerCm),0.95f,1.45f):1.0f);
+                  const float fullOX=std::clamp(uCenter-0.5f-(kSrcBellyU-0.5f)*appliedScale,-0.50f,0.50f);
+                  const float fullOY=std::clamp(
+                      outFlipY?(vCenter-0.5f-(kSrcBellyV-0.5f)*appliedScale)
+                              :(vCenter-0.5f+(kSrcBellyV-0.5f)*appliedScale),
+                      -0.50f,0.50f);
+                  auto& dstLayer=(targetSlot==1)?dstProf.quick.bodyMilk:dstProf.quick.bodyGraffiti;
+                  dstLayer.bakedTex.clear();
+                  dstLayer.offsetX=fullOX;
+                  dstLayer.offsetY=fullOY;
+                  dstLayer.scale=appliedScale;
+                  dstLayer.flipY=outFlipY;
+                  dstLayer.rotate=0.f;
+                  dstLayer.tile=true;
+                  dstLayer.autoAligned=true;
+                }
               }
-            }else if(targetSlot==3){
-              slotTag="Custom";
-              appliedScale=(gradRef>1e-4)?std::clamp(float(gradRef*18.0),0.10f,1.00f):0.25f;
-              dstProf.quick.bodyCustom.offsetX=outOX;
-              dstProf.quick.bodyCustom.offsetY=outOY;
-              dstProf.quick.bodyCustom.scale=appliedScale;
-              dstProf.quick.bodyCustom.flipY=outFlipY;
-              dstProf.quick.bodyCustom.rotate=0.f;
-              dstProf.quick.bodyCustom.tile=false;
-              dstProf.quick.bodyCustom.autoAligned=true;
             }else{
               dstProf.quick.glowOffsetX=outOX;
               dstProf.quick.glowOffsetY=outOY;

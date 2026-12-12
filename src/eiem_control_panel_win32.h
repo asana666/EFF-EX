@@ -2717,7 +2717,9 @@ class Window {
               ?Localized(u8"一键 3D 网格自动贴合全身涂鸦","Auto-Align Body Graffiti (3D Bake)")
               :((alignSlot==1)
                 ?Localized(u8"一键 3D 网格自动贴合全身牛奶","Auto-Align Body Milk (3D Bake)")
-                :Localized(u8"一键自动对准小腹 (3D 网格)","Auto-Align Belly (3D Mesh)"));
+                :((alignSlot==3)
+                  ?Localized(u8"一键 3D 网格自动贴合全身自订","Auto-Align Body Custom (3D Bake)")
+                  :Localized(u8"一键自动对准小腹 (3D 网格)","Auto-Align Belly (3D Mesh)")));
           if(ImGui::Button(btnLabel)){
             store.globalMaterials.RequestAutoAlignBelly(selectedMatTarget,alignSlot);
           }
@@ -2752,6 +2754,26 @@ class Window {
         if(ImGui::Checkbox(Localized(u8"启用身体牛奶叠图###body-milk-en","Enable Body Milk Overlay###body-milk-en"),&q.bodyMilk.enabled)){changed=true;if(q.bodyMilk.enabled&&!q.bodyMilk.autoAligned&&std::fabs(q.bodyMilk.offsetX)<1e-4f&&std::fabs(q.bodyMilk.offsetY)<1e-4f)firstEnableAlignSlot=1;}
         if(q.bodyMilk.enabled){
           ImGui::Indent(12.f);
+          ImGui::TextUnformatted(Localized(u8"牛奶浓度：","Milk Density:"));
+          const char* denLabels[3]={
+            Localized(u8"轻度 (12%)###bm-den0","Light (12%)###bm-den0"),
+            Localized(u8"中度 (43%)###bm-den1","Medium (43%)###bm-den1"),
+            Localized(u8"重度 (93%)###bm-den2","Heavy (93%)###bm-den2")
+          };
+          for(int d=0;d<3;++d){
+            ImGui::SameLine();
+            const bool active=(q.bodyMilkDensity==d);
+            if(active)ImGui::PushStyleColor(ImGuiCol_Button,{0.24f,0.62f,0.48f,1.f});
+            if(ImGui::SmallButton(denLabels[d])&&q.bodyMilkDensity!=d){
+              q.bodyMilkDensity=d;
+              changed=true;
+              if(q.bodyMilk.autoAligned||!q.bodyMilk.bakedTex.empty()){
+                q.bodyMilk.bakedTex.clear();
+                firstEnableAlignSlot=1;
+              }
+            }
+            if(active)ImGui::PopStyleColor();
+          }
           drawBodyLayerControls("body-milk",q.bodyMilk,1);
           ImGui::Unindent(12.f);
         }
@@ -2768,7 +2790,7 @@ class Window {
           std::strncpy(btexBuf,q.bodyCustomTex.c_str(),sizeof(btexBuf)-1);
           ImGui::SetNextItemWidth(-120.f);
           if(ImGui::InputTextWithHint("##body-cust-tex",Localized(u8"选择本地透明 .png 或 .dds 贴图","Select local transparent .png or .dds"),btexBuf,sizeof(btexBuf))){
-            q.bodyCustomTex=btexBuf;changed=true;
+            q.bodyCustomTex=btexBuf;q.bodyCustom.bakedTex.clear();q.bodyCustom.autoAligned=false;changed=true;
           }
           ImGui::SameLine();
           if(ImGui::Button(Localized(u8"浏览...###body-cust-browse","Browse...###body-cust-browse"))){
@@ -2785,13 +2807,13 @@ class Window {
               if(ulen>1){
                 std::string u8(size_t(ulen-1),'\0');
                 WideCharToMultiByte(CP_UTF8,0,fileBuf,-1,u8.data(),ulen,nullptr,nullptr);
-                q.bodyCustomTex=std::move(u8);changed=true;
+                q.bodyCustomTex=std::move(u8);q.bodyCustom.bakedTex.clear();q.bodyCustom.autoAligned=false;changed=true;
               }
             }
           }
           ImGui::SameLine();
           if(ImGui::SmallButton(Localized(u8"清空###body-cust-clr","Clear###body-cust-clr"))){
-            q.bodyCustomTex.clear();changed=true;
+            q.bodyCustomTex.clear();q.bodyCustom.bakedTex.clear();q.bodyCustom.autoAligned=false;changed=true;
           }
           drawBodyLayerControls("body-cust",q.bodyCustom,3);
           ImGui::Unindent(12.f);

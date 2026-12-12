@@ -1304,7 +1304,8 @@ inline const Cached3DBellyMap* Load3DBellyMap(const std::string& pathUtf8) noexc
   }
 }
 
-inline bool Sample3DBellyCoord(const Cached3DBellyMap* m, float u, float v, float& outBx, float& outBy) noexcept {
+inline bool Sample3DBellyCoord(const Cached3DBellyMap* m, float u, float v, float& outBx, float& outBy,
+                               float* outGradX = nullptr, float* outGradY = nullptr) noexcept {
   const float fx = std::clamp(u * float(m->w) - 0.5f, 0.f, float(m->w - 1));
   const float fy = std::clamp(v * float(m->h) - 0.5f, 0.f, float(m->h - 1));
   const int x0 = int(fx), y0 = int(fy);
@@ -1348,6 +1349,23 @@ inline bool Sample3DBellyCoord(const Cached3DBellyMap* m, float u, float v, floa
     outBx = rx; outBy = ry;
   } else {
     outBx = sumX / sumW; outBy = sumY / sumW;
+  }
+  if (outGradX || outGradY) {
+    bool allContinuous = true;
+    for (int k = 0; k < 4; ++k) {
+      if (!ok[k] || std::fabs(bx[k] - rx) > 0.35f || std::fabs(by[k] - ry) > 0.35f) { allContinuous = false; break; }
+    }
+    if (allContinuous) {
+      const float dbxX = (bx[1] - bx[0]) * (1.f - ty) + (bx[3] - bx[2]) * ty;
+      const float dbyX = (by[1] - by[0]) * (1.f - ty) + (by[3] - by[2]) * ty;
+      const float dbxY = (bx[2] - bx[0]) * (1.f - tx) + (bx[3] - bx[1]) * tx;
+      const float dbyY = (by[2] - by[0]) * (1.f - tx) + (by[3] - by[1]) * tx;
+      if (outGradX) *outGradX = std::hypot(dbxX, dbyX);
+      if (outGradY) *outGradY = std::hypot(dbxY, dbyY);
+    } else {
+      if (outGradX) *outGradX = 0.f;
+      if (outGradY) *outGradY = 0.f;
+    }
   }
   return true;
 }
@@ -1501,11 +1519,14 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
       const float dy2d = (float(y) + 0.5f) * invCh2 - 1.f - effOy * 2.f;
       for (int x = minX; x <= maxX; ++x) {
         float dx, dy;
+        float pxStepX = stepX, pxStepY = stepY;
         if (map3d) {
-          float bx, by;
-          if (!Sample3DBellyCoord(map3d, (float(x) + 0.5f) * invCw, vUv, bx, by)) continue;
+          float bx, by, gx = 0.f, gy = 0.f;
+          if (!Sample3DBellyCoord(map3d, (float(x) + 0.5f) * invCw, vUv, bx, by, &gx, &gy)) continue;
           dx = bx - ox * 3.0f;
           dy = by - effOy * 5.0f;
+          if (gx > 1e-4f) pxStepX = 0.5f * gx * (float(map3d->w) * invCw) * float(sw) * invScaleX;
+          if (gy > 1e-4f) pxStepY = 0.5f * gy * (float(map3d->h) * invCh) * float(sw) * invScaleY;
         } else {
           dx = (float(x) + 0.5f) * invCw2 - 1.f - ox * 2.f;
           dy = dy2d;
@@ -1516,13 +1537,17 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
         const float sv = 0.5f - (flipY ? -ry : ry) * srcAsp * 0.5f;
         if (su < 0.f || su > 1.f || sv < 0.f || sv > 1.f) continue;
         float pr, pg, pb, a;
-        if (!SampleGlowSourceHQ(src, su, sv, stepX, stepY, pr, pg, pb, a)) continue;
-        if (glowEmitMode && a < 0.04f) continue;
-        const float invA = 1.f / a;
-        // In Glow mode, darken _BaseMap under the tattoo to deep obsidian ink (canceling sunlit skin like RabbitFX override)
-        const float hr = glowEmitMode ? 0.015f : std::min(pr * invA * tr, 1.f);
-        const float hg = glowEmitMode ? 0.004f : std::min(pg * invA * tg, 1.f);
-        const float hb = glowEmitMode ? 0.025f : std::min(pb * invA * tb, 1.f);
+        if (!SampleGlowSourceHQ(src, su, sv, pxStepX, pxStepY, pr, pg, pb, a)) continue;
+        if (glowEmitMode) {
+          if (a < 0.06f) continue;
+          // Smooth quadratic falloff keeps 4K undercoat strictly inside crisp 8K neon edges without harsh black wings
+          a = a * a * 0.80f;
+        }
+        const float invA = 1.f / std::max(a, 1e-4f);
+        // In Glow mode, darken _BaseMap under the tattoo to deep obsidian-orchid ink (canceling sunlit skin without black fringe)
+        const float hr = glowEmitMode ? 0.07f : std::min(pr * invA * tr, 1.f);
+        const float hg = glowEmitMode ? 0.015f : std::min(pg * invA * tg, 1.f);
+        const float hb = glowEmitMode ? 0.10f : std::min(pb * invA * tb, 1.f);
         const size_t di = (size_t(y) * size_t(cw) + size_t(x)) * 4;
         ++paintedPx;
         if (baseRgba && di + 3 < baseRgba->size()) {
@@ -1653,11 +1678,14 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
       const float dy2d=vUv*2.f-1.f-effOy*2.f;
       for(int px=minX;px<=maxX;++px){
         float dx,dy;
+        float pxStepX=stepX,pxStepY=stepY;
         if(map3d){
-          float bx,by;
-          if(!Sample3DBellyCoord(map3d,(float(px)+0.5f)*invC,vUv,bx,by))continue;
+          float bx,by,gx=0.f,gy=0.f;
+          if(!Sample3DBellyCoord(map3d,(float(px)+0.5f)*invC,vUv,bx,by,&gx,&gy))continue;
           dx=bx-ox*3.0f;
           dy=by-effOy*5.0f;
+          if(gx>1e-4f)pxStepX=0.5f*gx*(float(map3d->w)*invC)*float(src->w)*invScaleX;
+          if(gy>1e-4f)pxStepY=0.5f*gy*(float(map3d->h)*invC)*float(src->w)*invScaleY;
         }else{
           dx=(float(px)+0.5f)*invC*2.f-1.f-ox*2.f;
           dy=dy2d;
@@ -1668,7 +1696,7 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
         const float sv=0.5f-(flipY?-ry:ry)*srcAsp*0.5f;
         if(su<0.f||su>1.f||sv<0.f||sv>1.f)continue;
         float pr,pg,pb,a;
-        if(!SampleGlowSourceHQ(src,su,sv,stepX,stepY,pr,pg,pb,a))continue;
+        if(!SampleGlowSourceHQ(src,su,sv,pxStepX,pxStepY,pr,pg,pb,a))continue;
         const size_t di=(size_t(py)*size_t(kCanvas)+size_t(px))*4;
         // Alpha-weighted premultiplied RGB on pure black canvas (zero black-halo edge darkening)
         rgba[di+0]=static_cast<unsigned char>(std::lround(std::clamp(pr,0.f,1.f)*255.f));
@@ -1907,13 +1935,15 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
       void* relArgs[]={rt};Call(compositeApi.rtReleaseTemp,nullptr,relArgs);
       return nullptr;
     }
-    int fmt=4,mips=1; // RGBA32, 1 mip
+    const int kBaseMips=(cw>=256&&ch>=256)?4:1;
+    int fmt=4,mips=kBaseMips; // RGBA32 with 4-level mipmaps for alias-free oblique angles
     unsigned char linear=0,uninit=0;
     if(api.textureCtor6){
       void* a[]={&cw,&ch,&fmt,&mips,&linear,&uninit};
       Call(api.textureCtor6,tex.Get(),a);
     }else{
-      void* a[]={&cw,&ch,&fmt,&mips,&linear};
+      int mipBool=(kBaseMips>1)?1:0;
+      void* a[]={&cw,&ch,&fmt,&mipBool,&linear};
       Call(api.textureCtor,tex.Get(),a);
     }
     struct UnityRect { float x,y,w,h; } rect{0.f,0.f,float(cw),float(ch)};
@@ -2256,13 +2286,23 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
       void* a[]={name.Get()};
       Call(api.textureName,tex.Get(),a);
     }
+    if(kBaseMips>1){
+      size_t totalMipBytes=0;
+      int mw=cw,mh=ch;
+      for(int m=0;m<kBaseMips;++m){
+        totalMipBytes+=size_t(mw)*size_t(mh)*4;
+        mw=std::max(1,mw/2);
+        mh=std::max(1,mh/2);
+      }
+      if(rgba.size()<totalMipBytes)rgba.resize(totalMipBytes,0);
+    }
     void* ptr=rgba.data();
     int sz=int(rgba.size());
     void* loadArgs[]={&ptr,&sz};
     Call(api.textureRaw,tex.Get(),loadArgs);
-    if(api.textureFilter){int flt=1;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
+    if(api.textureFilter){int flt=(kBaseMips>1)?2:1;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
     if(api.textureWrap){int wr=1;void* a[]={&wr};Call(api.textureWrap,tex.Get(),a);}
-    unsigned char recalc=0,discardCpu=1;
+    unsigned char recalc=(kBaseMips>1)?1:0,discardCpu=1;
     void* applyArgs[]={&recalc,&discardCpu};
     Call(api.textureApply,tex.Get(),applyArgs);
 
@@ -3242,32 +3282,46 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     (void)exportBridge;
 
     // Create a clean Texture2D for LoadRawTextureData + Apply so ReadPixels state cannot interfere
+    const int kBaseMips=(cw>=256&&ch>=256)?4:1;
+    int activeMips=1;
     auto outTex=Ref::Make(il2cpp_object_new(api.textureClass),false);
     if(outTex.Get()){
-      int ofmt=4,omips=1;
+      int ofmt=4,omips=kBaseMips;
       unsigned char olin=isBodyWetSpec?1:0,ouninit=0;
       if(api.textureCtor6){
         void* a[]={&cw,&ch,&ofmt,&omips,&olin,&ouninit};
         Call(api.textureCtor6,outTex.Get(),a);
       }else{
-        void* a[]={&cw,&ch,&ofmt,&omips,&olin};
+        int mipBool=(kBaseMips>1)?1:0;
+        void* a[]={&cw,&ch,&ofmt,&mipBool,&olin};
         Call(api.textureCtor,outTex.Get(),a);
       }
       if(tex.Get()&&api.objectDestroy){try{void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}}
       tex=std::move(outTex);
+      activeMips=kBaseMips;
     }
     if(api.textureName){
       auto name=Ref::Make(il2cpp_string_new("EFF_FaceOverlayBaseMap"),false);
       void* a[]={name.Get()};
       Call(api.textureName,tex.Get(),a);
     }
+    if(activeMips>1){
+      size_t totalMipBytes=0;
+      int mw=cw,mh=ch;
+      for(int m=0;m<activeMips;++m){
+        totalMipBytes+=size_t(mw)*size_t(mh)*4;
+        mw=std::max(1,mw/2);
+        mh=std::max(1,mh/2);
+      }
+      if(rgba.size()<totalMipBytes)rgba.resize(totalMipBytes,0);
+    }
     void* ptr=rgba.data();
     int sz=int(rgba.size());
     void* loadArgs[]={&ptr,&sz};
     Call(api.textureRaw,tex.Get(),loadArgs);
-    if(api.textureFilter){int flt=1;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
+    if(api.textureFilter){int flt=(activeMips>1)?2:1;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
     if(api.textureWrap){int wr=1;void* a[]={&wr};Call(api.textureWrap,tex.Get(),a);}
-    unsigned char recalc=0,discardCpu=1;
+    unsigned char recalc=(activeMips>1)?1:0,discardCpu=1;
     void* applyArgs[]={&recalc,&discardCpu};
     Call(api.textureApply,tex.Get(),applyArgs);
 
@@ -3337,9 +3391,9 @@ const FullResourceReload::Lease* RequestDissolveTexture(const std::string& path)
     if(!inUse&&v.lastUsed<oldestTs){oldestTs=v.lastUsed;oldestKey=k;}
    }
   }
-  if(glowCount>=24&&!oldestKey.empty()){
+  if(glowCount>=6&&!oldestKey.empty()){
    auto oit=dissolveTextures.find(oldestKey);
-   if(oit!=dissolveTextures.end()){
+   if(oit!=dissolveTextures.end()&&(now-oit->second.lastUsed>3000)){
     if(oit->second.lease.source.Get()&&RuntimeShapes::Alive(oit->second.lease.source.Get())&&api.objectDestroy){
      try{void* d[]={oit->second.lease.source.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
     }
@@ -3387,7 +3441,22 @@ void UpdateDissolveTextures(){
    if(lease.done)
     Log("[LUA-DISSOLVE-TEXTURE] path=%s ready=%d stale=%d",it->first.c_str(),int(bool(lease.source.Get())),int(stale));
   }
-  if(lease.done&&(stale||!lease.source.Get()||now-it->second.lastUsed>30000)){
+  bool usedByActiveOverride=false;
+  if(it->second.isLocal&&!RuntimeControls::panel.modsHidden){
+   for(const auto& r:RuntimeControls::materialOverrides){
+    if(r.texturePath==it->first){usedByActiveOverride=true;break;}
+   }
+  }
+  if(usedByActiveOverride&&lease.source.Get()&&RuntimeShapes::Alive(lease.source.Get())){
+   it->second.lastUsed=now;
+   it->second.revision=RuntimeControls::revision;
+   ++it;
+   continue;
+  }
+  const bool retireNow=it->second.isLocal
+    ?(lease.done&&(!lease.source.Get()||(!usedByActiveOverride&&(RuntimeControls::panel.modsHidden||now-it->second.lastUsed>15000))))
+    :(lease.done&&(stale||!lease.source.Get()||now-it->second.lastUsed>30000));
+  if(retireNow){
    auto retired=dissolveTextures.extract(it++);
    if(retired.mapped().isLocal){
     if(retired.mapped().lease.source.Get()&&api.objectDestroy)try{

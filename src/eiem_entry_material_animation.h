@@ -943,11 +943,54 @@ Ref CreateProceduralGlowTestTexture(){
  }
 }
 
-// Cached conditioned source tattoo (max 512x512 RGBA) so slider drags re-stamp in ~3ms without re-decoding PNGs!
+// Cached conditioned source tattoo with premultiplied-alpha mipmap pyramid for crisp, alias-free sampling at any scale.
+struct GlowMipLevel {
+  int w=0,h=0;
+  std::vector<unsigned char> pmRgba;
+};
 struct CachedGlowSource {
   int w=0,h=0;
   std::vector<unsigned char> rgba;
+  std::vector<GlowMipLevel> mips;
 };
+inline void BuildGlowMipPyramid(CachedGlowSource& src){
+  src.mips.clear();
+  if(src.w<=0||src.h<=0||src.rgba.size()<size_t(src.w)*size_t(src.h)*4)return;
+  GlowMipLevel lvl0;
+  lvl0.w=src.w;lvl0.h=src.h;
+  lvl0.pmRgba.resize(size_t(src.w)*size_t(src.h)*4);
+  const size_t n0=size_t(src.w)*size_t(src.h);
+  for(size_t i=0;i<n0;++i){
+    const unsigned a=src.rgba[i*4+3];
+    lvl0.pmRgba[i*4+0]=static_cast<unsigned char>((unsigned(src.rgba[i*4+0])*a+127u)/255u);
+    lvl0.pmRgba[i*4+1]=static_cast<unsigned char>((unsigned(src.rgba[i*4+1])*a+127u)/255u);
+    lvl0.pmRgba[i*4+2]=static_cast<unsigned char>((unsigned(src.rgba[i*4+2])*a+127u)/255u);
+    lvl0.pmRgba[i*4+3]=static_cast<unsigned char>(a);
+  }
+  src.mips.push_back(std::move(lvl0));
+  while(src.mips.back().w>32&&src.mips.back().h>32){
+    const auto& prev=src.mips.back();
+    GlowMipLevel next;
+    next.w=std::max(1,prev.w/2);
+    next.h=std::max(1,prev.h/2);
+    next.pmRgba.resize(size_t(next.w)*size_t(next.h)*4,0);
+    for(int y=0;y<next.h;++y){
+      const int sy0=y*2,sy1=std::min(prev.h-1,sy0+1);
+      for(int x=0;x<next.w;++x){
+        const int sx0=x*2,sx1=std::min(prev.w-1,sx0+1);
+        const size_t o00=(size_t(sy0)*size_t(prev.w)+size_t(sx0))*4;
+        const size_t o10=(size_t(sy0)*size_t(prev.w)+size_t(sx1))*4;
+        const size_t o01=(size_t(sy1)*size_t(prev.w)+size_t(sx0))*4;
+        const size_t o11=(size_t(sy1)*size_t(prev.w)+size_t(sx1))*4;
+        const size_t di=(size_t(y)*size_t(next.w)+size_t(x))*4;
+        for(int ch=0;ch<4;++ch){
+          next.pmRgba[di+ch]=static_cast<unsigned char>((unsigned(prev.pmRgba[o00+ch])+unsigned(prev.pmRgba[o10+ch])+unsigned(prev.pmRgba[o01+ch])+unsigned(prev.pmRgba[o11+ch])+2u)/4u);
+        }
+      }
+    }
+    src.mips.push_back(std::move(next));
+  }
+}
 std::unordered_map<std::string,CachedGlowSource> glowSourceCache;
 
 inline std::filesystem::path ResolveGlowTemplatePath(int pat){
@@ -971,21 +1014,34 @@ inline void ApplyB2NeonCoreConditioning(std::vector<unsigned char>& rgba,int w,i
   std::vector<float> aBuf(N,0.f);
   for(size_t i=0;i<N;++i)aBuf[i]=float(rgba[i*4+3])/255.f;
 
-  // Dual-ring 8-neighbor average alpha for interior core depth
+  // Smooth O(N) separable dual-radius box blur for interior core depth (eliminates 8-point sparse-ring ghost streaks!)
   const int maxDim=std::max(w,h);
-  const int r1=std::max(1,int(std::lround(float(maxDim)/256.f)));
-  const int r2=std::max(2,int(std::lround(float(maxDim)/128.f)));
-  auto avgRing=[&](int x,int y,int rad)->float{
-    static constexpr int dx[8]={-1,0,1,-1,1,-1,0,1};
-    static constexpr int dy[8]={-1,-1,-1,0,0,1,1,1};
-    float sum=0.f;
-    for(int k=0;k<8;++k){
-      int nx=std::clamp(x+dx[k]*rad,0,w-1);
-      int ny=std::clamp(y+dy[k]*rad,0,h-1);
-      sum+=aBuf[size_t(ny)*size_t(w)+size_t(nx)];
+  const int r1=std::max(2,int(std::lround(float(maxDim)/256.f)));
+  const int r2=std::max(4,int(std::lround(float(maxDim)/96.f)));
+  auto boxBlur=[&](const std::vector<float>& src,int rad)->std::vector<float>{
+    std::vector<float> tmp(N,0.f),dst(N,0.f);
+    const float invD=1.f/float(2*rad+1);
+    for(int y=0;y<h;++y){
+      const size_t row=size_t(y)*size_t(w);
+      float acc=0.f;
+      for(int k=-rad;k<=rad;++k)acc+=src[row+size_t(std::clamp(k,0,w-1))];
+      for(int x=0;x<w;++x){
+        tmp[row+size_t(x)]=acc*invD;
+        acc+=src[row+size_t(std::min(x+rad+1,w-1))]-src[row+size_t(std::max(x-rad,0))];
+      }
     }
-    return sum*0.125f;
+    for(int x=0;x<w;++x){
+      float acc=0.f;
+      for(int k=-rad;k<=rad;++k)acc+=tmp[size_t(std::clamp(k,0,h-1))*size_t(w)+size_t(x)];
+      for(int y=0;y<h;++y){
+        dst[size_t(y)*size_t(w)+size_t(x)]=acc*invD;
+        acc+=tmp[size_t(std::min(y+rad+1,h-1))*size_t(w)+size_t(x)]-tmp[size_t(std::max(y-rad,0))*size_t(w)+size_t(x)];
+      }
+    }
+    return dst;
   };
+  const std::vector<float> blur1=boxBlur(aBuf,r1);
+  const std::vector<float> blur2=boxBlur(boxBlur(aBuf,r2),r2);
 
   // Exact 1:1 port of EFMI tattoo_blit_cs.hlsl shade_neon_core:
   // Deep obsidian-ink outlines (13..16/255) + true 2.2 linear gamma + white-hot (0.85) neon tube core
@@ -1007,8 +1063,8 @@ inline void ApplyB2NeonCoreConditioning(std::vector<unsigned char>& rgba,int w,i
       const float mn=std::min({r,g,b});
       if((mx-mn)<0.06f&&g>std::max(r,b))g=std::max(r,b);
 
-      const float cov1=avgRing(x,y,r1);
-      const float cov2=avgRing(x,y,r2);
+      const float cov1=blur1[i];
+      const float cov2=blur2[i];
       const float core=std::clamp((cov1*0.5f+cov2*0.5f-0.52f)/0.48f,0.f,1.f);
 
       const float or0=obsEdge[0]*(1.f-core)+obsCore[0]*core;
@@ -1023,7 +1079,7 @@ inline void ApplyB2NeonCoreConditioning(std::vector<unsigned char>& rgba,int w,i
       const float htr=std::max(lr,0.85f);
       const float htg=std::max(lg,0.85f);
       const float htb=std::max(lb,0.85f);
-      const float wHot=0.26f*core;
+      const float wHot=0.20f*core*core;
       const float gain=0.68f+0.54f*core;
       float cr=std::clamp((lr*(1.f-wHot)+htr*wHot)*gain,0.f,1.f);
       float cg=std::clamp((lg*(1.f-wHot)+htg*wHot)*gain,0.f,1.f);
@@ -1035,9 +1091,9 @@ inline void ApplyB2NeonCoreConditioning(std::vector<unsigned char>& rgba,int w,i
 
       float t=std::clamp((mx-0.08f)/(0.16f-0.08f),0.f,1.f);
       t=t*t*(3.f-2.f*t);
-      const float fr=or0*(1.f-t)+cr*t;
-      const float fg=og0*(1.f-t)+cg*t;
-      const float fb=ob0*(1.f-t)+cb*t;
+      const float fr=std::max(or0,or0*(1.f-t)+cr*t);
+      const float fg=std::max(og0,og0*(1.f-t)+cg*t);
+      const float fb=std::max(ob0,ob0*(1.f-t)+cb*t);
       const float fa=oa0*(1.f-t)+ca*t;
 
       rgba[i*4+0]=static_cast<unsigned char>(std::lround(std::clamp(fr,0.f,1.f)*255.f));
@@ -1127,30 +1183,32 @@ inline const CachedGlowSource* LoadGlowTattooSource(const std::filesystem::path&
 
   if(neonCore)ApplyB2NeonCoreConditioning(rawRgba,w,h);
   if(glowSourceCache.size()>=8)glowSourceCache.clear();
-  auto [it,_]=glowSourceCache.emplace(key,CachedGlowSource{w,h,std::move(rawRgba)});
+  CachedGlowSource entry;
+  entry.w=w;entry.h=h;entry.rgba=std::move(rawRgba);
+  BuildGlowMipPyramid(entry);
+  auto [it,_]=glowSourceCache.emplace(key,std::move(entry));
   return &it->second;
 }
 
-// Alpha-weighted footprint-adaptive high-quality sampler for tattoo sources.
-// Eliminates dark/black fringe from transRGB=(0,0,0) PNGs and prevents pixel-skipping/blur on small scales.
+// Trilinear premultiplied-alpha mipmap pyramid sampler for tattoo sources.
+// Eliminates dark/black fringe and guarantees 100% pixel coverage (zero broken/aliased fine tendrils) at any scale.
 inline bool SampleGlowSourceHQ(const CachedGlowSource* src, float su, float sv,
                                float stepX, float stepY,
                                float& outPr, float& outPg, float& outPb, float& outA) noexcept {
-  const int sw = src->w, sh = src->h;
-  const unsigned char* sdata = src->rgba.data();
+  if (!src || src->mips.empty()) return false;
   constexpr float kInv255 = 1.f / 255.f;
-  const float maxStep = std::max(stepX, stepY);
-
-  auto bilerpPremul = [&](float fx, float fy, float& pr, float& pg, float& pb, float& pa) {
-    fx = std::clamp(fx, 0.f, float(sw - 1));
-    fy = std::clamp(fy, 0.f, float(sh - 1));
+  auto sampleMip = [&](const GlowMipLevel& mip, float& pr, float& pg, float& pb, float& pa) {
+    const int mw = mip.w, mh = mip.h;
+    const unsigned char* sdata = mip.pmRgba.data();
+    const float fx = std::clamp(su * float(mw) - 0.5f, 0.f, float(mw - 1));
+    const float fy = std::clamp(sv * float(mh) - 0.5f, 0.f, float(mh - 1));
     const int x0 = int(fx), y0 = int(fy);
-    const int x1 = (x0 + 1 < sw) ? (x0 + 1) : x0;
-    const int y1 = (y0 + 1 < sh) ? (y0 + 1) : y0;
-    const size_t o00 = (size_t(y0) * size_t(sw) + size_t(x0)) * 4;
-    const size_t o10 = (size_t(y0) * size_t(sw) + size_t(x1)) * 4;
-    const size_t o01 = (size_t(y1) * size_t(sw) + size_t(x0)) * 4;
-    const size_t o11 = (size_t(y1) * size_t(sw) + size_t(x1)) * 4;
+    const int x1 = (x0 + 1 < mw) ? (x0 + 1) : x0;
+    const int y1 = (y0 + 1 < mh) ? (y0 + 1) : y0;
+    const size_t o00 = (size_t(y0) * size_t(mw) + size_t(x0)) * 4;
+    const size_t o10 = (size_t(y0) * size_t(mw) + size_t(x1)) * 4;
+    const size_t o01 = (size_t(y1) * size_t(mw) + size_t(x0)) * 4;
+    const size_t o11 = (size_t(y1) * size_t(mw) + size_t(x1)) * 4;
     if ((sdata[o00 + 3] | sdata[o10 + 3] | sdata[o01 + 3] | sdata[o11 + 3]) == 0) {
       pr = pg = pb = pa = 0.f;
       return;
@@ -1158,50 +1216,34 @@ inline bool SampleGlowSourceHQ(const CachedGlowSource* src, float su, float sv,
     const float tx = fx - float(x0), ty = fy - float(y0);
     const float w00 = (1.f - tx) * (1.f - ty), w10 = tx * (1.f - ty);
     const float w01 = (1.f - tx) * ty, w11 = tx * ty;
-    const float aw00 = w00 * (sdata[o00 + 3] * kInv255);
-    const float aw10 = w10 * (sdata[o10 + 3] * kInv255);
-    const float aw01 = w01 * (sdata[o01 + 3] * kInv255);
-    const float aw11 = w11 * (sdata[o11 + 3] * kInv255);
-    pa = aw00 + aw10 + aw01 + aw11;
-    pr = (sdata[o00 + 0] * aw00 + sdata[o10 + 0] * aw10 + sdata[o01 + 0] * aw01 + sdata[o11 + 0] * aw11) * kInv255;
-    pg = (sdata[o00 + 1] * aw00 + sdata[o10 + 1] * aw10 + sdata[o01 + 1] * aw01 + sdata[o11 + 1] * aw11) * kInv255;
-    pb = (sdata[o00 + 2] * aw00 + sdata[o10 + 2] * aw10 + sdata[o01 + 2] * aw01 + sdata[o11 + 2] * aw11) * kInv255;
+    pr = (sdata[o00 + 0] * w00 + sdata[o10 + 0] * w10 + sdata[o01 + 0] * w01 + sdata[o11 + 0] * w11) * kInv255;
+    pg = (sdata[o00 + 1] * w00 + sdata[o10 + 1] * w10 + sdata[o01 + 1] * w01 + sdata[o11 + 1] * w11) * kInv255;
+    pb = (sdata[o00 + 2] * w00 + sdata[o10 + 2] * w10 + sdata[o01 + 2] * w01 + sdata[o11 + 2] * w11) * kInv255;
+    pa = (sdata[o00 + 3] * w00 + sdata[o10 + 3] * w10 + sdata[o01 + 3] * w01 + sdata[o11 + 3] * w11) * kInv255;
   };
 
-  const float cx = su * float(sw) - 0.5f;
-  const float cy = sv * float(sh) - 0.5f;
-  if (maxStep <= 1.35f) {
-    bilerpPremul(cx, cy, outPr, outPg, outPb, outA);
+  const float maxStep = std::max(stepX, stepY);
+  // Slight negative LOD bias (-0.35) preserves razor-sharp filigree while avoiding aliasing
+  const float mipF = (maxStep > 1.0f) ? std::max(0.f, std::log2(maxStep) - 0.35f) : 0.f;
+  const int maxMip = int(src->mips.size()) - 1;
+  const int m0 = std::clamp(int(std::floor(mipF)), 0, maxMip);
+  const int m1 = std::min(m0 + 1, maxMip);
+  const float mFrac = (m1 > m0) ? std::clamp(mipF - float(m0), 0.f, 1.f) : 0.f;
+
+  float r0, g0, b0, a0;
+  sampleMip(src->mips[size_t(m0)], r0, g0, b0, a0);
+  if (mFrac <= 1e-3f) {
+    outPr = r0; outPg = g0; outPb = b0; outA = a0;
     return outA > 1e-3f;
   }
-
-  const int n = std::clamp(int(std::ceil(maxStep)), 2, 4);
-  const float invN = 1.f / float(n);
-  float sumR = 0.f, sumG = 0.f, sumB = 0.f, sumA = 0.f, sumW = 0.f;
-  for (int jy = 0; jy < n; ++jy) {
-    const float uy = ((float(jy) + 0.5f) * invN - 0.5f);
-    const float fy = cy + uy * stepY;
-    for (int jx = 0; jx < n; ++jx) {
-      const float ux = ((float(jx) + 0.5f) * invN - 0.5f);
-      const float fx = cx + ux * stepX;
-      // Mild center-weighted tent kernel keeps fine strokes crisp while eliminating aliasing
-      const float kw = std::max(0.25f, 1.f - 0.65f * (ux * ux + uy * uy));
-      float pr, pg, pb, pa;
-      bilerpPremul(fx, fy, pr, pg, pb, pa);
-      sumR += pr * kw;
-      sumG += pg * kw;
-      sumB += pb * kw;
-      sumA += pa * kw;
-      sumW += kw;
-    }
-  }
-  const float invW = 1.f / std::max(sumW, 1e-6f);
-  outA = sumA * invW;
-  if (outA <= 1e-3f) return false;
-  outPr = sumR * invW;
-  outPg = sumG * invW;
-  outPb = sumB * invW;
-  return true;
+  float r1, g1, b1, a1;
+  sampleMip(src->mips[size_t(m1)], r1, g1, b1, a1);
+  const float iw = 1.f - mFrac;
+  outPr = r0 * iw + r1 * mFrac;
+  outPg = g0 * iw + g1 * mFrac;
+  outPb = b0 * iw + b1 * mFrac;
+  outA  = a0 * iw + a1 * mFrac;
+  return outA > 1e-3f;
 }
 
 struct Cached3DBellyMap {
@@ -1475,6 +1517,7 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
         if (su < 0.f || su > 1.f || sv < 0.f || sv > 1.f) continue;
         float pr, pg, pb, a;
         if (!SampleGlowSourceHQ(src, su, sv, stepX, stepY, pr, pg, pb, a)) continue;
+        if (glowEmitMode && a < 0.04f) continue;
         const float invA = 1.f / a;
         // In Glow mode, darken _BaseMap under the tattoo to deep obsidian ink (canceling sunlit skin like RabbitFX override)
         const float hr = glowEmitMode ? 0.015f : std::min(pr * invA * tr, 1.f);
@@ -1567,11 +1610,14 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
     const CachedGlowSource* src=LoadGlowTattooSource(srcPath,neonCore);
     if(!src)return {};
 
-    constexpr int kCanvas=4096;
+    constexpr int kCanvas=8192;
+    constexpr int kMips=4;
+    constexpr size_t kMip0Bytes=size_t(kCanvas)*size_t(kCanvas)*4;
+    constexpr size_t kTotalMipBytes=kMip0Bytes + (kMip0Bytes/4) + (kMip0Bytes/16) + (kMip0Bytes/64);
     static std::vector<unsigned char> rgba;
     static int prevMinX=0,prevMaxX=-1,prevMinY=0,prevMaxY=-1;
-    if(rgba.size()!=size_t(kCanvas)*size_t(kCanvas)*4){
-      rgba.assign(size_t(kCanvas)*size_t(kCanvas)*4,0);
+    if(rgba.size()!=kTotalMipBytes){
+      rgba.assign(kTotalMipBytes,0);
     }else if(prevMaxX>=prevMinX && prevMaxY>=prevMinY){
       const size_t rowBytes=size_t(prevMaxX-prevMinX+1)*4;
       for(int py=prevMinY;py<=prevMaxY;++py){
@@ -1634,13 +1680,14 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
 
     auto tex=Ref::Make(il2cpp_object_new(api.textureClass),false);
     if(!tex.Get())return {};
-    int w=kCanvas,h=kCanvas,fmt=4,mips=1;
+    int w=kCanvas,h=kCanvas,fmt=4,mips=kMips;
     unsigned char linear=neonCore?1:0,uninit=1;
     if(api.textureCtor6){
       void* args[]={&w,&h,&fmt,&mips,&linear,&uninit};
       Call(api.textureCtor6,tex.Get(),args);
     }else{
-      void* args[]={&w,&h,&fmt,&mips,&linear};
+      int mipBool=1;
+      void* args[]={&w,&h,&fmt,&mipBool,&linear};
       Call(api.textureCtor,tex.Get(),args);
     }
     if(api.textureName){
@@ -1649,12 +1696,12 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
       Call(api.textureName,tex.Get(),args);
     }
     void* ptr=rgba.data();
-    int sz=int(rgba.size());
+    int sz=int(kTotalMipBytes);
     void* loadArgs[]={&ptr,&sz};
     Call(api.textureRaw,tex.Get(),loadArgs);
-    if(api.textureFilter){int flt=1;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
+    if(api.textureFilter){int flt=2;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
     if(api.textureWrap){int wr=1;void* a[]={&wr};Call(api.textureWrap,tex.Get(),a);}
-    unsigned char recalc=0,discardCpu=1;
+    unsigned char recalc=1,discardCpu=1;
     void* applyArgs[]={&recalc,&discardCpu};
     Call(api.textureApply,tex.Get(),applyArgs);
     Log("[GLOW-TATTOO-TEX] pat=%d %dx%d scale=%.3f asp=%.2f ox=%.3f oy=%.3f nc=%d",

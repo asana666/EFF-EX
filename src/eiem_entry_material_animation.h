@@ -2604,7 +2604,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
   std::string bgTexPath=parseStrParam("bg_tex");
   std::string bmTexPath=parseStrParam("bm_tex");
   std::string bcTexPath=parseStrParam("bc_tex");
-  const int milkDensity=std::clamp(int(parseParam("bm_den",0.f)+0.5f),0,2);
+  const int milkDensity=std::clamp(int(parseParam("bm_den",1.f)+0.5f),0,2);
   const bool useBodyTattoo=(spec.find("btat=1")!=std::string::npos); if(!useGraf&&!useMilk&&!useHairMilk&&!useBodyMilk&&!useBodyGraf&&!useBodyTattoo&&customTexPath.empty())return nullptr;
 
   auto decodePngMem=[](const unsigned char* bytes,size_t len,int& outW,int& outH,std::vector<unsigned char>& outRgba)->bool{

@@ -2747,6 +2747,7 @@ class Window {
             ly.alpha=1.0f;ly.scale=1.0f;ly.offsetX=0.f;ly.offsetY=0.f;
             ly.rotate=0.f;ly.flipY=false;ly.tile=false;ly.autoAligned=false;
             ly.bakedTex.clear();
+            if(alignSlot==1)q.bodyMilkDensity=1;
             changed=true;
           }
           ImGui::PopID();
@@ -2952,7 +2953,7 @@ class Window {
           if(ImGui::SmallButton(Localized(u8"重置发光纹身###gt-rst","Reset Glow Tattoo###gt-rst"))){
             q.glowScale=q.glowUse3D?1.0f:0.22f;q.glowAspect=1.0f;q.glowOffsetX=0.f;q.glowOffsetY=0.f;
             q.glowRotate=0.f;q.glowFlipY=false;q.glowBrightness=3.2f;q.glowMinRatio=0.45f;
-            q.glowSpeed=0.65f;q.glowAnimMode=0;q.glowUseTint=false;q.glowNeonCore=true;
+            q.glowSpeed=0.65f;q.glowAnimMode=0;q.glowUseTint=false;q.glowNeonCore=true;q.glowEmit=true;
             changed=true;
           }
           if(changed)q.SaveCurrentGlowToSlot();

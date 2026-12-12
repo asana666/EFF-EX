@@ -89,7 +89,7 @@ struct QuickStudio {
     std::string bakedTex;
   };
   BodyOverlayLayer bodyMilk;
-  int bodyMilkDensity = 0;
+  int bodyMilkDensity = 1;
   BodyOverlayLayer bodyGraffiti;
   BodyOverlayLayer bodyCustom;
   std::string bodyCustomTex;
@@ -113,7 +113,7 @@ struct QuickStudio {
     int animMode = 0; // 0=Smoothstep Breath, 1=Aurora HSV, 2=Steady
   };
   bool glowEnabled = false;
-  bool glowEmit = false;
+  bool glowEmit = true;
   int glowPattern = 1; // 1..11 built-in templates, 0=custom file
   std::string glowCustomTex;
   int glowAnimMode = 0; // 0=Smoothstep, 1=Aurora, 2=Steady

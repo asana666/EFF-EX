@@ -924,7 +924,7 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
     }
 
     const float S=std::clamp(effSpan/1.55f,0.70f,1.35f);
-    const float xRightSign=(!isMirroredUV&&std::fabs(aU)>1e-4)?(aU>0.0?1.0f:-1.0f):(zUp?1.0f:-1.0f);
+    const float xRightSign=zUp?(frontSign*upSign):-(frontSign*upSign);
 
     // Measure actual mesh vertical extent relative to hWomb so full body (neck/shoulders down to ankles/feet) is covered
     float dyMeshMin=1e9f, dyMeshMax=-1e9f;
@@ -1465,7 +1465,7 @@ __declspec(noinline) bool Bake3DBellyProjectionMap(
     auto getH = [&](const GraffitiVert& v) { return zUp ? v.z : v.y; };
     auto getD = [&](const GraffitiVert& v) { return zUp ? v.y : v.z; };
     const float S = std::clamp(effSpan / 1.55f, 0.70f, 1.35f);
-    const float xRightSign = (!isMirroredUV && std::fabs(aU) > 1e-4) ? (aU > 0.0 ? 1.0f : -1.0f) : (zUp ? 1.0f : -1.0f);
+    const float xRightSign = zUp ? (frontSign * upSign) : -(frontSign * upSign);
     const float armStart = 0.195f * S;
     const float dyLo = -0.32f * S, dyHi = 0.48f * S;
 

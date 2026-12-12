@@ -1635,14 +1635,18 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
     const CachedGlowSource* src=LoadGlowTattooSource(srcPath,neonCore);
     if(!src)return {};
 
-    constexpr int kCanvas=8192;
+    const bool isHalfRes=(spec.find("&half=1")!=std::string::npos);
+    const int kCanvas=isHalfRes?4096:8192;
     constexpr int kMips=4;
-    constexpr size_t kMip0Bytes=size_t(kCanvas)*size_t(kCanvas)*4;
-    constexpr size_t kTotalMipBytes=kMip0Bytes + (kMip0Bytes/4) + (kMip0Bytes/16) + (kMip0Bytes/64);
+    const size_t kMip0Bytes=size_t(kCanvas)*size_t(kCanvas)*4;
+    const size_t kTotalMipBytes=kMip0Bytes + (kMip0Bytes/4) + (kMip0Bytes/16) + (kMip0Bytes/64);
     static std::vector<unsigned char> rgba;
+    static int prevCanvas=0;
     static int prevMinX=0,prevMaxX=-1,prevMinY=0,prevMaxY=-1;
-    if(rgba.size()!=kTotalMipBytes){
+    if(rgba.size()!=kTotalMipBytes || prevCanvas!=kCanvas){
       rgba.assign(kTotalMipBytes,0);
+      prevCanvas=kCanvas;
+      prevMinX=0; prevMaxX=-1; prevMinY=0; prevMaxY=-1;
     }else if(prevMaxX>=prevMinX && prevMaxY>=prevMinY){
       const size_t rowBytes=size_t(prevMaxX-prevMinX+1)*4;
       for(int py=prevMinY;py<=prevMaxY;++py){
@@ -2946,7 +2950,8 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     int bakedMaxDim=0;
     for(const auto& lv:layers){if(lv.isBaked3D)bakedMaxDim=std::max(bakedMaxDim,std::max(lv.w,lv.h));}
     const bool isLodMat=(spec.find("&lod=1")!=std::string::npos);
-    const int kTargetBody=isLodMat?1024:(isBodyWetSpec?2048:std::clamp(std::max({2048,bakedMaxDim,hasBodyTattooEarly?4096:0}),2048,4096));
+    const bool isHalfRes=(spec.find("&half=1")!=std::string::npos);
+    const int kTargetBody=isLodMat?1024:((isBodyWetSpec||isHalfRes)?2048:std::clamp(std::max({2048,bakedMaxDim,hasBodyTattooEarly?4096:0}),2048,4096));
     const int kMaxCap=kTargetBody;
     int cw=std::clamp(origW,128,kMaxCap);
     int ch=std::clamp(origH,128,kMaxCap);
@@ -3387,9 +3392,12 @@ const FullResourceReload::Lease* RequestDissolveTexture(const std::string& path)
   for(const auto& [k,v]:dissolveTextures){
    if(k.rfind("procedural:glow_tattoo",0)==0){
     ++glowCount;
-    bool inUse=false;
-    for(const auto& r:RuntimeControls::materialOverrides){
-     if(r.texturePath==k){inUse=true;break;}
+    const bool recentlyUsed=(now-v.lastUsed<2000);
+    bool inUse=recentlyUsed;
+    if(!inUse){
+     for(const auto& r:RuntimeControls::materialOverrides){
+      if(r.texturePath==k||(r.texturePath+"&half=1")==k){inUse=true;break;}
+     }
     }
     if(!inUse&&v.lastUsed<oldestTs){oldestTs=v.lastUsed;oldestKey=k;}
    }

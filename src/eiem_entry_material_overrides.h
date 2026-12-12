@@ -2688,7 +2688,10 @@ void Frame() noexcept {
     lastVisHash=vh;
   }
   const bool dirtyReady=dirty&&now>=nextDirtyScan;
-  if(ruleRevision==materialOverrideRevision&&!ownersChanged&&!controlsChanged&&!dirtyReady){
+  static ULONGLONG nextPrimaryScan=0;
+  static std::string cachedPrimaryChar;
+  const bool primaryScanDue=(!appliedRules.empty()&&now>=nextPrimaryScan);
+  if(ruleRevision==materialOverrideRevision&&!ownersChanged&&!controlsChanged&&!dirtyReady&&!primaryScanDue){
     tickGlowAnim();
     return;
   }
@@ -2734,14 +2737,15 @@ void Frame() noexcept {
     }
 
     // Collect live roots and their renderers (cached per root, weak refs)
-    struct OwnerInfo {Ref root;std::set<std::string> paths;std::string character;bool isCharacter=false;};
+    struct OwnerInfo {Ref root;std::set<std::string> paths;std::string character;bool isCharacter=false;bool isUiModel=false;};
     std::unordered_map<void*,OwnerInfo> owners;
-    const auto add=[&](const Ref& ref,const std::string& path){
+    const auto add=[&](const Ref& ref,const std::string& path,bool isUi=false){
       auto root=ref.Get();
       if(!RuntimeShapes::Alive(root)||RuntimeCharacterScanner::IsNpcPath(path))return;
       const auto resolvedCh=RuntimeCharacterScanner::ResolveCharacterCodeDeep(root,path,false);
       if(RuntimeCharacterScanner::IsExcludedNpc(root,path,resolvedCh))return;
-      auto& info=owners.try_emplace(root,OwnerInfo{ref,{},{},false}).first->second;
+      auto& info=owners.try_emplace(root,OwnerInfo{ref,{},{},false,false}).first->second;
+      if(isUi)info.isUiModel=true;
       if(!path.empty()){
         const auto norm=R::NormalizeAssetPath(path);
         info.paths.insert(norm);
@@ -2753,11 +2757,84 @@ void Frame() noexcept {
         info.isCharacter=true;
       }
     };
-    for(const auto& [key,part]:R::liveParts)if(part.part.Get())add(part.root,part.path);
-    for(const auto& [key,model]:R::liveUIModels)if(model.loader.Get())add(model.root,model.path);
-    for(const auto& [key,clone]:R::liveControlledClones)add(clone.root,clone.path);
-    for(const auto& [key,clone]:R::liveMaterialClones)add(clone.root,clone.path);
-    for(const auto& [key,so]:RuntimeCharacterScanner::sceneOwners)add(so.root,{});
+    for(const auto& [key,part]:R::liveParts)if(part.part.Get())add(part.root,part.path,false);
+    for(const auto& [key,model]:R::liveUIModels)if(model.loader.Get())add(model.root,model.path,true);
+    for(const auto& [key,clone]:R::liveControlledClones)add(clone.root,clone.path,false);
+    for(const auto& [key,clone]:R::liveMaterialClones)add(clone.root,clone.path,false);
+    for(const auto& [key,so]:RuntimeCharacterScanner::sceneOwners)add(so.root,{},false);
+
+    // Identify the active main controlled character (closest in-world playable char in front of Camera.main)
+    // so only the main character uses full-res (4K body + 8K glow) while squadmates automatically use half-res (2K body + 4K glow).
+    if(now>=nextPrimaryScan||cachedPrimaryChar.empty()){
+      nextPrimaryScan=now+500;
+      std::set<std::string> worldChars;
+      for(const auto& [rp,oi]:owners){
+        if(oi.isCharacter&&!oi.isUiModel&&!oi.character.empty())worldChars.insert(oi.character);
+      }
+      if(worldChars.size()<=1){
+        cachedPrimaryChar=worldChars.empty()?std::string():*worldChars.begin();
+      }else{
+        struct CamPosApi {
+          bool tried=false;
+          void* getMain=nullptr;
+          void* getPos=nullptr;
+          void* getFwd=nullptr;
+        };
+        static CamPosApi camApi;
+        if(!camApi.tried){
+          camApi.tried=true;
+          size_t ac=0;
+          if(auto asms=il2cpp_domain_get_assemblies(il2cpp_domain_get(),&ac)){
+            if(auto cc=FindClass("UnityEngine","Camera",asms,ac))
+              camApi.getMain=Exact(cc,"get_main",{},"UnityEngine.Camera",true);
+            if(auto tc=FindClass("UnityEngine","Transform",asms,ac)){
+              camApi.getPos=Exact(tc,"get_position",{},"UnityEngine.Vector3",false);
+              camApi.getFwd=Exact(tc,"get_forward",{},"UnityEngine.Vector3",false);
+            }
+          }
+        }
+        bool hasCam=false;
+        std::array<float,3> camPos{0.f,0.f,0.f}, camFwd{0.f,0.f,1.f};
+        if(camApi.getMain&&camApi.getPos&&camApi.getFwd&&RuntimeShapes::api.transform){
+          try{
+            if(auto cam=Call(camApi.getMain,nullptr);RuntimeShapes::Alive(cam)){
+              if(auto camTr=Call(RuntimeShapes::api.transform,cam);RuntimeShapes::Alive(camTr)){
+                camPos=Scalar<std::array<float,3>>(camApi.getPos,camTr);
+                camFwd=Scalar<std::array<float,3>>(camApi.getFwd,camTr);
+                hasCam=true;
+              }
+            }
+          }catch(...){}
+        }
+        if(hasCam&&R::api.goTransform){
+          std::string bestCh;
+          float bestScore=1e9f;
+          for(const auto& [rp,oi]:owners){
+            if(!oi.isCharacter||oi.isUiModel||oi.character.empty())continue;
+            try{
+              auto tr=Call(R::api.goTransform,rp);
+              if(!RuntimeShapes::Alive(tr))continue;
+              const auto pos=Scalar<std::array<float,3>>(camApi.getPos,tr);
+              if(!std::isfinite(pos[0])||!std::isfinite(pos[1])||!std::isfinite(pos[2]))continue;
+              const float dx=pos[0]-camPos[0], dy=pos[1]-camPos[1], dz=pos[2]-camPos[2];
+              const float dist=std::sqrt(dx*dx+dy*dy+dz*dz);
+              const float inv=dist>1e-4f?(1.f/dist):0.f;
+              const float align=(dx*camFwd[0]+dy*camFwd[1]+dz*camFwd[2])*inv;
+              float score=dist-3.0f*std::max(0.f,align);
+              if(oi.character==cachedPrimaryChar)score-=0.6f; // hysteresis to prevent oscillation
+              if(score<bestScore){bestScore=score;bestCh=oi.character;}
+            }catch(...){}
+          }
+          if(!bestCh.empty()){
+            if(bestCh!=cachedPrimaryChar){
+              Log("[VRAM-TIER] primary_char=%s (world_chars=%zu)",bestCh.c_str(),worldChars.size());
+            }
+            cachedPrimaryChar=std::move(bestCh);
+          }
+        }
+      }
+    }
+    const std::string primaryChar=cachedPrimaryChar;
     for(auto it=roots.begin();it!=roots.end();)
       if(!owners.count(it->first))it=roots.erase(it);else ++it;
 
@@ -2766,6 +2843,7 @@ void Frame() noexcept {
       std::string shaderName;
       std::string character;
       bool isCharacter=false;
+      bool isUiModel=false;
       std::set<std::string> meshes;
       std::set<std::string> paths;
     };
@@ -2809,6 +2887,7 @@ void Frame() noexcept {
             }
           }
           it->second.isCharacter=it->second.isCharacter||owner.isCharacter;
+          it->second.isUiModel=it->second.isUiModel||owner.isUiModel;
           if(it->second.character.empty()&&!owner.character.empty())it->second.character=owner.character;
           if(it->second.character.empty()){
             try{
@@ -3017,6 +3096,7 @@ void Frame() noexcept {
               std::string compSpec=texRule.texturePath;
               std::string origTexName;
               if(RuntimeShapes::Alive(sp.origTexture.Get())){try{origTexName=String(Call(RuntimeShapes::api.name,sp.origTexture.Get()));}catch(...){}}
+              const bool isTeammateHalfRes=(!visit.isUiModel&&!primaryChar.empty()&&!visit.character.empty()&&visit.character!=primaryChar);
               if(compSpec.rfind("procedural:body_basemap",0)==0){
                 const std::string matLow=EiemGlobalMaterials::LowerAscii(baseMatName);
                 const std::string texLow=EiemGlobalMaterials::LowerAscii(origTexName);
@@ -3024,6 +3104,7 @@ void Frame() noexcept {
                                         texLow.find("_fx")!=std::string::npos||texLow.find("_lod")!=std::string::npos||
                                         texLow.find("crotchanus")!=std::string::npos||texLow.find("crotchinner")!=std::string::npos);
                 if(isSecondary&&!RuntimeMaterials::IsFaceOverlayCached(sp.origTexture.Get(),compSpec))compSpec+="&lod=1";
+                else if(!isSecondary&&isTeammateHalfRes)compSpec+="&half=1";
               }
               const bool wasCached=RuntimeMaterials::IsFaceOverlayCached(sp.origTexture.Get(),compSpec);
               if(!wasCached&&newCompositesThisFrame>=1){
@@ -3047,7 +3128,9 @@ void Frame() noexcept {
                   }
                 }
               }
-            }else if(const auto* lease=RuntimeMaterials::RequestDissolveTexture(texRule.texturePath)){
+            }else if(const auto* lease=RuntimeMaterials::RequestDissolveTexture(
+                (texRule.texturePath.rfind("procedural:glow_tattoo",0)==0&&!visit.isUiModel&&!primaryChar.empty()&&!visit.character.empty()&&visit.character!=primaryChar)
+                ?(texRule.texturePath+"&half=1"):texRule.texturePath)){
               if(lease->source.Get()&&RuntimeShapes::Alive(lease->source.Get())){
                 int pid=propId;
                 void* ta[]={&pid,lease->source.Get()};

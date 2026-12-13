@@ -749,33 +749,87 @@ void Frame() noexcept {
       for (auto& [idx, st] : saved.channels) std::get<2>(st) = false;
     }
 
-    const auto processRoot = [&](void* root, const std::string& path) {
-      if (!Alive(root)) return;
-      std::string ch = !path.empty() ? EiemCharacterMods::Character(R::NormalizeAssetPath(path)) : std::string();
-      if (ch.empty()) {
-        try { ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, root))); } catch (...) {}
-      }
-      const auto* prof = ResolveProfileFor(ch);
-      if (!prof || !prof->enabled || prof->blendShapes.empty()) return;
+    struct CachedFaceMesh {
+      Ref renderer;
+      Ref mesh;
+      std::vector<std::pair<int, std::string>> channels;
+    };
+    struct CachedFaceRoot {
+      Ref root;
+      std::string character;
+      bool isUiModel = false;
+      std::vector<CachedFaceMesh> meshes;
+    };
+    static std::vector<CachedFaceRoot> cachedFaceRoots;
+    static uint64_t cachedFaceRev = ~uint64_t(0);
+    static uint64_t cachedFaceCfgRev = ~uint64_t(0);
+    static ULONGLONG nextFaceCacheRefresh = 0;
 
-      for (const auto& comp : R::Components(root)) {
-        void* rObj = comp.Get();
-        if (!Alive(rObj) || RuntimeShapes::RendererKind(rObj) != 137) continue;
-        void* mesh = RuntimeShapes::SourceMesh(rObj);
-        if (!Alive(mesh)) continue;
-        const int count = Scalar<int>(RuntimeShapes::api.shapeCount, mesh);
-        if (count <= 0) continue;
-        for (int i = 0; i < count && i < 256; ++i) {
-          int idx = i;
-          void* na[] = {&idx};
-          auto name = String(Call(RuntimeShapes::api.shapeName, mesh, na));
+    const uint64_t curFaceRev = R::ownerRevision + R::materialCloneRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+    const uint64_t curFaceCfgRev = RuntimeControls::panel.faceStudio.revision.load(std::memory_order_acquire);
+    const ULONGLONG nowFaceTick = GetTickCount64();
+    if (cachedFaceRev != curFaceRev || cachedFaceCfgRev != curFaceCfgRev || nowFaceTick >= nextFaceCacheRefresh) {
+      cachedFaceRev = curFaceRev;
+      cachedFaceCfgRev = curFaceCfgRev;
+      nextFaceCacheRefresh = nowFaceTick + 2000;
+      cachedFaceRoots.clear();
+      std::unordered_set<void*> seenRoots;
+      auto collectRoot = [&](void* root, const std::string& path, bool isUi) {
+        if (!Alive(root) || !seenRoots.insert(root).second) return;
+        std::string ch = !path.empty() ? EiemCharacterMods::Character(R::NormalizeAssetPath(path)) : std::string();
+        if (ch.empty()) {
+          try { ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, root))); } catch (...) {}
+        }
+        const auto* prof = ResolveProfileFor(ch);
+        if (!prof || !prof->enabled || prof->blendShapes.empty()) return;
+        CachedFaceRoot cfr{Ref::Make(root, true), std::move(ch), isUi, {}};
+        for (const auto& comp : R::Components(root)) {
+          void* rObj = comp.Get();
+          if (!Alive(rObj) || RuntimeShapes::RendererKind(rObj) != 137) continue;
+          void* mesh = RuntimeShapes::SourceMesh(rObj);
+          if (!Alive(mesh)) continue;
+          const int count = Scalar<int>(RuntimeShapes::api.shapeCount, mesh);
+          if (count <= 0) continue;
+          CachedFaceMesh cfm{Ref::Make(rObj, true), Ref::Make(mesh, true), {}};
+          for (int i = 0; i < count && i < 256; ++i) {
+            int idx = i;
+            void* na[] = {&idx};
+            auto name = String(Call(RuntimeShapes::api.shapeName, mesh, na));
+            auto wit = prof->blendShapes.find(name);
+            if (wit != prof->blendShapes.end() && std::fabs(wit->second) > 1e-3f) {
+              cfm.channels.emplace_back(idx, std::move(name));
+            }
+          }
+          if (!cfm.channels.empty()) cfr.meshes.push_back(std::move(cfm));
+        }
+        if (!cfr.meshes.empty()) cachedFaceRoots.push_back(std::move(cfr));
+      };
+      for (const auto& [k, part] : R::liveParts) if (part.part.Get() && !RuntimeCharacterScanner::IsNpcPath(part.path)) collectRoot(part.root.Get(), part.path, false);
+      for (const auto& [k, model] : R::liveUIModels) if (model.loader.Get()) collectRoot(model.root.Get(), model.path, true);
+      for (const auto& [k, clone] : R::liveControlledClones) if (!RuntimeCharacterScanner::IsNpcPath(clone.path)) collectRoot(clone.root.Get(), clone.path, false);
+      for (const auto& [k, clone] : R::liveMaterialClones) if (!RuntimeCharacterScanner::IsNpcPath(clone.path)) collectRoot(clone.root.Get(), clone.path, false);
+      for (const auto& [k, so] : RuntimeCharacterScanner::sceneOwners) collectRoot(so.root.Get(), {}, false);
+    }
+
+    for (const auto& cfr : cachedFaceRoots) {
+      void* root = cfr.root.Get();
+      if (!Alive(root)) continue;
+      if (!cfr.isUiModel && !RuntimeCharacterScanner::IsRootActive(root)) continue;
+      const auto* prof = ResolveProfileFor(cfr.character);
+      if (!prof || !prof->enabled || prof->blendShapes.empty()) continue;
+      for (const auto& cfm : cfr.meshes) {
+        void* rObj = cfm.renderer.Get();
+        void* mesh = cfm.mesh.Get();
+        if (!Alive(rObj) || !Alive(mesh)) continue;
+        for (const auto& [idx, name] : cfm.channels) {
           auto wit = prof->blendShapes.find(name);
           if (wit == prof->blendShapes.end() || std::fabs(wit->second) <= 1e-3f) continue;
-
           auto& entry = trackedShapes.try_emplace(rObj, SavedBlendShape{Ref::Make(rObj, true), Ref::Make(mesh, true), {}}).first->second;
           if (entry.renderer.Get() != rObj || entry.mesh.Get() != mesh) {
             entry = SavedBlendShape{Ref::Make(rObj, true), Ref::Make(mesh, true), {}};
           }
+          int iIdx = idx;
+          void* na[] = {&iIdx};
           const float cur = Scalar<float>(RuntimeShapes::api.getWeight, rObj, na);
           auto cit = entry.channels.find(idx);
           if (cit == entry.channels.end()) {
@@ -787,19 +841,12 @@ void Frame() noexcept {
           }
           float target = std::clamp(wit->second, 0.f, 150.f);
           if (std::fabs(cur - target) > 1e-3f) {
-            void* wa[] = {&idx, &target};
+            void* wa[] = {&iIdx, &target};
             Call(RuntimeShapes::api.setWeight, rObj, wa);
           }
         }
       }
-    };
-
-    for (const auto& [k, part] : R::liveParts) if (part.part.Get() && !RuntimeCharacterScanner::IsNpcPath(part.path)) processRoot(part.root.Get(), part.path);
-    for (const auto& [k, model] : R::liveUIModels) if (model.loader.Get()) processRoot(model.root.Get(), model.path);
-    for (const auto& [k, clone] : R::liveControlledClones) if (!RuntimeCharacterScanner::IsNpcPath(clone.path)) processRoot(clone.root.Get(), clone.path);
-    for (const auto& [k, clone] : R::liveMaterialClones) if (!RuntimeCharacterScanner::IsNpcPath(clone.path)) processRoot(clone.root.Get(), clone.path);
-    for (const auto& [k, so] : RuntimeCharacterScanner::sceneOwners) processRoot(so.root.Get(), {});
-
+    }
     // Restore deactivated BlendShape channels
     for (auto it = trackedShapes.begin(); it != trackedShapes.end();) {
       void* r = it->second.renderer.Get();

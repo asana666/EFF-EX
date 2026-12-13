@@ -32,6 +32,15 @@ namespace RuntimeGameBones {void Tail() noexcept;bool OwnsShape(void*,int,bool s
 namespace RuntimeStage {void PinStagePlacement() noexcept;void OwnerReleasing(void* rootGo) noexcept;}
 namespace RuntimeAttachments {void ModelReady(void*);void QueueOwnerReady(void*);void OwnerReleasing(void*) noexcept;void Frame();}
 namespace RuntimeAnimations {void Frame(double,int,bool);}
+namespace EffDiag {
+struct FrameSample {
+  double input=0, animSync=0, matAnim=0, applyOut=0, bonesAnim=0, stage=0, audioCam=0, charSurf=0, matOv=0;
+  unsigned applyChecked=0, applyVisDirty=0, applyShapeReads=0, applyShapeWrites=0, matOvFullScans=0;
+  bool updated=false;
+};
+inline FrameSample cur{};
+void RecordFrame(double origMs, double updMs, double postBonesMs, double clothMs, double sculptMs, double faceMs, double gAttachMs) noexcept;
+}
 namespace RuntimeStory {void Refresh() noexcept;}
 namespace RuntimeCharacterSurface {void Frame() noexcept;}
 namespace RuntimeGlobalCloth {void Frame() noexcept;}
@@ -1114,6 +1123,7 @@ bool WriteVisibility(void* renderer,Bound& binding) {
   return changed;
 }
 bool VisibilityDirty(Bound& binding,const Spec& spec) {
+  if(!binding.tracksNativeEnabled)return false;
   if(binding.visibilityCheckedRevision==RuntimeControls::valueRevision)return false;
   if(binding.visibilityRevision!=RuntimeControls::StateRevision(spec.package))return true;
   binding.visibilityCheckedRevision=RuntimeControls::valueRevision;
@@ -1345,6 +1355,7 @@ void Update() {
   int frame = api.frameIcall ? api.frameIcall() : Scalar<int>(api.frame);
   if (frame == lastFrame) return;
   lastFrame = frame;
+  EffDiag::cur = {}; EffDiag::cur.updated = true;
   entry.hit=true;
   EiemLoadPerformance::MainFrame(unsigned(frame));
 #if defined(EIEM_MESH_TARGET_PROBE)
@@ -1372,22 +1383,24 @@ void Update() {
   EiemLoadPerformance::Frame(elapsed);
   auto window = GetForegroundWindow(); DWORD pid=0; GetWindowThreadProcessId(window,&pid);
   bool focused = active.load() && pid == GetCurrentProcessId();
+  static LARGE_INTEGER qFreq{}; if(!qFreq.QuadPart)QueryPerformanceFrequency(&qFreq);
+  const double qk = 1000.0 / double(qFreq.QuadPart);
+  LARGE_INTEGER ti0{},ti1{},ts0{},ts1{},t0{},t1{};
+  QueryPerformanceCounter(&ti0);
   {EiemLoadPerformance::Scope input(EiemLoadPerformance::ControlInput);partTransitions.clear();EiemShortcutInput::wheelFrame.Capture(focused);PanelCommands(focused);PollControls(focused,elapsed);}
+  QueryPerformanceCounter(&ti1);
+  EffDiag::cur.input = (ti1.QuadPart - ti0.QuadPart) * qk;
   RuntimeAnimations::Frame(elapsed,frame,focused);
+  QueryPerformanceCounter(&ts0);
   RuntimeControls::RefreshCharacterSurface();
   RuntimeCharacterSurface::Frame();
-  static LARGE_INTEGER qFreq{}; if(!qFreq.QuadPart)QueryPerformanceFrequency(&qFreq);
-  LARGE_INTEGER t0{},t1{}; QueryPerformanceCounter(&t0);
+  QueryPerformanceCounter(&ts1);
+  EffDiag::cur.charSurf = (ts1.QuadPart - ts0.QuadPart) * qk;
+  QueryPerformanceCounter(&t0);
   RuntimeControls::RefreshMaterialOverrides();
   RuntimeMaterialOverrides::Frame();
   QueryPerformanceCounter(&t1);
-  static double matOvMsSum=0; static unsigned matOvFrames=0;
-  matOvMsSum += double(t1.QuadPart-t0.QuadPart)*1000.0/double(qFreq.QuadPart);
-  if(++matOvFrames>=300){
-    if(settings.DetailedDiagnostics())
-      Log("[EFF-PERF-MATOV] frames=300 avgMs=%.3f totalMs=%.1f",matOvMsSum/300.0,matOvMsSum);
-    matOvMsSum=0; matOvFrames=0;
-  }
+  EffDiag::cur.matOv = (t1.QuadPart - t0.QuadPart) * qk;
 }
 void ApplyOutputs(int frame) {
 #if defined(EIEM_MOD_ANIMATION_PROBE)
@@ -1408,7 +1421,8 @@ void ApplyOutputs(int frame) {
     // already follows native setters and only needs work on author changes.
     // Spread idle weak-reference cleanup instead of polling every Renderer.
     bool cleanup=(uintptr_t(it->first)>>4)%64==unsigned(frame)%64;
-    if((!spec||spec->controls.empty())&&!visibilityDirty&&!cleanup){++it;continue;}
+    if((!spec||spec->controls.empty()||it->second.authorSuppressed)&&!visibilityDirty&&!cleanup){++it;continue;}
+    ++EffDiag::cur.applyChecked; if(visibilityDirty)++EffDiag::cur.applyVisDirty;
     auto renderer=it->second.renderer.Get(), mesh=it->second.mesh.Get();
     if (renderer!=it->first || !Alive(renderer)) {
       auto key=it->first;++it;RetireRenderer(key);continue;
@@ -1428,7 +1442,7 @@ void ApplyOutputs(int frame) {
     auto nativeShapes=it->second.shapeCompatible&&it->second.modelReady?
       ModAnimationProbe::Apply(renderer,mesh,*spec):std::set<std::string>{};
 #endif
-    if(it->second.shapeCompatible) for (const auto& control : spec->controls) {
+    if(it->second.shapeCompatible&&!it->second.authorSuppressed) for (const auto& control : spec->controls) {
 #if defined(EIEM_MOD_ANIMATION_PROBE)
       if(nativeShapes.count(control.first))continue;
 #endif
@@ -1443,8 +1457,10 @@ void ApplyOutputs(int frame) {
 #if defined(EIEM_SHAPE_DRAW_PROBE)
       target=ShapeDrawProbe::Weight(renderer,mesh,index,target);
 #endif
+      ++EffDiag::cur.applyShapeReads;
       float before=ReadBlendShapeWeight(renderer,index);
       if (before!=target) {
+        ++EffDiag::cur.applyShapeWrites;
         WriteBlendShapeWeight(renderer,index,target);
 #if defined(EIEM_DIAGNOSTICS)
         Require(std::abs(ReadBlendShapeWeight(renderer,index)-target)<0.0001f,"runtime shape weight readback");
@@ -1491,19 +1507,12 @@ void FrameTick(void* self,void* info) {
     QueryPerformanceCounter(&tG);
     RuntimeGlobalAttachments::Frame();
     QueryPerformanceCounter(&tH);
-    static double sOrig=0,sUpd=0,sBones=0,sCloth=0,sSculpt=0,sFace=0,sAttach=0;
-    static unsigned sCount=0;
     const double k=1000.0/double(qFreq.QuadPart);
-    sOrig+=(tB.QuadPart-tA.QuadPart)*k; sUpd+=(tC.QuadPart-tB.QuadPart)*k;
-    sBones+=(tD.QuadPart-tC.QuadPart)*k; sCloth+=(tE.QuadPart-tD.QuadPart)*k;
-    sSculpt+=(tF.QuadPart-tE.QuadPart)*k; sFace+=(tG.QuadPart-tF.QuadPart)*k;
-    sAttach+=(tH.QuadPart-tG.QuadPart)*k;
-    if(++sCount>=300){
-      if(settings.DetailedDiagnostics())
-        Log("[EFF-PERF-300] orig=%.2fms upd=%.2fms bones=%.2fms cloth=%.2fms sculpt=%.2fms face=%.2fms attach=%.2fms",
-            sOrig/300.0,sUpd/300.0,sBones/300.0,sCloth/300.0,sSculpt/300.0,sFace/300.0,sAttach/300.0);
-      sOrig=sUpd=sBones=sCloth=sSculpt=sFace=sAttach=0; sCount=0;
-    }
+    EffDiag::RecordFrame(
+      (tB.QuadPart-tA.QuadPart)*k, (tC.QuadPart-tB.QuadPart)*k,
+      (tD.QuadPart-tC.QuadPart)*k, (tE.QuadPart-tD.QuadPart)*k,
+      (tF.QuadPart-tE.QuadPart)*k, (tG.QuadPart-tF.QuadPart)*k,
+      (tH.QuadPart-tG.QuadPart)*k);
 #if defined(EIEM_GAME_ANIMATION_ORDER_PROBE)
     GameAnimationOrderProbe::Frame();
 #endif

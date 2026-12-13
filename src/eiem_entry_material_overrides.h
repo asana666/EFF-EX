@@ -2785,6 +2785,7 @@ void Frame() noexcept {
     tickGlowAnim();
     return;
   }
+  ++EffDiag::cur.matOvFullScans;
   gameThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
   try{
     ruleRevision=materialOverrideRevision;
@@ -2878,7 +2879,7 @@ void Frame() noexcept {
     std::set<void*> seenRenderers;
     const bool anyMeshFilter=std::any_of(appliedRules.begin(),appliedRules.end(),[](const Rule& r){return !r.mesh.empty();});
 
-    const bool rescanRoots=(ownersChanged||controlsChanged||dirtyReady);
+    const bool rescanRoots=ownersChanged;
     for(const auto& [rootPtr,owner]:owners){
       auto found=roots.find(rootPtr);
       if(found==roots.end()||found->second.object.Get()!=rootPtr||rescanRoots){
@@ -2892,6 +2893,7 @@ void Frame() noexcept {
       }else{
         found->second.character=owner.character;found->second.isCharacter=owner.isCharacter;found->second.isUiModel=owner.isUiModel;
       }
+      if(!owner.isUiModel&&!RuntimeCharacterScanner::IsRootActive(rootPtr))continue;
       for(const auto& comp:found->second.renderers){
         auto rObj=comp.Get();
         if(!RuntimeShapes::Alive(rObj)||!seenRenderers.insert(rObj).second)continue;
@@ -2956,7 +2958,7 @@ void Frame() noexcept {
     std::unordered_set<void*> activeBaseMapMats;
     std::unordered_set<void*> activeEmissionMats;
     int newCompositesThisFrame=0;
-    bool deferredComposites=false;
+    bool deferredComposites=false; bool waitingMipComposites=false;
     for(const auto& [matPtr,visit]:uniqueMats){
       if(visit.shaderName.empty()||!RuntimeShapes::Alive(matPtr))continue;
       const bool shaderIsChar=visit.shaderName.rfind("HGRP/Character",0)==0||visit.shaderName.find("Character")!=std::string::npos;
@@ -3135,14 +3137,24 @@ void Frame() noexcept {
                 if(isSecondary&&!RuntimeMaterials::IsFaceOverlayCached(sp.origTexture.Get(),compSpec))compSpec+="&lod=1";
                 else if(!isSecondary&&isTeammateHalfRes)compSpec+="&half=1";
               }
+              static std::unordered_map<void*,unsigned> compNullRetries;
+              static uint64_t compRetryRev=~uint64_t(0);
+              const uint64_t curRetryRev=materialOverrideRevision^(revision<<1);
+              if(compRetryRev!=curRetryRev){compRetryRev=curRetryRev;compNullRetries.clear();}
+              if(!RuntimeShapes::Alive(sp.origTexture.Get()))continue;
               const bool wasCached=RuntimeMaterials::IsFaceOverlayCached(sp.origTexture.Get(),compSpec);
-              if(!wasCached&&newCompositesThisFrame>=1){
-                deferredComposites=true;
-                continue;
+              if(!wasCached){
+                auto rit=compNullRetries.find(matPtr);
+                if(rit!=compNullRetries.end()&&rit->second>=26)continue;
+                if(newCompositesThisFrame>=1){
+                  deferredComposites=true;
+                  continue;
+                }
               }
               void* compTex=RuntimeMaterials::CompositeFaceOverlayOnBaseMap(sp.origTexture.Get(),compSpec);
-              if(!wasCached)++newCompositesThisFrame;
               if(compTex&&RuntimeShapes::Alive(compTex)){
+                compNullRetries.erase(matPtr);
+                if(!wasCached)++newCompositesThisFrame;
                 int pid=propId;
                 void* ta[]={&pid,compTex};
                 Call(api.texture,matPtr,ta);
@@ -3156,6 +3168,9 @@ void Frame() noexcept {
                         visit.character.c_str(),baseMatName.c_str(),matPtr,origN.c_str(),sp.origTexture.Get(),compTex);
                   }
                 }
+              }else if(!wasCached){
+                auto& rc=compNullRetries[matPtr];
+                if(rc<26){++rc;waitingMipComposites=true;}
               }
             }else if(const auto* lease=RuntimeMaterials::RequestDissolveTexture(
                 (texRule.texturePath.rfind("procedural:glow_tattoo",0)==0&&!visit.isUiModel&&!primaryChar.empty()&&!visit.character.empty()&&visit.character!=primaryChar)
@@ -3206,7 +3221,7 @@ void Frame() noexcept {
       }
     }
 
-    if(deferredComposites){dirty=true;nextDirtyScan=now+16;}
+    if(deferredComposites){dirty=true;nextDirtyScan=now+16;}else if(waitingMipComposites){dirty=true;nextDirtyScan=now+150;}
 
     // Granularly restore any previously modified property that is no longer targeted
     for(auto it=tracked.begin();it!=tracked.end();){

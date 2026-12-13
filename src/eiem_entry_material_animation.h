@@ -3117,6 +3117,53 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     if(cIt!=origBaseCache.end()&&cIt->second.w==cw&&cIt->second.h==ch&&cIt->second.rgba.size()==expectedBytes){
       rgba=cIt->second.rgba;
     }else{
+      // Guard against Unity Texture Streaming: if origTex is currently degraded to a low-res
+      // streamed mipmap (loadedMipmapLevel > 1), request mip 0 and defer baking instead of
+      // permanently baking blurry 8x8/16x16 mip texels into faceComposites.
+      struct StreamMipApi {
+        bool tried=false;
+        void* getStreaming=nullptr;
+        void* getLoadedMip=nullptr;
+        void* setReqMip=nullptr;
+        void* clearReqMip=nullptr;
+      };
+      static StreamMipApi smApi;
+      if(!smApi.tried){
+        smApi.tried=true;
+        size_t ac=0;
+        if(auto asms=il2cpp_domain_get_assemblies(il2cpp_domain_get(),&ac)){
+          if(auto tc=FindClass("UnityEngine","Texture2D",asms,ac)){
+            smApi.getStreaming=Exact(tc,"get_streamingMipmaps",{},"System.Boolean",false);
+            smApi.getLoadedMip=Exact(tc,"get_loadedMipmapLevel",{},"System.Int32",false);
+            smApi.setReqMip=Exact(tc,"set_requestedMipmapLevel",{"System.Int32"},"System.Void",false);
+            smApi.clearReqMip=Exact(tc,"ClearRequestedMipmapLevel",{},"System.Void",false);
+          }
+        }
+      }
+      bool requestedFullMip=false;
+      if(smApi.getStreaming&&smApi.getLoadedMip&&api.textureClass&&il2cpp_object_get_class&&il2cpp_object_get_class(origTex)==api.textureClass){
+        try{
+          if(Scalar<unsigned char>(smApi.getStreaming,origTex)){
+            const int loadedMip=Scalar<int>(smApi.getLoadedMip,origTex);
+            static std::unordered_map<void*,unsigned> mipWaitRetries;
+            if(loadedMip>1){
+              if(smApi.setReqMip){int req=0;void* ra[]={&req};Call(smApi.setReqMip,origTex,ra);}
+              auto& retries=mipWaitRetries[origTex];
+              if(retries<25){
+                if(retries==0){
+                  std::string tn;
+                  try{tn=String(Call(RuntimeShapes::api.name,origTex));}catch(...){}
+                  Log("[BODY-MIP-WAIT] deferring composite for %s(%p) loadedMip=%d -> requested mip 0",tn.c_str(),origTex,loadedMip);
+                }
+                ++retries;
+                return nullptr;
+              }
+            }
+            mipWaitRetries.erase(origTex);
+            requestedFullMip=true;
+          }
+        }catch(...){}
+      }
       int depth=0,rtFmt=0,rtRw=isBodyWetSpec?1:2;
       if(compositeApi.rtGetTemp5){
         void* a[]={&cw,&ch,&depth,&rtFmt,&rtRw};
@@ -3132,6 +3179,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
 
       void* blitArgs[]={origTex,rt};
       Call(compositeApi.gfxBlit,nullptr,blitArgs);
+      if(requestedFullMip&&smApi.clearReqMip){try{Call(smApi.clearReqMip,origTex);}catch(...){}}
 
       prevRt=Call(compositeApi.rtGetActive,nullptr);
       void* setRtArgs[]={rt};

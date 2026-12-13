@@ -109,6 +109,8 @@ struct InstalledGeneration {
   uint64_t serial=0;
   uint64_t comparedWith=0;
   bool legacyLuaPanels=false;
+  bool lazyLoadHiddenParts=false;
+  N::Author::LazyOmittedParts lazyOmittedParts;
   std::map<std::string,std::shared_ptr<N::Author>> authors;
   std::vector<EiemMeshTargetDirectory::Target> declaredTargets;
   std::vector<EiemMeshTargetDirectory::Target> targets;
@@ -156,10 +158,11 @@ struct PreparationComposition {
   std::vector<std::shared_ptr<N::Author>> authors;
   std::shared_ptr<N::Author> combined;
   N::Author& Get(const std::vector<std::shared_ptr<N::Author>>& requested,
-      const EiemCharacterMods::Choices& appearance){
+      const EiemCharacterMods::Choices& appearance,
+      const N::Author::LazyOmittedParts& lazyOmitted={}){
     if(authors!=requested){
       EiemLoadPerformance::Scope performance(EiemLoadPerformance::DemandCompose);
-      combined=N::Author::Compose(requested,appearance);
+      combined=N::Author::Compose(requested,appearance,lazyOmitted);
       authors=requested;
     }
     return *combined;
@@ -237,7 +240,7 @@ void PrepareReplacement(uint64_t token,uint64_t scope,R::Reader& reader,const st
     if(!authorPackages.empty()){
       // All inputs in the group share the same declarations and appearance.
       // Mesh metadata filled by one carrier is valid for its other consumers.
-      phase("compose-authors");auto* combined=&(groupComposition?*groupComposition:localComposition).Get(authorPackages,manifest->catalog->appearance);
+      phase("compose-authors");auto* combined=&(groupComposition?*groupComposition:localComposition).Get(authorPackages,manifest->catalog->appearance,manifest->catalog->lazyOmittedParts);
       phase("stage-mesh-carrier");
       auto carrier=[&]{EiemLoadPerformance::Scope performance(EiemLoadPerformance::DemandCarrier);return N::StageCarrier(transaction,reader,mi,*combined,combinedTargets);}();++carriers;carrierParts+=carrier.parts.size();
       for(const auto& part:carrier.parts)carrierPartIds.insert(part.part);
@@ -890,6 +893,86 @@ void Report(int frame) noexcept {
   Log("[DEMAND-PROBE-STATS] frame=%d fileEvents=%llu unassociated=%llu unrelated=%llu inspected=%llu meshBindings=%llu exactRendererRefs=%llu assetEvents=%llu gaps=%llu liveRoutes=%zu vfsEvents=%llu matchedVfs=%llu readBytes=%llu decodedBytes=%llu inspectMs=%.3f maxInspectMs=%.3f nativeObjectsCreatedByEff=0",frame,fileEvents.load(),unknownFiles.load(),unrelatedFiles.load(),candidateFiles.load(),exactBindings.load(),exactReferences.load(),assetEvents.load(),gaps.load(),registry.Size(),vfsEvents.load(),matchedVfs.load(),readBytes.load(),decodedBytes.load(),inspectMicros.load()/1000.0,maxInspectMicros.load()/1000.0);
 }
 #if defined(EIEM_DEMAND_NATIVE_ACCEPTANCE)
+std::set<std::string> ComputeLazyOmittedForAuthor(const N::Author& author,
+    const EiemVariables* liveEffective=nullptr){
+  std::set<std::string> omitted;
+  const auto& package=author.package;
+  if(package.parts.empty())return omitted;
+  std::set<std::string> protectedParts;
+  for(const auto& [eid,effect]:package.effects){
+    if(!effect.part.empty())protectedParts.insert(effect.part);
+  }
+  std::set<std::string> animVars;
+  for(const auto& [cid,clip]:package.shapeAnimations){
+    for(const auto& [vname,samples]:clip.tracks)animVars.insert(vname);
+  }
+  if(package.program&&!animVars.empty()){
+    bool expanded=true;
+    while(expanded){
+      expanded=false;
+      for(const auto& [pname,param]:package.program->parameters){
+        if(!param.computed||animVars.count(pname))continue;
+        for(const auto& dep:param.computed.Dependencies()){
+          if(animVars.count(dep)){animVars.insert(pname);expanded=true;break;}
+        }
+      }
+    }
+  }
+  if(!animVars.empty()){
+    for(const auto& [partId,part]:package.parts){
+      if(!part.visible)continue;
+      bool usesAnim=false;
+      EiemExpression::VisitTree(part.visible.get(),[&](const EiemExpression& node){
+        if(!usesAnim&&node.op==EiemExpression::Variable&&animVars.count(node.variable))usesAnim=true;
+      });
+      if(usesAnim)protectedParts.insert(partId);
+    }
+  }
+  EiemVariables computedEffective;
+  const EiemVariables* effective=liveEffective;
+  if(!effective){
+    auto values=package.defaults;
+    if(!package.persistent.empty()){
+      try{values=RuntimeControls::preferences.PreviewFull(package).values;}
+      catch(const std::exception&){}
+    }
+    if(package.program){
+      try{values=EiemControlProgram::Evaluate(*package.program,std::move(values));}
+      catch(const std::exception&){}
+    }
+    computedEffective=std::move(values);
+    effective=&computedEffective;
+  }
+  for(const auto& [partId,part]:package.parts){
+    if(part.mesh.empty()||!part.visible||protectedParts.count(partId))continue;
+    bool visible=true;
+    try{visible=(part.visible->Evaluate(*effective)!=0);}
+    catch(const std::exception&){visible=true;}
+    if(!visible)omitted.insert(partId);
+  }
+  return omitted;
+}
+void ApplyLazyOmittedParts(InstalledGeneration& next,bool enabled){
+  next.lazyLoadHiddenParts=enabled;
+  next.lazyOmittedParts.clear();
+  if(!enabled)return;
+  size_t totalParts=0,totalOmitted=0,modsWithOmitted=0;
+  for(const auto& [modId,author]:next.authors){
+    if(!author||author->package.parts.empty())continue;
+    const size_t partCount=author->package.parts.size();
+    totalParts+=partCount;
+    auto omitted=ComputeLazyOmittedForAuthor(*author);
+    if(!omitted.empty()){
+      totalOmitted+=omitted.size();
+      ++modsWithOmitted;
+      Log("[DEMAND-LAZY-MOD] generation=%llu mod=%s total=%zu active=%zu omitted=%zu",
+        (unsigned long long)next.serial,modId.c_str(),partCount,partCount-omitted.size(),omitted.size());
+      next.lazyOmittedParts.emplace(modId,std::move(omitted));
+    }
+  }
+  Log("[DEMAND-LAZY-PARTS] generation=%llu enabled=1 totalParts=%zu activeParts=%zu omittedParts=%zu modsWithOmitted=%zu",
+    (unsigned long long)next.serial,totalParts,totalParts-totalOmitted,totalOmitted,modsWithOmitted);
+}
 void RefreshGenerationDelta(InstalledGeneration& next,const InstalledGeneration* previous){
   next.dissolveShaders.clear();
   for(const auto& row:next.authors)EiemMaterialSwitch::CollectDissolveShaders(row.second->package,next.dissolveShaders);
@@ -923,6 +1006,41 @@ void RefreshGenerationDelta(InstalledGeneration& next,const InstalledGeneration*
     };
     changes(next);changes(*previous);
   }
+  if(previous&&(previous->lazyLoadHiddenParts!=next.lazyLoadHiddenParts||
+                previous->lazyOmittedParts!=next.lazyOmittedParts)){
+    const auto markModParts=[&](const InstalledGeneration& source,const std::string& modId,
+                                const std::set<std::string>& diffParts){
+      if(diffParts.empty())return;
+      auto author=source.authors.find(modId);
+      if(author==source.authors.end()||!author->second)return;
+      const auto& pkg=author->second->package;
+      for(const auto& [ruleId,rule]:pkg.rules){
+        const bool touches=std::any_of(rule.parts.begin(),rule.parts.end(),
+          [&](const std::string& pid){return diffParts.count(pid)!=0;});
+        if(!touches)continue;
+        for(const auto& [lod,target]:rule.targets){
+          next.delta.targets.emplace(target.path,target.asset);
+          next.delta.changed=true;
+        }
+      }
+    };
+    std::set<std::string> allMods;
+    for(const auto& [modId,_]:previous->lazyOmittedParts)allMods.insert(modId);
+    for(const auto& [modId,_]:next.lazyOmittedParts)allMods.insert(modId);
+    static const std::set<std::string> kEmptySet;
+    for(const auto& modId:allMods){
+      auto itOld=previous->lazyOmittedParts.find(modId);
+      auto itNew=next.lazyOmittedParts.find(modId);
+      const auto& oldSet=itOld==previous->lazyOmittedParts.end()?kEmptySet:itOld->second;
+      const auto& newSet=itNew==next.lazyOmittedParts.end()?kEmptySet:itNew->second;
+      if(oldSet==newSet)continue;
+      std::set<std::string> symDiff;
+      for(const auto& p:oldSet)if(!newSet.count(p))symDiff.insert(p);
+      for(const auto& p:newSet)if(!oldSet.count(p))symDiff.insert(p);
+      markModParts(next,modId,symDiff);
+      markModParts(*previous,modId,symDiff);
+    }
+  }
   next.deltaBundles.clear();next.deltaRoutes.clear();
   auto retainRoutes=[&](const auto& targets){
     for(const auto& target:targets)if(!target.bundle.empty()&&next.delta.targets.count({target.source.path,target.source.asset})){
@@ -945,7 +1063,7 @@ void ApplyAppearance(InstalledGeneration& next){
 }
 std::shared_ptr<const InstalledGeneration> BuildInstalledGeneration(
     const std::shared_ptr<const std::vector<Package>>& expectedPackages={},unsigned textureMaxSize=0,
-    const EiemCharacterMods::Choices& choices={},bool legacyLuaPanels=false){
+    const EiemCharacterMods::Choices& choices={},bool legacyLuaPanels=false,bool lazyLoadHiddenParts=false){
   auto begin=std::chrono::steady_clock::now();std::map<std::string,std::shared_ptr<N::Author>> next;auto graph=std::make_shared<std::vector<Package>>();std::vector<EiemMeshTargetDirectory::Target> selected;
   EiemDemandGenerationDiff::Snapshot snapshot;
   auto previous=std::atomic_load(&installedGeneration);
@@ -1042,6 +1160,7 @@ std::shared_ptr<const InstalledGeneration> BuildInstalledGeneration(
     if(!effect.targetPath.empty()&&!effect.targetAsset.empty())result->observedMeshTargets.insert({effect.targetPath,effect.targetAsset});
     for(const auto& lod:effect.lodTargets)result->observedMeshTargets.insert({lod.path,lod.asset});
   }
+  ApplyLazyOmittedParts(*result,lazyLoadHiddenParts);
   RefreshGenerationDelta(*result,previous.get());
   Log("[DEMAND-AUTHOR-DECLARATIONS] generation=%llu mods=%zu targets=%zu ms=%.3f meshTextureEffectPayloadBytes=0 compiledInputsRead=0 consumerPfbEnumeration=0",
     (unsigned long long)result->serial,graph->size(),result->targets.size(),std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count());
@@ -1071,11 +1190,12 @@ std::shared_ptr<const InstalledGeneration> PrepareInstalledGeneration(
     const std::shared_ptr<const std::vector<Package>>& expectedPackages){
   auto current=CurrentInstalledGeneration();
   const auto config=settings.Get();
-  return BuildInstalledGeneration(expectedPackages,config.modTextureMaxSize,current?current->appearanceChoices:EiemCharacterMods::Choices{},config.legacyLuaPanels);
+  return BuildInstalledGeneration(expectedPackages,config.modTextureMaxSize,current?current->appearanceChoices:EiemCharacterMods::Choices{},config.legacyLuaPanels,config.lazyLoadHiddenParts);
 }
 std::shared_ptr<const InstalledGeneration> PrepareInstalledGeneration(unsigned textureMaxSize){
   auto current=CurrentInstalledGeneration();
-  return BuildInstalledGeneration({},textureMaxSize,current?current->appearanceChoices:EiemCharacterMods::Choices{},settings.Get().legacyLuaPanels);
+  const auto config=settings.Get();
+  return BuildInstalledGeneration({},textureMaxSize,current?current->appearanceChoices:EiemCharacterMods::Choices{},config.legacyLuaPanels,config.lazyLoadHiddenParts);
 }
 std::shared_ptr<const InstalledGeneration> PrepareHiddenGeneration(EiemCharacterMods::Choices choices){
   auto next=std::make_shared<InstalledGeneration>();next->serial=++installedGenerationSerial;
@@ -1094,7 +1214,7 @@ std::shared_ptr<const std::vector<Package>> ReadInstalledPackages(const EiemGlob
   EiemCharacterMods::Choices choices;
   try{choices=EiemCharacterMods::ReadChoices(gameDirectory/"plugin"/"eff_appearance.ini");}
   catch(const std::exception& error){Log("[EFF-APPEARANCE] settings=%s",error.what());}
-  auto next=BuildInstalledGeneration({},config.modTextureMaxSize,choices,config.legacyLuaPanels);
+  auto next=BuildInstalledGeneration({},config.modTextureMaxSize,choices,config.legacyLuaPanels,config.lazyLoadHiddenParts);
   RuntimeControls::panel.PublishAppearance(std::make_shared<const EiemCharacterMods::Choices>(next->appearance));
   auto packages=next->packages;PublishInstalledGeneration(std::move(next));return packages;
 }

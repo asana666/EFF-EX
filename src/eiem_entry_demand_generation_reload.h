@@ -16,6 +16,7 @@ struct Prepared {
   bool modsHidden=false;
   bool reloadConfig=false;
   bool saveAppearance=false;
+  bool lazyPartReload=false;
 };
 enum class OwnerPhase {AwaitExisting, Queued, Released, WaitingModel, WaitingUI, Done, Ended, Failed};
 struct OwnerReload {
@@ -54,6 +55,13 @@ struct AppearanceRequest {std::string character,mod;bool automatic=false;};
 std::optional<AppearanceRequest> appearanceRequest;
 bool settlingAppearance=false;
 std::shared_ptr<const DemandLoadingProbe::InstalledGeneration> appearanceToSave;
+constexpr ULONGLONG kLazyPartDebounceMs=220;
+struct LazyPartDebounce {
+  std::set<std::string> dirtyMods;
+  ULONGLONG scheduledAt=0;
+};
+std::optional<LazyPartDebounce> pendingLazyDebounce; // main-thread only
+std::optional<EiemDemandNativeAssembly::Author::LazyOmittedParts> lazyPartRequest; // guarded by mutex
 struct HiddenControls {
   std::filesystem::path root;
   EiemVariables values;
@@ -95,6 +103,78 @@ bool RequestAppearance(const std::string& character,const std::string& mod,bool 
   RuntimeControls::panel.appearanceStatus=EiemControlPanel::AppearanceStatus::Pending;
   SetEvent(queueEvent);
   return true;
+}
+bool HasLazyPartRequest() {
+  std::lock_guard<std::mutex> lock(mutex);
+  return lazyPartRequest.has_value();
+}
+void OnControlsChanged(const std::string& packageId) {
+  if(!FullResourceReload::enabled||!DemandLoadingProbe::enabled.load()||modsHidden)return;
+  if(!settings.Get().lazyLoadHiddenParts)return;
+  auto installed=DemandLoadingProbe::CurrentInstalledGeneration();
+  if(!installed||!installed->lazyLoadHiddenParts)return;
+  auto omIt=installed->lazyOmittedParts.find(packageId);
+  if(omIt==installed->lazyOmittedParts.end()||omIt->second.empty())return;
+  auto ownerIt=RuntimeControls::controlOwners.find(packageId);
+  if(ownerIt==RuntimeControls::controlOwners.end()||!ownerIt->second)return;
+  const auto& pkg=*ownerIt->second;
+  const auto& vals=RuntimeControls::EffectiveValues(packageId);
+  bool anyMissed=false;
+  for(const auto& partId:omIt->second){
+    auto partIt=pkg.parts.find(partId);
+    if(partIt==pkg.parts.end()||!partIt->second.visible)continue;
+    bool vis=false;
+    try{vis=(partIt->second.visible->Evaluate(vals)!=0);}
+    catch(const std::exception&){vis=true;}
+    if(vis){anyMissed=true;break;}
+  }
+  if(!anyMissed)return;
+  if(!pendingLazyDebounce)pendingLazyDebounce.emplace();
+  pendingLazyDebounce->dirtyMods.insert(packageId);
+  pendingLazyDebounce->scheduledAt=GetTickCount64()+kLazyPartDebounceMs;
+}
+void CheckLazyPartsAfterRestore() {
+  if(!FullResourceReload::enabled||!DemandLoadingProbe::enabled.load()||modsHidden)return;
+  if(!settings.Get().lazyLoadHiddenParts||!RuntimeControls::controlGraph)return;
+  auto installed=DemandLoadingProbe::CurrentInstalledGeneration();
+  if(!installed||!installed->lazyLoadHiddenParts||installed->lazyOmittedParts.empty())return;
+  for(const auto& [modId,omitted]:installed->lazyOmittedParts){
+    if(!omitted.empty())OnControlsChanged(modId);
+  }
+}
+void FlushLazyPartDebounce() {
+  if(!pendingLazyDebounce||active||RuntimeControls::storyOwnsAnimation||
+     hasPendingCandidate.load(std::memory_order_acquire))return;
+  if(GetTickCount64()<pendingLazyDebounce->scheduledAt)return;
+  auto dirty=std::move(pendingLazyDebounce->dirtyMods);
+  pendingLazyDebounce.reset();
+  if(modsHidden||!settings.Get().lazyLoadHiddenParts)return;
+  auto installed=DemandLoadingProbe::CurrentInstalledGeneration();
+  if(!installed||!installed->lazyLoadHiddenParts)return;
+  EiemDemandNativeAssembly::Author::LazyOmittedParts nextOmittedByMod;
+  for(const auto& modId:dirty){
+    auto authorIt=installed->authors.find(modId);
+    if(authorIt==installed->authors.end()||!authorIt->second)continue;
+    if(!RuntimeControls::controlOwners.count(modId))continue;
+    const auto& vals=RuntimeControls::EffectiveValues(modId);
+    auto newOmitted=DemandLoadingProbe::ComputeLazyOmittedForAuthor(*authorIt->second,&vals);
+    static const std::set<std::string> kEmptySet;
+    auto oldIt=installed->lazyOmittedParts.find(modId);
+    const auto& oldOmitted=oldIt==installed->lazyOmittedParts.end()?kEmptySet:oldIt->second;
+    // Only trigger a reload if at least one previously omitted part is now needed.
+    size_t newlyNeeded=0;
+    for(const auto& pid:oldOmitted)if(!newOmitted.count(pid))++newlyNeeded;
+    if(!newlyNeeded)continue;
+    Log("[DEMAND-LAZY-TRIGGER] mod=%s newlyNeeded=%zu oldOmitted=%zu newOmitted=%zu",
+      modId.c_str(),newlyNeeded,oldOmitted.size(),newOmitted.size());
+    nextOmittedByMod.emplace(modId,std::move(newOmitted));
+  }
+  if(nextOmittedByMod.empty())return;
+  {std::lock_guard<std::mutex> lock(mutex);
+    if(!lazyPartRequest)lazyPartRequest.emplace();
+    for(auto& [modId,omSet]:nextOmittedByMod)(*lazyPartRequest)[modId]=std::move(omSet);
+  }
+  if(queueEvent)SetEvent(queueEvent);
 }
 void FlushAppearance() {
   std::shared_ptr<const DemandLoadingProbe::InstalledGeneration> saved;
@@ -243,7 +323,7 @@ std::shared_ptr<const DemandLoadingProbe::InstalledGeneration> ExcludeMods(
     const std::set<std::string>& excluded) {
   if(excluded.empty())return source;
   auto next=std::make_shared<DemandLoadingProbe::InstalledGeneration>(*source);
-  for(const auto& id:excluded){next->authors.erase(id);next->snapshot.erase(id);}
+  for(const auto& id:excluded){next->authors.erase(id);next->snapshot.erase(id);next->lazyOmittedParts.erase(id);}
   auto removeExcluded=[&](auto& targets){
     targets.erase(std::remove_if(targets.begin(),targets.end(),[&](const auto& target){
       return excluded.count(target.mod)!=0;
@@ -353,18 +433,22 @@ Owner MakeUIOwner(void* root,const FullResourceReload::LiveUIModel& live) {
 
 void Prepare(bool toggle=false,bool readConfig=true) {
   std::optional<AppearanceRequest> requested;
+  std::optional<EiemDemandNativeAssembly::Author::LazyOmittedParts> requestedLazy;
   try {
     auto candidate=std::make_shared<Prepared>();
     std::shared_ptr<const DemandLoadingProbe::InstalledGeneration> previous;
     bool useInstalledDeclarations=false;
+    bool useLazyFastPath=false;
     {std::lock_guard<std::mutex> lock(mutex);
       const bool current=committing?committing->modsHidden:modsHidden;
       requested.swap(appearanceRequest);
+      requestedLazy.swap(lazyPartRequest);
       candidate->modsHidden=pending?pending->modsHidden:current;
       if(toggle)candidate->modsHidden=!candidate->modsHidden;
       candidate->reloadConfig=readConfig||(pending&&pending->reloadConfig);
       candidate->saveAppearance=bool(requested)||(pending&&pending->saveAppearance);
       useInstalledDeclarations=requested&&!candidate->reloadConfig&&!candidate->modsHidden&&!pending&&!committing&&!modsHidden;
+      useLazyFastPath=requestedLazy&&!requested&&!toggle&&!candidate->reloadConfig&&!candidate->modsHidden&&!pending&&!committing&&!modsHidden;
       if(!candidate->modsHidden&&pending&&pending->saveAppearance)previous=pending->generation;
       else if(committing)previous=committing->generation;
       if(toggle&&!candidate->reloadConfig&&!candidate->saveAppearance&&candidate->modsHidden==current){
@@ -386,14 +470,25 @@ void Prepare(bool toggle=false,bool readConfig=true) {
         if(requested->automatic)choices.erase(requested->character);
         else choices.insert_or_assign(requested->character,requested->mod);
       }
-      if(useInstalledDeclarations&&previous&&DemandLoadingProbe::InstalledGenerationFilesUnchanged(*previous)){
+      if(useLazyFastPath&&previous&&DemandLoadingProbe::InstalledGenerationFilesUnchanged(*previous)){
+        auto selected=std::make_shared<DemandLoadingProbe::InstalledGeneration>(*previous);
+        selected->serial=++DemandLoadingProbe::installedGenerationSerial;
+        selected->lazyLoadHiddenParts=candidate->config.lazyLoadHiddenParts;
+        for(const auto& [modId,newOmitted]:*requestedLazy){
+          if(newOmitted.empty())selected->lazyOmittedParts.erase(modId);
+          else selected->lazyOmittedParts[modId]=newOmitted;
+        }
+        DemandLoadingProbe::RefreshGenerationDelta(*selected,previous.get());
+        candidate->generation=std::move(selected);
+        candidate->lazyPartReload=true;
+      }else if(useInstalledDeclarations&&previous&&DemandLoadingProbe::InstalledGenerationFilesUnchanged(*previous)){
         auto selected=std::make_shared<DemandLoadingProbe::InstalledGeneration>(*previous);
         selected->serial=++DemandLoadingProbe::installedGenerationSerial;
         selected->appearanceChoices=std::move(choices);
         DemandLoadingProbe::ApplyAppearance(*selected);
         DemandLoadingProbe::RefreshGenerationDelta(*selected,previous.get());
         candidate->generation=std::move(selected);
-      }else candidate->generation=DemandLoadingProbe::BuildInstalledGeneration({},candidate->config.modTextureMaxSize,choices,candidate->config.legacyLuaPanels);
+      }else candidate->generation=DemandLoadingProbe::BuildInstalledGeneration({},candidate->config.modTextureMaxSize,choices,candidate->config.legacyLuaPanels,candidate->config.lazyLoadHiddenParts);
     }
     Require(bool(candidate->generation),"Format 3 F10 candidate generation is absent");
     Require(DemandLoadingProbe::InstalledGenerationFilesUnchanged(*candidate->generation),
@@ -605,10 +700,12 @@ void Commit(std::shared_ptr<Prepared> candidate) {
   const bool reuseResources=installed&&!candidate->generation->delta.changed&&
     installed->snapshot==candidate->generation->snapshot&&
     installed->legacyLuaPanels==candidate->generation->legacyLuaPanels&&
-    installed->appearanceChoices==candidate->generation->appearanceChoices;
+    installed->appearanceChoices==candidate->generation->appearanceChoices&&
+    installed->lazyLoadHiddenParts==candidate->generation->lazyLoadHiddenParts&&
+    installed->lazyOmittedParts==candidate->generation->lazyOmittedParts;
   const auto& resources=reuseResources?installed:candidate->generation;
   RuntimeControls::State controls=RuntimeControls::PrepareInstalled(candidate->generation->packages,candidate->generation->standalone,candidate->config);
-  RuntimeControls::MergeLive(controls);
+  RuntimeControls::MergeLive(controls,RuntimeControls::Down,candidate->lazyPartReload);
   std::map<std::string,HiddenControls> capture;
   if(candidate->modsHidden&&!modsHidden&&RuntimeControls::controlGraph)
     for(const auto& package:*RuntimeControls::controlGraph){
@@ -739,6 +836,7 @@ void Commit(std::shared_ptr<Prepared> candidate) {
       int(modsHidden),(unsigned long long)resources->serial,
       std::chrono::duration<double,std::milli>(selectionEnd-selectionBegin).count(),
       std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count());
+    if(!modsHidden)CheckLazyPartsAfterRestore();
   }
   committedGeneration=resources->serial;active=true;
   size_t ownerCount=0;for(const auto& batch:reloads)ownerCount+=batch.owners.size();
@@ -1105,6 +1203,7 @@ void ResumeDeferredPrefabRetries() {
 }
 
 void Frame() {
+  if(RuntimeShapes::Main())FlushLazyPartDebounce();
   std::shared_ptr<Prepared> candidate;
   // Leave a pending appearance/reload request queued until native story setup
   // and cleanup finish. A transaction that has released an owner must settle.

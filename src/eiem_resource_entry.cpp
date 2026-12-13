@@ -1401,7 +1401,7 @@ void ProcessReloadRequests() {
   DemandGenerationReload::FlushAppearance();
   const bool toggle=(toggleModsRequests.exchange(0)&1)!=0;
   const bool readConfig=reload.exchange(false);
-  if(readConfig||toggle||DemandGenerationReload::HasAppearanceRequest()){
+  if(readConfig||toggle||DemandGenerationReload::HasAppearanceRequest()||DemandGenerationReload::HasLazyPartRequest()){
     if(FullResourceReload::enabled&&DemandLoadingProbe::enabled.load())
       DemandGenerationReload::Prepare(toggle,readConfig);
     else Log("[DEMAND-F10-REJECT] phase=trigger reason=format3DemandRuntimeUnavailable previousGenerationRetained=1");
@@ -1868,6 +1868,7 @@ DWORD StartImpl() {
   RuntimeControls::panel.globalAttachments.Init(gameDirectory/"plugin"/"eff_attachments.ini");
   RuntimeControls::panel.logDirectory=logPath.parent_path().u8string();
   RuntimeControls::panel.requestAppearance=DemandGenerationReload::RequestAppearance;
+  RuntimeControls::onLazyVisibilityChanged=DemandGenerationReload::OnControlsChanged;
   RuntimeControls::panel.diagnostic=[](const std::string& message){Log("[CONTROL-PANEL-GRAPHICS] %s",message.c_str());};
   HANDLE panelThread=CreateThread(nullptr,0,EiemControlPanel::Window::Run,&RuntimeControls::panel,0,nullptr);
   if(panelThread) {CloseHandle(panelThread);Log("[CONTROL-PANEL] workerStarted=1 shortcut=gui selectedModOnly=1");}

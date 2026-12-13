@@ -81,6 +81,7 @@ std::set<std::pair<std::string,std::string>> boundAnimations;
 std::map<std::string,bool> keySwitchEnabled;
 bool (*shortcutModelRendered)(const std::string&) = nullptr;
 std::set<std::string> (*collectLiveCharacters)() = nullptr;
+void (*onLazyVisibilityChanged)(const std::string&) = nullptr;
 std::map<std::string,std::string> liveDisplayNames;
 bool liveDisplayNamesDirty=true;
 std::shared_ptr<const std::map<std::string,std::string>> liveDisplayNamesSnapshot;
@@ -1117,7 +1118,7 @@ void LoadControls(const std::shared_ptr<const std::vector<Package>>& graph) {
   auto next=PrepareInstalled(graph,DemandLoadingProbe::StandalonePackages(DemandLoadingProbe::CurrentInstalledGeneration()),settings.Get());
   Swap(next);
 }
-void MergeLive(State& next,bool (*sample)(const EiemKeyChord&)=Down) {
+void MergeLive(State& next,bool (*sample)(const EiemKeyChord&)=Down,bool preserveAllLive=false) {
   Require(bool(next.graph) && sample,"reload controls candidate missing");
   for(const auto& p:*next.graph) {
     next.keySwitchEnabled[p.id]=keySettings.Preview(p);
@@ -1144,8 +1145,20 @@ void MergeLive(State& next,bool (*sample)(const EiemKeyChord&)=Down) {
     if(p.program&&previous&&previous->program&&oldValues!=variables.end())for(const auto& row:p.program->parameters){const auto& d=row.second;auto old=previous->program->parameters.find(row.first);
       if(d.computed)continue;
       next.variables.at(p.id).at(row.first)=p.defaults.at(row.first);
-      if(!d.retain||old==previous->program->parameters.end()||old->second.computed||old->second.type!=d.type||!oldValues->second.count(row.first))continue;
+      if(!preserveAllLive&&!d.retain)continue;
+      if(old==previous->program->parameters.end()||old->second.computed||old->second.type!=d.type||!oldValues->second.count(row.first))continue;
       try{auto value=retained(row.first,oldValues->second.at(row.first));d.Validate(value);next.variables.at(p.id).at(row.first)=value;}catch(const std::exception&){}
+    }
+    if(preserveAllLive&&previous&&oldValues!=variables.end()){
+      for(const auto& [name,val]:oldValues->second){
+        if(!p.defaults.count(name))continue;
+        if(p.program){
+          auto param=p.program->parameters.find(name);
+          if(param!=p.program->parameters.end()&&param->second.computed)continue;
+        }
+        try{EiemEntryPreferences::Validate(p,{{name,val}});next.variables.at(p.id).at(name)=val;}
+        catch(const std::exception&){}
+      }
     }
     for(const auto& key:p.bindings) next.held[p.id+"/"+key.id]=sample(key.key);
     if(previous&&animations.count(p.id))next.animations.at(p.id).RetainCompatible(p,*previous,animations.at(p.id));
@@ -1263,6 +1276,7 @@ void Changed(const std::string& package,bool fromAnimation=false){
   if(!dissolveRulesDirty&&renderRules.conditionalDissolveOwners.count(package))dissolveRulesDirty=true;
   if(!materialRulesDirty&&renderRules.globalMaterialOwners.count(package))materialRulesDirty=true;
   if(!boneRulesDirty&&(renderRules.boneSculptOwners.count(package)||renderRules.boneAttachOwners.count(package)))boneRulesDirty=true;
+  if(!fromAnimation&&onLazyVisibilityChanged)onLazyVisibilityChanged(package);
 }
 using PlaybackCommand=std::pair<EiemControlProgram::Instruction::Op,std::string>;
 struct QueuedParameterEvent {

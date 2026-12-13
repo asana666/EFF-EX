@@ -771,7 +771,7 @@ void Frame() noexcept {
     if (cachedFaceRev != curFaceRev || cachedFaceCfgRev != curFaceCfgRev || nowFaceTick >= nextFaceCacheRefresh) {
       cachedFaceRev = curFaceRev;
       cachedFaceCfgRev = curFaceCfgRev;
-      nextFaceCacheRefresh = nowFaceTick + 2000;
+      nextFaceCacheRefresh = nowFaceTick + 10000;
       cachedFaceRoots.clear();
       std::unordered_set<void*> seenRoots;
       auto collectRoot = [&](void* root, const std::string& path, bool isUi) {

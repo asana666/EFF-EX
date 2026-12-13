@@ -2702,18 +2702,20 @@ void Frame() noexcept {
   static ULONGLONG nextVisPollAt=0;
   static uint64_t lastVisHash=0;
   if(!roots.empty()&&!materialOverrides.empty()&&now>=nextVisPollAt){
-    nextVisPollAt=now+300;
+    nextVisPollAt=now+1000;
     uint64_t vh=1469598103934665603ULL;
     for(const auto& [rp,rt]:roots){
       for(const auto& comp:rt.renderers){
         void* rObj=comp.Get();
         if(!RuntimeShapes::Alive(rObj))continue;
+        // Skip VFX/weapon MeshRenderers that blink constantly during combat/movement
+        if(RuntimeShapes::RendererKind(rObj)!=137)continue;
         const uint64_t bit=isRendererVisibleFast(rObj)?1ULL:0ULL;
         vh^=(reinterpret_cast<uintptr_t>(rObj)<<1)|bit;
         vh*=1099511628211ULL;
       }
     }
-    if(lastVisHash!=0&&vh!=lastVisHash){dirty=true;nextDirtyScan=0;}
+    if(lastVisHash!=0&&vh!=lastVisHash){dirty=true;nextDirtyScan=std::min(nextDirtyScan,now+500);}
     lastVisHash=vh;
   }
   const bool dirtyReady=dirty&&now>=nextDirtyScan;
@@ -3143,7 +3145,7 @@ void Frame() noexcept {
       }
     }
 
-    if(deferredComposites){dirty=true;nextDirtyScan=now+16;}else if(waitingMipComposites){dirty=true;nextDirtyScan=now+150;}
+    if(deferredComposites){dirty=true;nextDirtyScan=now+32;}else if(waitingMipComposites){dirty=true;nextDirtyScan=now+200;}
 
     // Granularly restore any previously modified property that is no longer targeted
     for(auto it=tracked.begin();it!=tracked.end();){

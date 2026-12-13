@@ -16,7 +16,7 @@ struct Api {void *blockClass=nullptr,*ctor=nullptr,*copy=nullptr,*clear=nullptr,
  void *blockTexture=nullptr,*rendererBounds=nullptr;
  void *shaderPropCount=nullptr,*shaderPropName=nullptr,*shaderPropType=nullptr,*shaderPropRange=nullptr;
  void *textureClass=nullptr,*textureCtor=nullptr,*textureCtor6=nullptr,*textureRaw=nullptr,*textureApply=nullptr;
- void *textureFilter=nullptr,*textureWrap=nullptr,*textureName=nullptr,*objectDestroy=nullptr,*objectHideFlags=nullptr;
+ void *textureFilter=nullptr,*textureWrap=nullptr,*textureName=nullptr,*objectDestroy=nullptr,*objectHideFlags=nullptr,*objectGetHideFlags=nullptr;
  int(*shaderPropCountIcall)(void*)=nullptr;
  void*(*shaderPropNameIcall)(void*,int)=nullptr;
  int(*shaderPropTypeIcall)(void*,int)=nullptr;
@@ -1845,8 +1845,8 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
   // Prune dead original textures
   for(auto it=heartComposites.begin();it!=heartComposites.end();){
     if(it->second.origWeak.Get()!=it->first||!RuntimeShapes::Alive(it->first)){
-      if(it->second.composited.Get()&&RuntimeShapes::Alive(it->second.composited.Get())&&api.objectDestroy){
-        try{void* d[]={it->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
+      if(it->second.composited.Get()&&RuntimeShapes::Alive(it->second.composited.Get())&&api.objectHideFlags){
+        try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,it->second.composited.Get(),ha);}catch(...){}
       }
       it=heartComposites.erase(it);
     }else ++it;
@@ -2312,13 +2312,13 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
 
     // Replace previous cached composite for this origTex if parameters changed
     if(found!=heartComposites.end()){
-      if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectDestroy){
-        try{void* d[]={found->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
+      if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectHideFlags){
+        try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,found->second.composited.Get(),ha);}catch(...){}
       }
     }else if(heartComposites.size()>=24){
       auto oldest=heartComposites.begin();
-      if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectDestroy){
-        try{void* d[]={oldest->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
+      if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectHideFlags){
+        try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,oldest->second.composited.Get(),ha);}catch(...){}
       }
       heartComposites.erase(oldest);
     }
@@ -2650,8 +2650,10 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
   if(!RuntimeShapes::Alive(origTex)||!EnsureCompositeApi())return nullptr;
   for(auto it=faceComposites.begin();it!=faceComposites.end();){
     if(it->second.origWeak.Get()!=it->first.origTex||!RuntimeShapes::Alive(it->first.origTex)){
-      if(it->second.composited.Get()&&RuntimeShapes::Alive(it->second.composited.Get())&&api.objectDestroy){
-        try{void* d[]={it->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
+      // Do NOT DestroyImmediate: a live material may still bind composited after map switch!
+      // Clear DontUnloadUnusedAsset so Unity reclaims it automatically once unreferenced.
+      if(it->second.composited.Get()&&RuntimeShapes::Alive(it->second.composited.Get())&&api.objectHideFlags){
+        try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,it->second.composited.Get(),ha);}catch(...){}
       }
       it=faceComposites.erase(it);
     }else ++it;
@@ -3292,6 +3294,35 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
         }
         continue;
       }
+      if(layer.isBaked3D&&layer.w>0&&layer.h>0){
+        const unsigned char* ovData=layer.rgba->data();
+        const int ovW=layer.w,ovH=layer.h;
+        const float alphaMul=layer.alphaMul;
+        std::vector<int> xMap(static_cast<size_t>(cw), 0);
+        for(int px=0;px<cw;++px)xMap[size_t(px)]=(px*ovW)/cw;
+        for(int py=0;py<ch;++py){
+          const int sy=((ch-1-py)*ovH)/ch;
+          const unsigned char* srcRowBase=ovData+size_t(sy)*size_t(ovW)*4;
+          unsigned char* dstRow=rgba.data()+size_t(py)*size_t(cw)*4;
+          for(int px=0;px<cw;++px,dstRow+=4){
+            const unsigned char* sp=srcRowBase+size_t(xMap[size_t(px)])*4;
+            if(sp[3]==0)continue;
+            const float blend=std::min(float(sp[3])*kInv255*alphaMul,1.f);
+            if(isBodyWetSpec){
+              const float wet=std::min(blend*1.65f,1.f);
+              const float iw=1.f-wet;
+              dstRow[2]=static_cast<unsigned char>(int(dstRow[2]*iw+26.f*wet+0.5f));
+              dstRow[3]=static_cast<unsigned char>(int(dstRow[3]*iw+215.f*wet+0.5f));
+            }else{
+              const float ib=1.f-blend;
+              dstRow[0]=static_cast<unsigned char>(int(dstRow[0]*ib+sp[0]*blend+0.5f));
+              dstRow[1]=static_cast<unsigned char>(int(dstRow[1]*ib+sp[1]*blend+0.5f));
+              dstRow[2]=static_cast<unsigned char>(int(dstRow[2]*ib+sp[2]*blend+0.5f));
+            }
+          }
+        }
+        continue;
+      }
       const float rad=layer.rotDeg*(3.14159265358979323846f/180.f);
       const float cosR=std::cos(-rad),sinR=std::sin(-rad);
       const float invScale=1.f/layer.scale;
@@ -3396,15 +3427,27 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     unsigned char recalc=(activeMips>1)?1:0,discardCpu=1;
     void* applyArgs[]={&recalc,&discardCpu};
     Call(api.textureApply,tex.Get(),applyArgs);
-    if(api.objectHideFlags){try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,tex.Get(),ha);}catch(...){}}
+    if(api.objectHideFlags){
+      try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,tex.Get(),ha);}catch(...){}
+      // Also pin origTex against UnloadUnusedAssets while we temporarily swap it off the material
+      if(RuntimeShapes::Alive(origTex)){
+        try{
+          int ohf=api.objectGetHideFlags?Scalar<int>(api.objectGetHideFlags,origTex):0;
+          if((ohf&32)==0){int nhf=ohf|32;void* ha[]={&nhf};Call(api.objectHideFlags,origTex,ha);}
+        }catch(...){}
+      }
+    }
 
     if(found!=faceComposites.end()){
-      if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectDestroy){
-        try{void* d[]={found->second.composited.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
+      if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectHideFlags){
+        try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,found->second.composited.Get(),ha);}catch(...){}
       }
     }else if(faceComposites.size()>=64){
-      // Only erase from cache map without destroying a potentially still-bound live texture
-      faceComposites.erase(faceComposites.begin());
+      auto oldest=faceComposites.begin();
+      if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectHideFlags){
+        try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,oldest->second.composited.Get(),ha);}catch(...){}
+      }
+      faceComposites.erase(oldest);
     }
     void* outPtr=tex.Get();
     compositeToTrueOrig.insert_or_assign(outPtr,Ref::Make(origTex,true));
@@ -3473,8 +3516,8 @@ const FullResourceReload::Lease* RequestDissolveTexture(const std::string& path)
   if(glowCount>=6&&!oldestKey.empty()){
    auto oit=dissolveTextures.find(oldestKey);
    if(oit!=dissolveTextures.end()&&(now-oit->second.lastUsed>3000)){
-    if(oit->second.lease.source.Get()&&RuntimeShapes::Alive(oit->second.lease.source.Get())&&api.objectDestroy){
-     try{void* d[]={oit->second.lease.source.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}
+    if(oit->second.lease.source.Get()&&RuntimeShapes::Alive(oit->second.lease.source.Get())&&api.objectHideFlags){
+     try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,oit->second.lease.source.Get(),ha);}catch(...){}
     }
     dissolveTextures.erase(oit);
    }
@@ -3883,6 +3926,7 @@ void Install(void** assemblies,size_t count){try{
  api.textureName=Exact(unityObj,"set_name",{"System.String"},"System.Void",false);
  api.objectDestroy=Exact(unityObj,"DestroyImmediate",{"UnityEngine.Object"},"System.Void",true);
  api.objectHideFlags=Exact(unityObj,"set_hideFlags",{"UnityEngine.HideFlags"},"System.Void",false);
+ api.objectGetHideFlags=Exact(unityObj,"get_hideFlags",{},"UnityEngine.HideFlags",false);
  api.shaderPropCount=Exact(shader,"GetPropertyCount",{},"System.Int32",false);
  api.shaderPropName=Exact(shader,"GetPropertyName",{"System.Int32"},"System.String",false);
  api.shaderPropType=Exact(shader,"GetPropertyType",{"System.Int32"},"UnityEngine.Rendering.ShaderPropertyType",false);

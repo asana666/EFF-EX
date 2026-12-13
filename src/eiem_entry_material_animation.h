@@ -3257,7 +3257,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
           return nullptr;
         }
       }
-      if(origBaseCache.size()>=8)origBaseCache.erase(origBaseCache.begin());
+      if(origBaseCache.size()>=16)origBaseCache.erase(origBaseCache.begin());
       origBaseCache[origTex]={Ref::Make(origTex,true),cw,ch,rgba};
     }
 
@@ -3464,6 +3464,11 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
   }
 }
 
+bool IsDissolveTextureCached(const std::string& path) noexcept {
+ auto found=dissolveTextures.find(path);
+ return found!=dissolveTextures.end()&&
+        (!found->second.lease.done||(found->second.lease.source.Get()&&RuntimeShapes::Alive(found->second.lease.source.Get())));
+}
 // Share a native asynchronous lease (or local DDS / procedural texture) for each mask/texture requested.
 const FullResourceReload::Lease* RequestDissolveTexture(const std::string& path){
  const auto now=GetTickCount64();

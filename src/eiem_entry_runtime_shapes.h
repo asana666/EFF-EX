@@ -964,7 +964,7 @@ bool AllowsVisibility(const Bound& binding,void* renderer=nullptr) {
 bool ModelRendered(void* renderer);
 void UpdateMaterialSwitch(void* renderer,Bound& binding,const Spec& spec) {
   auto& state=*binding.materialSwitch;
-  const auto revision=RuntimeControls::StateRevision(spec.package);
+  const auto revision=RuntimeControls::VisibilityRevision(spec.package);
   if(state.controlsRevision!=RuntimeControls::revision){
     state.controlsRevision=RuntimeControls::revision;
     state.profiles.reset();
@@ -1124,9 +1124,9 @@ bool WriteVisibility(void* renderer,Bound& binding) {
 }
 bool VisibilityDirty(Bound& binding,const Spec& spec) {
   if(!binding.tracksNativeEnabled)return false;
-  if(binding.visibilityCheckedRevision==RuntimeControls::valueRevision)return false;
-  if(binding.visibilityRevision!=RuntimeControls::StateRevision(spec.package))return true;
-  binding.visibilityCheckedRevision=RuntimeControls::valueRevision;
+  if(binding.visibilityCheckedRevision==RuntimeControls::visibilityValueRevision)return false;
+  if(binding.visibilityRevision!=RuntimeControls::VisibilityRevision(spec.package))return true;
+  binding.visibilityCheckedRevision=RuntimeControls::visibilityValueRevision;
   return false;
 }
 void ApplyVisibility(void* renderer,Bound& binding,const Spec& spec,bool onlyIfChanged=false) {
@@ -1135,8 +1135,8 @@ void ApplyVisibility(void* renderer,Bound& binding,const Spec& spec,bool onlyIfC
   const auto first=binding.visibilityRevision==~uint64_t(0);
   UpdateAuthorVisibility(renderer,binding,spec);
   const bool changed=WriteVisibility(renderer,binding);
-  binding.visibilityRevision=RuntimeControls::StateRevision(spec.package);
-  binding.visibilityCheckedRevision=RuntimeControls::valueRevision;
+  binding.visibilityRevision=RuntimeControls::VisibilityRevision(spec.package);
+  binding.visibilityCheckedRevision=RuntimeControls::visibilityValueRevision;
   if(changed||(first&&binding.animationCompanion)){
     static unsigned visLogCount=0;
     if(first||settings.DetailedDiagnostics()||visLogCount<64){

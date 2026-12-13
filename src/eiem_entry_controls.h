@@ -149,13 +149,14 @@ double AudioVolume(const std::string& package) noexcept {
   return it==audioVolume.end()?1.0:std::clamp(it->second,0.0,2.0);
 }
 uint64_t revision=0, scopeRevision=0;
-uint64_t valueRevision=0;
+uint64_t valueRevision=0, visibilityValueRevision=0;
 std::map<std::string,EiemVariables> effectiveValues;
 std::map<std::string,std::set<std::string>> continuousChannels;
 std::map<std::string,std::string> programErrors;
 std::map<std::string,std::string> effectiveErrors;
 std::map<std::string,std::string> animationErrors;
-std::map<std::string,uint64_t> stateRevisions,effectiveRevisions;
+std::map<std::string,uint64_t> stateRevisions,effectiveRevisions,visibilityRevisions;
+std::set<std::string> animVisibilityPackages;
 std::map<std::string,const Package*> controlOwners;
 std::map<std::pair<std::string,std::string>,std::vector<EiemControlPanel::StageActorChoice>> stageSlotChoices;
 std::map<std::pair<std::string,std::string>,std::string> stageSlotSelection;
@@ -225,6 +226,10 @@ bool RemoveExtraStageGroup(const Package& pkg,const std::string& stageId,int g) 
 uint64_t StateRevision(const std::string& package) {
   const auto found=stateRevisions.find(package);
   return found==stateRevisions.end()?valueRevision:found->second;
+}
+uint64_t VisibilityRevision(const std::string& package) {
+  const auto found=visibilityRevisions.find(package);
+  return found==visibilityRevisions.end()?visibilityValueRevision:found->second;
 }
 using EiemControlRenderRules::DissolveProfiles;
 using EiemControlRenderRules::EventSource;
@@ -390,7 +395,8 @@ struct State {
   std::map<std::string,std::set<std::string>> continuousChannels;
   std::map<std::string,EiemVariables> effective;
   std::map<std::string,std::string> effectiveErrors;
-  std::map<std::string,uint64_t> stateRevisions,effectiveRevisions;
+  std::map<std::string,uint64_t> stateRevisions,effectiveRevisions,visibilityRevisions;
+  std::set<std::string> animVisibilityPackages;
   std::map<std::string,const Package*> owners;
   std::map<std::pair<std::string,std::string>,std::vector<EiemControlPanel::StageActorChoice>> stageSlotChoices;
   std::map<std::pair<std::string,std::string>,std::string> stageSlotSelection;
@@ -454,7 +460,7 @@ void PreparePanel(State& state) {
   state.faceRuleOwners.clear();
   state.hasFaceRules=false;
   state.continuousChannels.clear();
-  state.stateRevisions.clear();state.effectiveRevisions.clear();state.owners.clear();
+  state.stateRevisions.clear();state.effectiveRevisions.clear();state.visibilityRevisions.clear();state.animVisibilityPackages.clear();state.owners.clear();
   for(size_t i=0;i<state.graph->size();++i){const auto& p=state.graph->at(i);if(!p.shapeAnimations.empty())state.animationPackages.push_back(i);
     if(p.program){
       for(const auto& rule:p.program->surfaces){
@@ -500,7 +506,35 @@ void PreparePanel(State& state) {
         state.hasFaceRules=true;
       }
     }
-    state.owners.emplace(p.id,&p);state.stateRevisions.emplace(p.id,0);state.effectiveRevisions.emplace(p.id,0);
+    state.owners.emplace(p.id,&p);state.stateRevisions.emplace(p.id,0);state.effectiveRevisions.emplace(p.id,0);state.visibilityRevisions.emplace(p.id,0);
+    {
+      std::set<std::string> visVars;
+      for(const auto& [partId,part]:p.parts){
+        if(part.visible){
+          EiemExpression::VisitTree(part.visible.get(),[&](const EiemExpression& node){
+            if(node.op==EiemExpression::Variable&&!node.variable.empty())
+              visVars.insert(node.variable);
+          });
+        }
+      }
+      if(p.program&&!visVars.empty()){
+        bool expanded=true;
+        while(expanded){
+          expanded=false;
+          for(const auto& [pname,param]:p.program->parameters){
+            if(!param.computed||!visVars.count(pname))continue;
+            for(const auto& dep:param.computed.Dependencies()){
+              if(visVars.insert(dep).second)expanded=true;
+            }
+          }
+        }
+      }
+      if(auto aIt=state.animations.find(p.id);aIt!=state.animations.end()&&!visVars.empty()){
+        for(const auto& [vname,owners]:aIt->second.trackOwners){
+          if(visVars.count(vname)){state.animVisibilityPackages.insert(p.id);break;}
+        }
+      }
+    }
     if(p.program)for(const auto& row:p.program->parameters)state.continuousChannels[p.id].insert(row.first);
     std::map<std::pair<UINT,UINT>,size_t> shortcuts;
     for(const auto& row:p.shapeAnimations){
@@ -986,12 +1020,13 @@ void Swap(State& state) noexcept {
   }
   timelineSelection.swap(state.timelineSelection);
   uiHold.clear();uiHoldPackage.clear();boundAnimations.clear();
-  ++revision;++scopeRevision;++valueRevision;
+  ++revision;++scopeRevision;++valueRevision;++visibilityValueRevision;
   // Reload invalidates every installed owner's output even when its saved
   // variables equal those of the old graph.
   for(auto& [id,version]:state.stateRevisions)version=valueRevision;
   for(auto& [id,version]:state.effectiveRevisions)version=valueRevision;
-  effectiveValues.swap(state.effective);stateRevisions.swap(state.stateRevisions);effectiveRevisions.swap(state.effectiveRevisions);controlOwners.swap(state.owners);programErrors.clear();effectiveErrors.swap(state.effectiveErrors);animationErrors.clear();
+  for(auto& [id,version]:state.visibilityRevisions)version=visibilityValueRevision;
+  effectiveValues.swap(state.effective);stateRevisions.swap(state.stateRevisions);effectiveRevisions.swap(state.effectiveRevisions);visibilityRevisions.swap(state.visibilityRevisions);animVisibilityPackages.swap(state.animVisibilityPackages);controlOwners.swap(state.owners);programErrors.clear();effectiveErrors.swap(state.effectiveErrors);animationErrors.clear();
   stageSlotChoices.swap(state.stageSlotChoices);
   stageSlotSelection.swap(state.stageSlotSelection);
   stageDraftSlotSelection.swap(state.stageDraftSlotSelection);
@@ -1150,8 +1185,10 @@ void Capture(const std::set<std::string>& changed) {
       preferences.Capture(p,variables.at(p.id));
   }
 }
-void Changed(const std::string& package){
+void Changed(const std::string& package,bool fromAnimation=false){
   stateRevisions[package]=++valueRevision;
+  if(!fromAnimation||animVisibilityPackages.count(package))
+    visibilityRevisions[package]=++visibilityValueRevision;
   if(globalClothOwners.count(package))++globalClothRevision;
   if(globalBonePoseOwners.count(package))++globalBonePoseRevision;
   if(faceRuleOwners.count(package))++faceRuleRevision;
@@ -2538,7 +2575,7 @@ bool SyncAudioTimeline(size_t index,const std::string& timeline,double time){
   auto& player=animations.at(package.id);
   const bool mayScalar=player.MayChangeScalarOutputs();
   if(!player.SyncTimelineTime(package,timeline,time))return false;
-  if(mayScalar)Changed(package.id);
+  if(mayScalar)Changed(package.id,true);
   dirtyPanelPlayback.insert(index);
   return !player.TimelinePlaying(timeline);
 }
@@ -2551,13 +2588,14 @@ void AdvanceAnimations(double elapsed){
         continue;
       const double pkgElapsed=RuntimeStage::IsPackageWaitingForLead(p.id)?0.0:elapsed;
       const bool mayScalar=player.MayChangeScalarOutputs();
+      const bool mayVis=mayScalar&&animVisibilityPackages.count(p.id)!=0;
       const auto clocks=player.AdvancingClockCount();
       const auto advance=[&]{
         const bool changed=player.Advance(p,variables.at(p.id),pkgElapsed);
-        if(changed||player.LastVisited()!=0){if(mayScalar)Changed(p.id);dirtyPanelPlayback.insert(index);}
+        if(changed||player.LastVisited()!=0){if(mayScalar)Changed(p.id,true);dirtyPanelPlayback.insert(index);}
         return animationErrors.erase(p.id)!=0||clocks!=player.AdvancingClockCount();
       };
-      const bool status=mayScalar?ObservePartVisibility(p,"animation",EventSource::Animation,advance):advance();
+      const bool status=mayVis?ObservePartVisibility(p,"animation",EventSource::Animation,advance):advance();
       if(status){dirtyPanelPlayback.insert(index);immediate=true;}
     }catch(const std::exception& e){bool different=animationErrors[p.id]!=e.what();
       if(different)Log("[CONTROL-ANIMATION-GAP] mod=%s reason=%s",p.id.c_str(),e.what());

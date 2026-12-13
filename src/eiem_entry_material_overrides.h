@@ -531,6 +531,31 @@ inline void* SafeGetMaterialTexture(void* mat,int propId) {
     return Call(api.getMaterialTexture,mat,a);
   }catch(...){return nullptr;}
 }
+inline bool MaterialHasPropertyId(void* mat,int propId,const std::string& propName) {
+  if(!mat||!RuntimeShapes::Alive(mat))return false;
+  struct HasPropIntApi { bool tried=false; void* hasPropInt=nullptr; };
+  static HasPropIntApi hp;
+  if(!hp.tried){
+    hp.tried=true;
+    size_t ac=0;
+    if(auto asms=il2cpp_domain_get_assemblies(il2cpp_domain_get(),&ac)){
+      if(auto mc=FindClass("UnityEngine","Material",asms,ac)){
+        hp.hasPropInt=Exact(mc,"HasProperty",{"System.Int32"},"System.Boolean",false);
+      }
+    }
+  }
+  if(hp.hasPropInt&&propId!=0){
+    int id=propId;
+    void* a[]={&id};
+    return Scalar<unsigned char>(hp.hasPropInt,mat,a)!=0;
+  }
+  if(api.has){
+    auto key=Ref::Make(il2cpp_string_new(propName.c_str()),false);
+    void* a[]={key.Get()};
+    return Scalar<unsigned char>(api.has,mat,a)!=0;
+  }
+  return false;
+}
 void RestoreProp(void* material,int id,const SavedProp& sp){
   try{
     if(sp.kind==Rule::Texture){
@@ -1542,35 +1567,72 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
 
     if(outBakedPx<200)return false;
 
-    std::vector<unsigned char> bleed=canvas;
+    // Frontier-based 6-pass UV seam bleed: mathematically identical to full-canvas 6-pass
+    // 8-neighbor dilation outside uvCovered, but avoids 6x 64MB copies and 100M pixel scans.
     const int dx8[8]={-1,1,0,0,-1,-1,1,1}, dy8[8]={0,0,-1,1,-1,1,-1,1};
-    for(int pass=0;pass<6;++pass){
-      const std::vector<unsigned char>& srcB=(pass==0)?canvas:bleed;
-      std::vector<unsigned char> nextB=srcB;
-      for(int py=1;py<kOutH-1;++py){
-        for(int px=1;px<kOutW-1;++px){
-          const size_t pIdx=size_t(py)*size_t(kOutW)+size_t(px);
-          if(uvCovered[pIdx]!=0)continue;
-          const size_t idx=pIdx*4;
-          if(srcB[idx+3]!=0)continue;
-          int bestA=0;
-          size_t bestN=0;
-          for(int d=0;d<8;++d){
-            const size_t nIdx=(size_t(py+dy8[d])*size_t(kOutW)+size_t(px+dx8[d]))*4;
-            if(srcB[nIdx+3]>bestA){bestA=srcB[nIdx+3];bestN=nIdx;}
-          }
-          if(bestA>16){
-            nextB[idx+0]=srcB[bestN+0];
-            nextB[idx+1]=srcB[bestN+1];
-            nextB[idx+2]=srcB[bestN+2];
-            nextB[idx+3]=static_cast<unsigned char>(bestA);
+    std::vector<uint32_t> candidates;
+    candidates.reserve(std::min<size_t>(outBakedPx,size_t(kOutW)*4));
+    for(int py=0;py<kOutH;++py){
+      const size_t rowBase=size_t(py)*size_t(kOutW);
+      const unsigned char* rowC=canvas.data()+rowBase*4;
+      for(int px=0;px<kOutW;++px){
+        if(rowC[size_t(px)*4+3]<=16)continue;
+        for(int d=0;d<8;++d){
+          const int nx=px+dx8[d], ny=py+dy8[d];
+          if(nx<1||nx>=kOutW-1||ny<1||ny>=kOutH-1)continue;
+          const size_t nIdx=size_t(ny)*size_t(kOutW)+size_t(nx);
+          if(uvCovered[nIdx]==0&&canvas[nIdx*4+3]==0){
+            uvCovered[nIdx]|=2;
+            candidates.push_back(uint32_t(nIdx));
           }
         }
       }
-      bleed.swap(nextB);
     }
-    for(size_t i=0;i<bleed.size();i+=4){
-      std::swap(bleed[i+0],bleed[i+2]);
+    struct BleedWrite { uint32_t idx; unsigned char r,g,b,a; };
+    std::vector<BleedWrite> writes;
+    std::vector<uint32_t> nextCandidates;
+    for(int pass=0;pass<6&&!candidates.empty();++pass){
+      writes.clear();
+      writes.reserve(candidates.size());
+      for(uint32_t p32:candidates){
+        const size_t pIdx=size_t(p32);
+        const int py=int(pIdx/size_t(kOutW));
+        const int px=int(pIdx-size_t(py)*size_t(kOutW));
+        int bestA=0;
+        size_t bestN=0;
+        for(int d=0;d<8;++d){
+          const size_t nIdx=(size_t(py+dy8[d])*size_t(kOutW)+size_t(px+dx8[d]))*4;
+          if(canvas[nIdx+3]>bestA){bestA=canvas[nIdx+3];bestN=nIdx;}
+        }
+        if(bestA>16){
+          writes.push_back({p32,canvas[bestN+0],canvas[bestN+1],canvas[bestN+2],static_cast<unsigned char>(bestA)});
+        }
+      }
+      for(const auto& w:writes){
+        const size_t idx=size_t(w.idx)*4;
+        canvas[idx+0]=w.r; canvas[idx+1]=w.g; canvas[idx+2]=w.b; canvas[idx+3]=w.a;
+      }
+      if(pass<5){
+        nextCandidates.clear();
+        for(const auto& w:writes){
+          const size_t pIdx=size_t(w.idx);
+          const int py=int(pIdx/size_t(kOutW));
+          const int px=int(pIdx-size_t(py)*size_t(kOutW));
+          for(int d=0;d<8;++d){
+            const int nx=px+dx8[d], ny=py+dy8[d];
+            if(nx<1||nx>=kOutW-1||ny<1||ny>=kOutH-1)continue;
+            const size_t nIdx=size_t(ny)*size_t(kOutW)+size_t(nx);
+            if(uvCovered[nIdx]==0&&canvas[nIdx*4+3]==0){
+              uvCovered[nIdx]|=2;
+              nextCandidates.push_back(uint32_t(nIdx));
+            }
+          }
+        }
+        candidates.swap(nextCandidates);
+      }
+    }
+    for(size_t i=0;i<canvas.size();i+=4){
+      std::swap(canvas[i+0],canvas[i+2]);
     }
 
     std::string safeChar=safeCharIn;
@@ -1608,7 +1670,7 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
        SUCCEEDED(frame->Initialize(nullptr))&&
        SUCCEEDED(frame->SetSize(UINT(kOutW),UINT(kOutH)))&&
        SUCCEEDED(frame->SetPixelFormat(&fmt))&&
-       SUCCEEDED(frame->WritePixels(UINT(kOutH),UINT(kOutW*4),UINT(bleed.size()),bleed.data()))&&
+       SUCCEEDED(frame->WritePixels(UINT(kOutH),UINT(kOutW*4),UINT(canvas.size()),canvas.data()))&&
        SUCCEEDED(frame->Commit())&&
        SUCCEEDED(encoder->Commit())){
       auto u8s=outPath.u8string();
@@ -1830,10 +1892,147 @@ __declspec(noinline) bool Bake3DBellyProjectionMap(
 }
 #pragma optimize("", on)
 
+struct AsyncBakeResult {
+  uint64_t jobId=0;
+  std::string jobKey;
+  int targetSlot=0;
+  std::string targetChar,matchedChar,matchedMesh,matchedMat,readMode;
+  int matchedSubmesh=0,mergedMeshes=0;
+  float uCenter=0.5f,vCenter=0.5f,outScale=0.22f,outAspect=1.0f,outOX=0.0f,outOY=0.0f;
+  bool outFlipY=false,isMirroredUV=false,zUp=true;
+  float upSign=1.0f,frontSign=1.0f,hWomb=0.0f,effSpan=1.0f;
+  float minX=0.0f,maxX=0.0f,minY=0.0f,maxY=0.0f,minZ=0.0f,maxZ=0.0f;
+  float lowRatio=0.0f,highRatio=0.0f;
+  double duPerCm=0.0,dvPerCm=0.0,gradRef=0.0,avgGrad=0.0;
+  size_t skinVerts=0;
+  bool bakedOk=false;
+  std::string outPathUtf8;
+  size_t bakedPx=0;
+};
+std::mutex asyncBakeMutex;
+std::mutex asyncBakeWorkerMutex;
+std::vector<AsyncBakeResult> asyncBakeCompleted;
+std::atomic<uint64_t> asyncBakeSeq{0};
+std::unordered_map<std::string,uint64_t> asyncBakeLatestByKey;
+
+inline void ApplyAutoAlignResult(const AsyncBakeResult& res) noexcept {
+  using namespace RuntimeControls;
+  try{
+    auto cfg=panel.globalMaterials.ReadConfig();
+    auto& dstProf=res.targetChar.empty()?cfg.global:cfg.perChar[res.targetChar];
+    const char* slotTag="Tattoo";
+    float appliedScale=res.outScale;
+    if(res.targetSlot==1||res.targetSlot==2||res.targetSlot==3){
+      if(res.bakedOk&&!res.outPathUtf8.empty()){
+        auto& dstLayer=(res.targetSlot==1)?dstProf.quick.bodyMilk:((res.targetSlot==3)?dstProf.quick.bodyCustom:dstProf.quick.bodyGraffiti);
+        dstLayer.bakedTex=res.outPathUtf8;
+        dstLayer.scale=1.0f;
+        dstLayer.offsetX=0.0f;
+        dstLayer.offsetY=0.0f;
+        dstLayer.rotate=0.0f;
+        dstLayer.flipY=false;
+        dstLayer.tile=false;
+        dstLayer.autoAligned=true;
+        slotTag=(res.targetSlot==1)?"Milk-3D":((res.targetSlot==3)?"Custom-3D":"Graffiti-3D");
+        appliedScale=1.0f;
+      }else{
+        if(res.targetSlot==3){
+          slotTag="Custom";
+          appliedScale=(res.gradRef>1e-4)?std::clamp(float(res.gradRef*18.0),0.10f,1.00f):0.25f;
+          dstProf.quick.bodyCustom.bakedTex.clear();
+          dstProf.quick.bodyCustom.offsetX=res.outOX;
+          dstProf.quick.bodyCustom.offsetY=res.outOY;
+          dstProf.quick.bodyCustom.scale=appliedScale;
+          dstProf.quick.bodyCustom.flipY=res.outFlipY;
+          dstProf.quick.bodyCustom.rotate=0.f;
+          dstProf.quick.bodyCustom.tile=false;
+          dstProf.quick.bodyCustom.autoAligned=true;
+        }else{
+          constexpr float kSrcBellyU=0.160f;
+          constexpr float kSrcBellyV=0.330f;
+          constexpr double kSrcUvPerCm=0.0075;
+          slotTag=(res.targetSlot==1)?"Milk":"Graffiti";
+          const bool isNonStandardUV=res.isMirroredUV||(std::fabs(res.uCenter-kSrcBellyU)>0.20f);
+          appliedScale=isNonStandardUV?0.60f:((res.avgGrad>1e-4)?std::clamp(float(res.avgGrad/kSrcUvPerCm),0.95f,1.45f):1.0f);
+          const float fullOX=std::clamp(res.uCenter-0.5f-(kSrcBellyU-0.5f)*appliedScale,-0.50f,0.50f);
+          const float fullOY=std::clamp(
+              res.outFlipY?(res.vCenter-0.5f-(kSrcBellyV-0.5f)*appliedScale)
+                          :(res.vCenter-0.5f+(kSrcBellyV-0.5f)*appliedScale),
+              -0.50f,0.50f);
+          auto& dstLayer=(res.targetSlot==1)?dstProf.quick.bodyMilk:dstProf.quick.bodyGraffiti;
+          dstLayer.bakedTex.clear();
+          dstLayer.offsetX=fullOX;
+          dstLayer.offsetY=fullOY;
+          dstLayer.scale=appliedScale;
+          dstLayer.flipY=res.outFlipY;
+          dstLayer.rotate=0.f;
+          dstLayer.tile=true;
+          dstLayer.autoAligned=true;
+        }
+      }
+    }else{
+      if(res.bakedOk&&!res.outPathUtf8.empty()){
+        dstProf.quick.glow3DMap=res.outPathUtf8;
+        dstProf.quick.glowOffsetX=0.f;
+        dstProf.quick.glowOffsetY=0.f;
+        dstProf.quick.glowScale=1.0f;
+        dstProf.quick.glowAspect=1.0f;
+        dstProf.quick.glowRotate=0.f;
+        dstProf.quick.glowFlipY=false;
+        dstProf.quick.glowAutoAligned=true;
+        for(auto& [pid,sl]:dstProf.quick.glowPerPattern){
+          sl.scale=1.0f;sl.aspect=1.0f;sl.offsetX=0.f;sl.offsetY=0.f;sl.rotate=0.f;sl.flipY=false;
+        }
+        dstProf.quick.SaveCurrentGlowToSlot();
+        slotTag="Tattoo-3D";
+        appliedScale=1.0f;
+      }else{
+        dstProf.quick.glow3DMap.clear();
+        dstProf.quick.glowOffsetX=res.outOX;
+        dstProf.quick.glowOffsetY=res.outOY;
+        dstProf.quick.glowScale=res.outScale;
+        dstProf.quick.glowAspect=res.outAspect;
+        dstProf.quick.glowFlipY=res.outFlipY;
+        dstProf.quick.glowAutoAligned=true;
+        dstProf.quick.SaveCurrentGlowToSlot();
+      }
+    }
+    panel.globalMaterials.WriteConfig(std::move(cfg));
+    panel.globalMaterials.SaveNow();
+    panel.globalMaterials.revision.fetch_add(1,std::memory_order_release);
+
+    char msg[256];
+    std::snprintf(msg,sizeof(msg),"OK[%s/%s] %s/%s sm=%d UV=(%.3f,%.3f) S=%.3f Asp=%.2f",
+                  slotTag,res.readMode.c_str(),res.matchedChar.c_str(),res.matchedMesh.c_str(),res.matchedSubmesh,res.uCenter,res.vCenter,appliedScale,res.outAspect);
+    panel.globalMaterials.SetAutoAlignStatus(msg, res.targetSlot);
+    Log("[GLOW-AUTO-ALIGN] %s mat=%s meshes=%d hWomb=%.3f bbox=[x:%.2f..%.2f y:%.2f..%.2f z:%.2f..%.2f] zUp=%d up=%.0f(%.2f/%.2f) fSign=%.0f du/cm=%.4f dv/cm=%.4f skinVerts=%zu",
+        msg,res.matchedMat.c_str(),res.mergedMeshes,res.hWomb,res.minX,res.maxX,res.minY,res.maxY,res.minZ,res.maxZ,int(res.zUp),res.upSign,res.lowRatio,res.highRatio,res.frontSign,res.duPerCm,res.dvPerCm,res.skinVerts);
+  }catch(const std::exception& e){
+    panel.globalMaterials.SetAutoAlignStatus(std::string("Auto-align apply error: ")+e.what(), res.targetSlot);
+    Log("[GLOW-AUTO-ALIGN-GAP] apply=%s",e.what());
+  }
+}
+
 void Frame() noexcept {
   using namespace RuntimeControls;
   namespace R=FullResourceReload;
   if(!RuntimeMaterials::enabled||!R::api.shader)return;
+  {
+    std::vector<AsyncBakeResult> ready;
+    {
+      std::lock_guard<std::mutex> lk(asyncBakeMutex);
+      if(!asyncBakeCompleted.empty()) ready.swap(asyncBakeCompleted);
+    }
+    for(const auto& res:ready){
+      bool isLatest=true;
+      {
+        std::lock_guard<std::mutex> lk(asyncBakeMutex);
+        auto it=asyncBakeLatestByKey.find(res.jobKey);
+        if(it!=asyncBakeLatestByKey.end()&&it->second!=res.jobId) isLatest=false;
+      }
+      if(isLatest) ApplyAutoAlignResult(res);
+    }
+  }
   if(panel.globalMaterials.scanRequested.exchange(false,std::memory_order_acq_rel)){
     ScanLiveShaders();
   }
@@ -2452,122 +2651,91 @@ void Frame() noexcept {
             const float outOY=std::clamp(vCenter-0.5f,-0.50f,0.50f);
 
             auto cfg=panel.globalMaterials.ReadConfig();
-            auto& dstProf=targetChar.empty()?cfg.global:cfg.perChar[targetChar];
+            const auto& dstProf=targetChar.empty()?cfg.global:cfg.perChar[targetChar];
             const double gradRef=std::max(effDuPerCm,dvPerCm);
             const double avgGrad=(effDuPerCm>1e-4&&dvPerCm>1e-4)?(0.5*(effDuPerCm+dvPerCm)):gradRef;
-            const char* slotTag="Tattoo";
-            float appliedScale=outScale;
-            if(targetSlot==1||targetSlot==2||targetSlot==3){
-              bool baked3dOk=false;
-              size_t bakedPxCount=0;
-              if(bestTris.size()>=50&&(targetSlot!=3||!dstProf.quick.bodyCustomTex.empty())){
-                const int bKind=(targetSlot==1)?1:((targetSlot==3)?2:0);
-                std::string outPathUtf8;
-                const std::string safeChar=targetChar.empty()?(matchedChar.empty()?"global":matchedChar):targetChar;
-                const int bakeVariant=(targetSlot==1)?dstProf.quick.bodyMilkDensity:((targetSlot==2)?dstProf.quick.bodyGraffitiStyle:0);
-                if(Bake3DBodyGraffitiPng(bKind,bakeVariant,dstProf.quick.bodyCustomTex,
-                                         bestVerts,bestTris,panel.globalMaterials.configPath.parent_path(),
-                                         safeChar,matchedChar,matchedMesh,
-                                         zUp,upSign,frontSign,hWomb,effSpan,isMirroredUV,aU,
-                                         outPathUtf8,bakedPxCount)){
-                  auto& dstLayer=(targetSlot==1)?dstProf.quick.bodyMilk:((targetSlot==3)?dstProf.quick.bodyCustom:dstProf.quick.bodyGraffiti);
-                  dstLayer.bakedTex=outPathUtf8;
-                  dstLayer.scale=1.0f;
-                  dstLayer.offsetX=0.0f;
-                  dstLayer.offsetY=0.0f;
-                  dstLayer.rotate=0.0f;
-                  dstLayer.flipY=false;
-                  dstLayer.tile=false;
-                  dstLayer.autoAligned=true;
-                  slotTag=(targetSlot==1)?"Milk-3D":((targetSlot==3)?"Custom-3D":"Graffiti-3D");
-                  appliedScale=1.0f;
-                  baked3dOk=true;
-                }
-              }
-              if(!baked3dOk){
-                if(targetSlot==3){
-                  slotTag="Custom";
-                  appliedScale=(gradRef>1e-4)?std::clamp(float(gradRef*18.0),0.10f,1.00f):0.25f;
-                  dstProf.quick.bodyCustom.bakedTex.clear();
-                  dstProf.quick.bodyCustom.offsetX=outOX;
-                  dstProf.quick.bodyCustom.offsetY=outOY;
-                  dstProf.quick.bodyCustom.scale=appliedScale;
-                  dstProf.quick.bodyCustom.flipY=outFlipY;
-                  dstProf.quick.bodyCustom.rotate=0.f;
-                  dstProf.quick.bodyCustom.tile=false;
-                  dstProf.quick.bodyCustom.autoAligned=true;
-                }else{
-                  constexpr float kSrcBellyU=0.160f;
-                  constexpr float kSrcBellyV=0.330f;
-                  constexpr double kSrcUvPerCm=0.0075;
-                  slotTag=(targetSlot==1)?"Milk":"Graffiti";
-                  const bool isNonStandardUV=isMirroredUV||(std::fabs(uCenter-kSrcBellyU)>0.20f);
-                  appliedScale=isNonStandardUV?0.60f:((avgGrad>1e-4)?std::clamp(float(avgGrad/kSrcUvPerCm),0.95f,1.45f):1.0f);
-                  const float fullOX=std::clamp(uCenter-0.5f-(kSrcBellyU-0.5f)*appliedScale,-0.50f,0.50f);
-                  const float fullOY=std::clamp(
-                      outFlipY?(vCenter-0.5f-(kSrcBellyV-0.5f)*appliedScale)
-                              :(vCenter-0.5f+(kSrcBellyV-0.5f)*appliedScale),
-                      -0.50f,0.50f);
-                  auto& dstLayer=(targetSlot==1)?dstProf.quick.bodyMilk:dstProf.quick.bodyGraffiti;
-                  dstLayer.bakedTex.clear();
-                  dstLayer.offsetX=fullOX;
-                  dstLayer.offsetY=fullOY;
-                  dstLayer.scale=appliedScale;
-                  dstLayer.flipY=outFlipY;
-                  dstLayer.rotate=0.f;
-                  dstLayer.tile=true;
-                  dstLayer.autoAligned=true;
-                }
-              }
-            }else{
-              bool bakedTattoo3dOk=false;
-              size_t bakedTatPx=0;
-              if(dstProf.quick.glowUse3D&&bestTris.size()>=50){
-                std::string outMapUtf8;
-                const std::string safeChar=targetChar.empty()?(matchedChar.empty()?"global":matchedChar):targetChar;
-                if(Bake3DBellyProjectionMap(bestVerts,bestTris,panel.globalMaterials.configPath.parent_path(),
-                                            safeChar,matchedChar,matchedMesh,
-                                            zUp,upSign,frontSign,hWomb,effSpan,isMirroredUV,aU,
-                                            outMapUtf8,bakedTatPx)){
-                  dstProf.quick.glow3DMap=outMapUtf8;
-                  dstProf.quick.glowOffsetX=0.f;
-                  dstProf.quick.glowOffsetY=0.f;
-                  dstProf.quick.glowScale=1.0f;
-                  dstProf.quick.glowAspect=1.0f;
-                  dstProf.quick.glowRotate=0.f;
-                  dstProf.quick.glowFlipY=false;
-                  dstProf.quick.glowAutoAligned=true;
-                  // Normalize any legacy 2D-space per-pattern transforms to neutral 3D defaults while keeping colors/brightness
-                  for(auto& [pid,sl]:dstProf.quick.glowPerPattern){
-                    sl.scale=1.0f;sl.aspect=1.0f;sl.offsetX=0.f;sl.offsetY=0.f;sl.rotate=0.f;sl.flipY=false;
-                  }
-                  dstProf.quick.SaveCurrentGlowToSlot();
-                  slotTag="Tattoo-3D";
-                  appliedScale=1.0f;
-                  bakedTattoo3dOk=true;
-                }
-              }
-              if(!bakedTattoo3dOk){
-                dstProf.quick.glow3DMap.clear();
-                dstProf.quick.glowOffsetX=outOX;
-                dstProf.quick.glowOffsetY=outOY;
-                dstProf.quick.glowScale=outScale;
-                dstProf.quick.glowAspect=outAspect;
-                dstProf.quick.glowFlipY=outFlipY;
-                dstProf.quick.glowAutoAligned=true;
-                dstProf.quick.SaveCurrentGlowToSlot();
-              }
-            }
-            panel.globalMaterials.WriteConfig(std::move(cfg));
-            panel.globalMaterials.SaveNow();
-            panel.globalMaterials.revision.fetch_add(1,std::memory_order_release);
 
-            char msg[256];
-            std::snprintf(msg,sizeof(msg),"OK[%s/%s] %s/%s sm=%d UV=(%.3f,%.3f) S=%.3f Asp=%.2f",
-                          slotTag,readMode.c_str(),matchedChar.c_str(),matchedMesh.c_str(),matchedSubmesh,uCenter,vCenter,appliedScale,outAspect);
-            panel.globalMaterials.SetAutoAlignStatus(msg, targetSlot);
-            Log("[GLOW-AUTO-ALIGN] %s mat=%s meshes=%d hWomb=%.3f bbox=[x:%.2f..%.2f y:%.2f..%.2f z:%.2f..%.2f] zUp=%d up=%.0f(%.2f/%.2f) fSign=%.0f du/cm=%.4f dv/cm=%.4f skinVerts=%zu",
-                msg,matchedMat.c_str(),mergedMeshes,hWomb,minX,maxX,minY,maxY,minZ,maxZ,int(zUp),upSign,lowRatio,highRatio,frontSign,duPerCm,dvPerCm,bestVerts.size());
+            AsyncBakeResult baseRes;
+            baseRes.targetSlot=targetSlot;
+            baseRes.targetChar=targetChar;
+            baseRes.matchedChar=matchedChar;
+            baseRes.matchedMesh=matchedMesh;
+            baseRes.matchedMat=matchedMat;
+            baseRes.readMode=readMode;
+            baseRes.matchedSubmesh=matchedSubmesh;
+            baseRes.mergedMeshes=mergedMeshes;
+            baseRes.uCenter=uCenter; baseRes.vCenter=vCenter;
+            baseRes.outScale=outScale; baseRes.outAspect=outAspect;
+            baseRes.outOX=outOX; baseRes.outOY=outOY;
+            baseRes.outFlipY=outFlipY; baseRes.isMirroredUV=isMirroredUV; baseRes.zUp=zUp;
+            baseRes.upSign=upSign; baseRes.frontSign=frontSign;
+            baseRes.hWomb=hWomb; baseRes.effSpan=effSpan;
+            baseRes.minX=minX; baseRes.maxX=maxX;
+            baseRes.minY=minY; baseRes.maxY=maxY;
+            baseRes.minZ=minZ; baseRes.maxZ=maxZ;
+            baseRes.lowRatio=lowRatio; baseRes.highRatio=highRatio;
+            baseRes.duPerCm=duPerCm; baseRes.dvPerCm=dvPerCm;
+            baseRes.gradRef=gradRef; baseRes.avgGrad=avgGrad;
+            baseRes.skinVerts=bestVerts.size();
+            baseRes.jobKey=targetChar+"#"+std::to_string(targetSlot);
+
+            const bool needBody3D=(targetSlot==1||targetSlot==2||targetSlot==3)&&
+                                  bestTris.size()>=50&&
+                                  (targetSlot!=3||!dstProf.quick.bodyCustomTex.empty());
+            const bool needTattoo3D=(targetSlot==0)&&dstProf.quick.glowUse3D&&bestTris.size()>=50;
+            if(needBody3D||needTattoo3D){
+              const uint64_t myJob=++asyncBakeSeq;
+              baseRes.jobId=myJob;
+              {
+                std::lock_guard<std::mutex> lk(asyncBakeMutex);
+                asyncBakeLatestByKey[baseRes.jobKey]=myJob;
+              }
+              const int bKind=(targetSlot==1)?1:((targetSlot==3)?2:0);
+              const int bakeVariant=(targetSlot==1)?dstProf.quick.bodyMilkDensity:((targetSlot==2)?dstProf.quick.bodyGraffitiStyle:0);
+              const std::string customSrcCopy=dstProf.quick.bodyCustomTex;
+              const std::filesystem::path pluginDirCopy=panel.globalMaterials.configPath.parent_path();
+              const std::string safeChar=targetChar.empty()?(matchedChar.empty()?"global":matchedChar):targetChar;
+              panel.globalMaterials.SetAutoAlignStatus("Baking 3D...", targetSlot);
+              std::thread([res=std::move(baseRes),
+                           verts=std::move(bestVerts),
+                           tris=std::move(bestTris),
+                           needBody3D,bKind,bakeVariant,customSrcCopy,pluginDirCopy,safeChar,aU]() mutable {
+                try{
+                  std::lock_guard<std::mutex> wlk(asyncBakeWorkerMutex);
+                  {
+                    std::lock_guard<std::mutex> lk(asyncBakeMutex);
+                    auto it=asyncBakeLatestByKey.find(res.jobKey);
+                    if(it!=asyncBakeLatestByKey.end()&&it->second!=res.jobId) return;
+                  }
+                  if(needBody3D){
+                    res.bakedOk=Bake3DBodyGraffitiPng(
+                        bKind,bakeVariant,customSrcCopy,
+                        verts,tris,pluginDirCopy,
+                        safeChar,res.matchedChar,res.matchedMesh,
+                        res.zUp,res.upSign,res.frontSign,res.hWomb,res.effSpan,res.isMirroredUV,aU,
+                        res.outPathUtf8,res.bakedPx);
+                  }else{
+                    res.bakedOk=Bake3DBellyProjectionMap(
+                        verts,tris,pluginDirCopy,
+                        safeChar,res.matchedChar,res.matchedMesh,
+                        res.zUp,res.upSign,res.frontSign,res.hWomb,res.effSpan,res.isMirroredUV,aU,
+                        res.outPathUtf8,res.bakedPx);
+                  }
+                  {
+                    std::lock_guard<std::mutex> lk(asyncBakeMutex);
+                    asyncBakeCompleted.push_back(std::move(res));
+                  }
+                }catch(...){}
+              }).detach();
+            }else{
+              const uint64_t myJob=++asyncBakeSeq;
+              baseRes.jobId=myJob;
+              {
+                std::lock_guard<std::mutex> lk(asyncBakeMutex);
+                asyncBakeLatestByKey[baseRes.jobKey]=myJob;
+              }
+              ApplyAutoAlignResult(baseRes);
+            }
           }
         }
       }
@@ -2891,6 +3059,26 @@ void Frame() noexcept {
       if(visit.shaderName.empty()||!RuntimeShapes::Alive(matPtr))continue;
       const bool shaderIsChar=visit.shaderName.rfind("HGRP/Character",0)==0||visit.shaderName.find("Character")!=std::string::npos;
 
+      std::string rawMatName;
+      try{rawMatName=String(Call(RuntimeShapes::api.name,matPtr));}catch(...){}
+      const std::string matNameLow=EiemGlobalMaterials::LowerAscii(rawMatName);
+      int faceChecked=-1; // -1=unknown, 0=not face, 1=face
+      auto checkIsFaceMat=[&](int texPropId)->bool{
+        if(faceChecked>=0)return faceChecked!=0;
+        bool isFace=(matNameLow.find("face")!=std::string::npos);
+        if(!isFace&&api.getMaterialTexture&&texPropId!=0){
+          try{
+            void* bt=RuntimeMaterials::UnwrapOriginalBaseMap(SafeGetMaterialTexture(matPtr,texPropId));
+            if(RuntimeShapes::Alive(bt)){
+              auto tn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,bt)));
+              if(tn.find("face")!=std::string::npos)isFace=true;
+            }
+          }catch(...){}
+        }
+        faceChecked=isFace?1:0;
+        return isFace;
+      };
+
       // Group matching rules by propId; per-character rules override global rules cleanly
       struct PropGroup {std::vector<size_t> charRules,globalRules;};
       std::map<int,PropGroup> byPropRaw;
@@ -2902,44 +3090,16 @@ void Frame() noexcept {
         if(!rule.mesh.empty()&&!visit.meshes.count(rule.mesh))continue;
         if(!rule.path.empty()&&!visit.paths.count(rule.path))continue;
         if(rule.kind==Rule::Texture&&rule.texturePath.rfind("procedural:face_basemap",0)==0){
-          std::string mn;
-          try{mn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,matPtr)));}catch(...){}
-          bool isFace=(mn.find("face")!=std::string::npos);
-          if(!isFace&&api.getMaterialTexture){
-            try{
-              int bid=rulePropIds[ri];void* ba[]={&bid};
-              void* bt=RuntimeMaterials::UnwrapOriginalBaseMap(SafeGetMaterialTexture(matPtr,bid));
-              if(RuntimeShapes::Alive(bt)){
-                auto tn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,bt)));
-                if(tn.find("face")!=std::string::npos)isFace=true;
-              }
-            }catch(...){}
-          }
-          if(!isFace)continue;
+          if(!checkIsFaceMat(rulePropIds[ri]))continue;
         }
         else if(rule.excludeFace||(rule.kind==Rule::Texture&&(rule.texturePath.rfind("procedural:body_basemap",0)==0||rule.texturePath.rfind("procedural:body_wetmap",0)==0))){
-          std::string mn;
-          try{mn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,matPtr)));}catch(...){}
-          bool isFace=(mn.find("face")!=std::string::npos);
-          if(!isFace&&api.getMaterialTexture&&baseMapPropId!=0){
-            try{
-              int bid=baseMapPropId;void* ba[]={&bid};
-              void* bt=RuntimeMaterials::UnwrapOriginalBaseMap(SafeGetMaterialTexture(matPtr,bid));
-              if(RuntimeShapes::Alive(bt)){
-                auto tn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,bt)));
-                if(tn.find("face")!=std::string::npos)isFace=true;
-              }
-            }catch(...){}
-          }
-          if(isFace)continue;
+          if(checkIsFaceMat(baseMapPropId))continue;
         }
         int id=rulePropIds[ri];
         if(rule.kind==Rule::Keyword){
           if(rule.property.empty()||!api.keywordOn||!api.keywordOff)continue;
         }else{
-          auto key=Ref::Make(il2cpp_string_new(rule.property.c_str()),false);
-          void* a[]={key.Get()};
-          if(!Scalar<unsigned char>(api.has,matPtr,a))continue;
+          if(!MaterialHasPropertyId(matPtr,id,rule.property))continue;
           if(rule.kind!=Rule::Texture){
             const auto has=rule.kind==Rule::Float?api.hasFloat:rule.kind==Rule::Color?api.hasColor:api.hasVector;
             void* ta[]={&id};
@@ -2969,8 +3129,7 @@ void Frame() noexcept {
       }else if(!visit.character.empty()&&entry.character.empty()){
         entry.character=visit.character;
       }
-      std::string baseMatName;
-      try{baseMatName=StripInstanceSuffix(String(Call(RuntimeShapes::api.name,matPtr)));}catch(...){}
+      const std::string baseMatName=StripInstanceSuffix(rawMatName);
       ++appliedMaterials;
 
       for(const auto& [propId,ruleIndices]:byProp){
@@ -3098,21 +3257,30 @@ void Frame() noexcept {
                 auto& rc=compNullRetries[matPtr];
                 if(rc<26){++rc;waitingMipComposites=true;}
               }
-            }else if(const auto* lease=RuntimeMaterials::RequestDissolveTexture(texRule.texturePath)){
-              if(lease->source.Get()&&RuntimeShapes::Alive(lease->source.Get())){
-                int pid=propId;
-                void* ta[]={&pid,lease->source.Get()};
-                Call(api.texture,matPtr,ta);
-                if(texRule.texturePath.rfind("procedural:glow_tattoo",0)==0){
-                  static std::unordered_map<void*,std::string> lastGlowLog;
-                  if(lastGlowLog[matPtr]!=texRule.texturePath){
-                    lastGlowLog[matPtr]=texRule.texturePath;
-                    int emKw=-1;
-                    if(api.keywordEnabled){
-                      try{auto kw=Ref::Make(il2cpp_string_new("_EMISSION"),false);void* ka[]={kw.Get()};emKw=Scalar<unsigned char>(api.keywordEnabled,matPtr,ka)?1:0;}catch(...){}
+            }else{
+              const bool isGlowTex=(texRule.texturePath.rfind("procedural:glow_tattoo",0)==0);
+              const bool wasGlowCached=!isGlowTex||RuntimeMaterials::IsDissolveTextureCached(texRule.texturePath);
+              if(isGlowTex&&!wasGlowCached&&newCompositesThisFrame>=1){
+                deferredComposites=true;
+                continue;
+              }
+              if(const auto* lease=RuntimeMaterials::RequestDissolveTexture(texRule.texturePath)){
+                if(isGlowTex&&!wasGlowCached)++newCompositesThisFrame;
+                if(lease->source.Get()&&RuntimeShapes::Alive(lease->source.Get())){
+                  int pid=propId;
+                  void* ta[]={&pid,lease->source.Get()};
+                  Call(api.texture,matPtr,ta);
+                  if(isGlowTex){
+                    static std::unordered_map<void*,std::string> lastGlowLog;
+                    if(lastGlowLog[matPtr]!=texRule.texturePath){
+                      lastGlowLog[matPtr]=texRule.texturePath;
+                      int emKw=-1;
+                      if(api.keywordEnabled){
+                        try{auto kw=Ref::Make(il2cpp_string_new("_EMISSION"),false);void* ka[]={kw.Get()};emKw=Scalar<unsigned char>(api.keywordEnabled,matPtr,ka)?1:0;}catch(...){}
+                      }
+                      Log("[TATTOO-APPLY-GLOW] ch=%s mat=%s ptr=%p tex=%p emKw=%d",
+                          visit.character.c_str(),baseMatName.c_str(),matPtr,lease->source.Get(),emKw);
                     }
-                    Log("[TATTOO-APPLY-GLOW] ch=%s mat=%s ptr=%p tex=%p emKw=%d",
-                        visit.character.c_str(),baseMatName.c_str(),matPtr,lease->source.Get(),emKw);
                   }
                 }
               }
@@ -3145,7 +3313,7 @@ void Frame() noexcept {
       }
     }
 
-    if(deferredComposites){dirty=true;nextDirtyScan=now+32;}else if(waitingMipComposites){dirty=true;nextDirtyScan=now+200;}
+    if(deferredComposites){dirty=true;nextDirtyScan=now+50;}else if(waitingMipComposites){dirty=true;nextDirtyScan=now+200;}
 
     // Granularly restore any previously modified property that is no longer targeted
     for(auto it=tracked.begin();it!=tracked.end();){

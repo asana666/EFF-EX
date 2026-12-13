@@ -964,7 +964,7 @@ bool AllowsVisibility(const Bound& binding,void* renderer=nullptr) {
 bool ModelRendered(void* renderer);
 void UpdateMaterialSwitch(void* renderer,Bound& binding,const Spec& spec) {
   auto& state=*binding.materialSwitch;
-  const auto revision=RuntimeControls::VisibilityRevision(spec.package);
+  const auto revision=RuntimeControls::SpecVisibilityRevision(spec);
   if(state.controlsRevision!=RuntimeControls::revision){
     state.controlsRevision=RuntimeControls::revision;
     state.profiles.reset();
@@ -1124,9 +1124,10 @@ bool WriteVisibility(void* renderer,Bound& binding) {
 }
 bool VisibilityDirty(Bound& binding,const Spec& spec) {
   if(!binding.tracksNativeEnabled)return false;
-  if(binding.visibilityCheckedRevision==RuntimeControls::visibilityValueRevision)return false;
-  if(binding.visibilityRevision!=RuntimeControls::VisibilityRevision(spec.package))return true;
-  binding.visibilityCheckedRevision=RuntimeControls::visibilityValueRevision;
+  const uint64_t globalVisRev=RuntimeControls::VisibilityValueRevision();
+  if(binding.visibilityCheckedRevision==globalVisRev)return false;
+  if(binding.visibilityRevision!=RuntimeControls::SpecVisibilityRevision(spec))return true;
+  binding.visibilityCheckedRevision=globalVisRev;
   return false;
 }
 void ApplyVisibility(void* renderer,Bound& binding,const Spec& spec,bool onlyIfChanged=false) {
@@ -1135,8 +1136,8 @@ void ApplyVisibility(void* renderer,Bound& binding,const Spec& spec,bool onlyIfC
   const auto first=binding.visibilityRevision==~uint64_t(0);
   UpdateAuthorVisibility(renderer,binding,spec);
   const bool changed=WriteVisibility(renderer,binding);
-  binding.visibilityRevision=RuntimeControls::VisibilityRevision(spec.package);
-  binding.visibilityCheckedRevision=RuntimeControls::visibilityValueRevision;
+  binding.visibilityRevision=RuntimeControls::SpecVisibilityRevision(spec);
+  binding.visibilityCheckedRevision=RuntimeControls::VisibilityValueRevision();
   if(changed||(first&&binding.animationCompanion)){
     static unsigned visLogCount=0;
     if(first||settings.DetailedDiagnostics()||visLogCount<64){

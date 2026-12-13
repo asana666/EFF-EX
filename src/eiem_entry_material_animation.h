@@ -1022,26 +1022,41 @@ inline void ApplyB2NeonCoreConditioning(std::vector<unsigned char>& rgba,int w,i
     std::vector<float> tmp(N,0.f),dst(N,0.f);
     const float invD=1.f/float(2*rad+1);
     for(int y=0;y<h;++y){
-      const size_t row=size_t(y)*size_t(w);
+      const float* sRow=src.data()+size_t(y)*size_t(w);
+      float* tRow=tmp.data()+size_t(y)*size_t(w);
       float acc=0.f;
-      for(int k=-rad;k<=rad;++k)acc+=src[row+size_t(std::clamp(k,0,w-1))];
+      for(int k=-rad;k<=rad;++k)acc+=sRow[std::clamp(k,0,w-1)];
       for(int x=0;x<w;++x){
-        tmp[row+size_t(x)]=acc*invD;
-        acc+=src[row+size_t(std::min(x+rad+1,w-1))]-src[row+size_t(std::max(x-rad,0))];
+        tRow[x]=acc*invD;
+        acc+=sRow[std::min(x+rad+1,w-1)]-sRow[std::max(x-rad,0)];
       }
     }
-    for(int x=0;x<w;++x){
-      float acc=0.f;
-      for(int k=-rad;k<=rad;++k)acc+=tmp[size_t(std::clamp(k,0,h-1))*size_t(w)+size_t(x)];
-      for(int y=0;y<h;++y){
-        dst[size_t(y)*size_t(w)+size_t(x)]=acc*invD;
-        acc+=tmp[size_t(std::min(y+rad+1,h-1))*size_t(w)+size_t(x)]-tmp[size_t(std::max(y-rad,0))*size_t(w)+size_t(x)];
+    // Row-major vertical sliding accumulator (contiguous L1 cache streaming instead of 8KB-stride column misses)
+    std::vector<float> colAcc(size_t(w),0.f);
+    for(int k=-rad;k<=rad;++k){
+      const float* tRow=tmp.data()+size_t(std::clamp(k,0,h-1))*size_t(w);
+      for(int x=0;x<w;++x)colAcc[size_t(x)]+=tRow[x];
+    }
+    for(int y=0;y<h;++y){
+      float* dRow=dst.data()+size_t(y)*size_t(w);
+      const float* addRow=tmp.data()+size_t(std::min(y+rad+1,h-1))*size_t(w);
+      const float* subRow=tmp.data()+size_t(std::max(y-rad,0))*size_t(w);
+      for(int x=0;x<w;++x){
+        dRow[x]=colAcc[size_t(x)]*invD;
+        colAcc[size_t(x)]+=addRow[x]-subRow[x];
       }
     }
     return dst;
   };
   const std::vector<float> blur1=boxBlur(aBuf,r1);
   const std::vector<float> blur2=boxBlur(boxBlur(aBuf,r2),r2);
+
+  static float gammaLut[256];
+  static bool gammaLutInit=false;
+  if(!gammaLutInit){
+    for(int i=0;i<256;++i)gammaLut[i]=std::pow(float(i)/255.f,2.2f);
+    gammaLutInit=true;
+  }
 
   // Exact 1:1 port of EFMI tattoo_blit_cs.hlsl shade_neon_core:
   // Deep obsidian-ink outlines (13..16/255) + true 2.2 linear gamma + white-hot (0.85) neon tube core
@@ -1056,12 +1071,14 @@ inline void ApplyB2NeonCoreConditioning(std::vector<unsigned char>& rgba,int w,i
         rgba[i*4+0]=rgba[i*4+1]=rgba[i*4+2]=rgba[i*4+3]=0;
         continue;
       }
-      float r=float(rgba[i*4+0])/255.f;
-      float g=float(rgba[i*4+1])/255.f;
-      float b=float(rgba[i*4+2])/255.f;
+      const unsigned char r8=rgba[i*4+0],g8=rgba[i*4+1],b8=rgba[i*4+2];
+      float r=float(r8)/255.f;
+      float g=float(g8)/255.f;
+      float b=float(b8)/255.f;
       const float mx=std::max({r,g,b});
       const float mn=std::min({r,g,b});
-      if((mx-mn)<0.06f&&g>std::max(r,b))g=std::max(r,b);
+      const bool clampGreen=(mx-mn)<0.06f&&g>std::max(r,b);
+      if(clampGreen)g=std::max(r,b);
 
       const float cov1=blur1[i];
       const float cov2=blur2[i];
@@ -1072,10 +1089,10 @@ inline void ApplyB2NeonCoreConditioning(std::vector<unsigned char>& rgba,int w,i
       const float ob0=obsEdge[2]*(1.f-core)+obsCore[2]*core;
       const float oa0=0.65f*(1.f-core)+1.00f*core;
 
-      // True linear gamma (2.2) + white-hot core (0.85) + neon-tube radial gain (0.68 -> 1.22)
-      const float lr=std::pow(std::clamp(r,0.f,1.f),2.2f);
-      const float lg=std::pow(std::clamp(g,0.f,1.f),2.2f);
-      const float lb=std::pow(std::clamp(b,0.f,1.f),2.2f);
+      // True linear gamma (2.2) via 256-entry exact LUT + white-hot core (0.85) + neon-tube radial gain (0.68 -> 1.22)
+      const float lr=gammaLut[r8];
+      const float lg=clampGreen?gammaLut[std::max(r8,b8)]:gammaLut[g8];
+      const float lb=gammaLut[b8];
       const float htr=std::max(lr,0.85f);
       const float htg=std::max(lg,0.85f);
       const float htb=std::max(lb,0.85f);
@@ -1111,10 +1128,13 @@ inline const CachedGlowSource* LoadGlowTattooSource(const std::filesystem::path&
 
   std::vector<unsigned char> rawRgba;
   int w=0,h=0;
+  std::error_code fszEc;
+  const auto fsz=std::filesystem::file_size(path,fszEc);
+  if(fszEc||fsz==0||fsz>64*1024*1024)return nullptr;
   std::ifstream f(path,std::ios::binary);
   if(!f)return nullptr;
-  std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(f)),std::istreambuf_iterator<char>());
-  if(bytes.empty())return nullptr;
+  std::vector<unsigned char> bytes(static_cast<size_t>(fsz));
+  if(!f.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(fsz)))return nullptr;
 
   struct ComGuard{
     HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);

@@ -16,7 +16,7 @@ struct Api {void *blockClass=nullptr,*ctor=nullptr,*copy=nullptr,*clear=nullptr,
  void *blockTexture=nullptr,*rendererBounds=nullptr;
  void *shaderPropCount=nullptr,*shaderPropName=nullptr,*shaderPropType=nullptr,*shaderPropRange=nullptr;
  void *textureClass=nullptr,*textureCtor=nullptr,*textureCtor6=nullptr,*textureRaw=nullptr,*textureApply=nullptr;
- void *textureFilter=nullptr,*textureWrap=nullptr,*textureName=nullptr,*objectDestroy=nullptr;
+ void *textureFilter=nullptr,*textureWrap=nullptr,*textureName=nullptr,*objectDestroy=nullptr,*objectHideFlags=nullptr;
  int(*shaderPropCountIcall)(void*)=nullptr;
  void*(*shaderPropNameIcall)(void*,int)=nullptr;
  int(*shaderPropTypeIcall)(void*,int)=nullptr;
@@ -1635,7 +1635,7 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
     const CachedGlowSource* src=LoadGlowTattooSource(srcPath,neonCore);
     if(!src)return {};
 
-    constexpr int kCanvas=4096;
+    constexpr int kCanvas=2048;
     constexpr int kMips=4;
     const size_t kMip0Bytes=size_t(kCanvas)*size_t(kCanvas)*4;
     const size_t kTotalMipBytes=kMip0Bytes + (kMip0Bytes/4) + (kMip0Bytes/16) + (kMip0Bytes/64);
@@ -1735,6 +1735,7 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
     unsigned char recalc=1,discardCpu=1;
     void* applyArgs[]={&recalc,&discardCpu};
     Call(api.textureApply,tex.Get(),applyArgs);
+    if(api.objectHideFlags){try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,tex.Get(),ha);}catch(...){}}
     Log("[GLOW-TATTOO-TEX] pat=%d %dx%d scale=%.3f asp=%.2f ox=%.3f oy=%.3f nc=%d",
         pat,kCanvas,kCanvas,scale,aspect,ox,oy,int(neonCore));
     return tex;
@@ -2949,7 +2950,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     int bakedMaxDim=0;
     for(const auto& lv:layers){if(lv.isBaked3D)bakedMaxDim=std::max(bakedMaxDim,std::max(lv.w,lv.h));}
     const bool isLodMat=(spec.find("&lod=1")!=std::string::npos);
-    const int kTargetBody=isLodMat?1024:(isBodyWetSpec?2048:std::clamp(std::max({2048,bakedMaxDim,hasBodyTattooEarly?4096:0}),2048,4096));
+    const int kTargetBody=isLodMat?1024:2048;
     const int kMaxCap=kTargetBody;
     int cw=std::clamp(origW,128,kMaxCap);
     int ch=std::clamp(origH,128,kMaxCap);
@@ -3237,6 +3238,23 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
         Log("[FACE-BASEMAP-GAP] reason=readback-array-empty");
         return nullptr;
       }
+      if(isBodySpecEarly&&cw>=256&&ch>=256){
+        bool allFlatGray=true;
+        const unsigned char r0=rgba[0],g0=rgba[1],b0=rgba[2];
+        for(int sy=1;sy<=8&&allFlatGray;++sy){
+          for(int sx=1;sx<=8;++sx){
+            const size_t idx=(size_t((ch*sy)/9)*size_t(cw)+size_t((cw*sx)/9))*4;
+            if(std::abs(int(rgba[idx])-int(r0))>2||std::abs(int(rgba[idx+1])-int(g0))>2||std::abs(int(rgba[idx+2])-int(b0))>2){
+              allFlatGray=false;break;
+            }
+          }
+        }
+        if(allFlatGray&&std::abs(int(r0)-int(g0))<=2&&std::abs(int(g0)-int(b0))<=2&&r0>=118&&r0<=138){
+          if(api.objectDestroy){void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}
+          Log("[BODY-ORIG-GRAY-SKIP] orig=%p %dx%d rgb=(%u,%u,%u)",origTex,cw,ch,unsigned(r0),unsigned(g0),unsigned(b0));
+          return nullptr;
+        }
+      }
       if(origBaseCache.size()>=8)origBaseCache.erase(origBaseCache.begin());
       origBaseCache[origTex]={Ref::Make(origTex,true),cw,ch,rgba};
     }
@@ -3378,6 +3396,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     unsigned char recalc=(activeMips>1)?1:0,discardCpu=1;
     void* applyArgs[]={&recalc,&discardCpu};
     Call(api.textureApply,tex.Get(),applyArgs);
+    if(api.objectHideFlags){try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,tex.Get(),ha);}catch(...){}}
 
     if(found!=faceComposites.end()){
       if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectDestroy){
@@ -3407,9 +3426,12 @@ const FullResourceReload::Lease* RequestDissolveTexture(const std::string& path)
  const auto now=GetTickCount64();
  auto found=dissolveTextures.find(path);
  if(found!=dissolveTextures.end()){
-  found->second.lastUsed=now;
-  found->second.revision=RuntimeControls::revision;
-  return &found->second.lease;
+  if(!found->second.lease.done||(found->second.lease.source.Get()&&RuntimeShapes::Alive(found->second.lease.source.Get()))){
+   found->second.lastUsed=now;
+   found->second.revision=RuntimeControls::revision;
+   return &found->second.lease;
+  }
+  dissolveTextures.erase(found);
  }
  if(dissolveTextures.size()>=32)return nullptr;
  if(path=="procedural:heart_eye_uv"){
@@ -3860,6 +3882,7 @@ void Install(void** assemblies,size_t count){try{
  auto unityObj=FindClass("UnityEngine","Object",assemblies,count);
  api.textureName=Exact(unityObj,"set_name",{"System.String"},"System.Void",false);
  api.objectDestroy=Exact(unityObj,"DestroyImmediate",{"UnityEngine.Object"},"System.Void",true);
+ api.objectHideFlags=Exact(unityObj,"set_hideFlags",{"UnityEngine.HideFlags"},"System.Void",false);
  api.shaderPropCount=Exact(shader,"GetPropertyCount",{},"System.Int32",false);
  api.shaderPropName=Exact(shader,"GetPropertyName",{"System.Int32"},"System.String",false);
  api.shaderPropType=Exact(shader,"GetPropertyType",{"System.Int32"},"UnityEngine.Rendering.ShaderPropertyType",false);

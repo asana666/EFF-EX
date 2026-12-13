@@ -2597,7 +2597,8 @@ void Frame() noexcept {
          rule.texturePath.rfind("procedural:face_basemap",0)!=0&&
          rule.texturePath.rfind("procedural:hair_basemap",0)!=0&&
          rule.texturePath.rfind("procedural:body_basemap",0)!=0&&
-         rule.texturePath.rfind("procedural:body_wetmap",0)!=0){
+         rule.texturePath.rfind("procedural:body_wetmap",0)!=0&&
+         rule.texturePath.rfind("procedural:glow_tattoo",0)!=0){
         RuntimeMaterials::RequestDissolveTexture(rule.texturePath);
       }
     }

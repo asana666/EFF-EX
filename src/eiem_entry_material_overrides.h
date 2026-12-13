@@ -2716,76 +2716,10 @@ void Frame() noexcept {
     lastVisHash=vh;
   }
   const bool dirtyReady=dirty&&now>=nextDirtyScan;
-  static ULONGLONG nextPrimaryScan=0;
-  static std::string cachedPrimaryChar;
-  auto detectPrimaryChar=[&](const auto& mapRef)->std::string {
-    std::set<std::string> worldChars;
-    for(const auto& [rp,oi]:mapRef){
-      if(oi.isCharacter&&!oi.isUiModel&&!oi.character.empty())worldChars.insert(oi.character);
-    }
-    if(worldChars.size()<=1)return worldChars.empty()?std::string():*worldChars.begin();
-    struct CamPosApi { bool tried=false; void* getMain=nullptr; void* getPos=nullptr; void* getFwd=nullptr; };
-    static CamPosApi camApi;
-    if(!camApi.tried){
-      camApi.tried=true;
-      size_t ac=0;
-      if(auto asms=il2cpp_domain_get_assemblies(il2cpp_domain_get(),&ac)){
-        if(auto cc=FindClass("UnityEngine","Camera",asms,ac))
-          camApi.getMain=Exact(cc,"get_main",{},"UnityEngine.Camera",true);
-        if(auto tc=FindClass("UnityEngine","Transform",asms,ac)){
-          camApi.getPos=Exact(tc,"get_position",{},"UnityEngine.Vector3",false);
-          camApi.getFwd=Exact(tc,"get_forward",{},"UnityEngine.Vector3",false);
-        }
-      }
-    }
-    if(!camApi.getMain||!camApi.getPos||!camApi.getFwd||!RuntimeShapes::api.transform||!R::api.goTransform)return cachedPrimaryChar;
-    bool hasCam=false;
-    std::array<float,3> camPos{0.f,0.f,0.f}, camFwd{0.f,0.f,1.f};
-    try{
-      if(auto cam=Call(camApi.getMain,nullptr);RuntimeShapes::Alive(cam)){
-        if(auto camTr=Call(RuntimeShapes::api.transform,cam);RuntimeShapes::Alive(camTr)){
-          camPos=Scalar<std::array<float,3>>(camApi.getPos,camTr);
-          camFwd=Scalar<std::array<float,3>>(camApi.getFwd,camTr);
-          hasCam=true;
-        }
-      }
-    }catch(...){}
-    if(!hasCam)return cachedPrimaryChar;
-    std::string bestCh;
-    float bestScore=1e9f;
-    for(const auto& [rp,oi]:mapRef){
-      if(!oi.isCharacter||oi.isUiModel||oi.character.empty()||!RuntimeShapes::Alive(rp))continue;
-      try{
-        auto tr=Call(R::api.goTransform,rp);
-        if(!RuntimeShapes::Alive(tr))continue;
-        const auto pos=Scalar<std::array<float,3>>(camApi.getPos,tr);
-        if(!std::isfinite(pos[0])||!std::isfinite(pos[1])||!std::isfinite(pos[2]))continue;
-        const float dx=pos[0]-camPos[0], dy=pos[1]-camPos[1], dz=pos[2]-camPos[2];
-        const float dist=std::sqrt(dx*dx+dy*dy+dz*dz);
-        const float inv=dist>1e-4f?(1.f/dist):0.f;
-        const float align=(dx*camFwd[0]+dy*camFwd[1]+dz*camFwd[2])*inv;
-        float score=dist-3.0f*std::max(0.f,align);
-        if(oi.character==cachedPrimaryChar)score-=0.6f;
-        if(score<bestScore){bestScore=score;bestCh=oi.character;}
-      }catch(...){}
-    }
-    return bestCh.empty()?cachedPrimaryChar:bestCh;
-  };
-  bool primaryCharChanged=false;
-  if(!appliedRules.empty()&&!roots.empty()&&now>=nextPrimaryScan){
-    nextPrimaryScan=now+500;
-    std::string nextCh=detectPrimaryChar(roots);
-    if(!nextCh.empty()&&nextCh!=cachedPrimaryChar){
-      Log("[VRAM-TIER] primary_char=%s (cached_roots=%zu)",nextCh.c_str(),roots.size());
-      cachedPrimaryChar=std::move(nextCh);
-      primaryCharChanged=true;
-    }
-  }
-  if(ruleRevision==materialOverrideRevision&&!ownersChanged&&!controlsChanged&&!dirtyReady&&!primaryCharChanged){
+  if(ruleRevision==materialOverrideRevision&&!ownersChanged&&!controlsChanged&&!dirtyReady){
     tickGlowAnim();
     return;
-  }
-  ++EffDiag::cur.matOvFullScans;
+  }  ++EffDiag::cur.matOvFullScans;
   gameThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
   try{
     ruleRevision=materialOverrideRevision;
@@ -2854,15 +2788,6 @@ void Frame() noexcept {
     for(const auto& [key,clone]:R::liveMaterialClones)add(clone.root,clone.path,false);
     for(const auto& [key,so]:RuntimeCharacterScanner::sceneOwners)add(so.root,{},false);
 
-    if(cachedPrimaryChar.empty()||ownersChanged){
-      nextPrimaryScan=now+500;
-      std::string nextCh=detectPrimaryChar(owners);
-      if(!nextCh.empty()){
-        if(nextCh!=cachedPrimaryChar)Log("[VRAM-TIER] primary_char=%s",nextCh.c_str());
-        cachedPrimaryChar=std::move(nextCh);
-      }
-    }
-    const std::string primaryChar=cachedPrimaryChar;
     for(auto it=roots.begin();it!=roots.end();)
       if(!owners.count(it->first))it=roots.erase(it);else ++it;
 
@@ -3127,7 +3052,6 @@ void Frame() noexcept {
               std::string compSpec=texRule.texturePath;
               std::string origTexName;
               if(RuntimeShapes::Alive(sp.origTexture.Get())){try{origTexName=String(Call(RuntimeShapes::api.name,sp.origTexture.Get()));}catch(...){}}
-              const bool isTeammateHalfRes=(!visit.isUiModel&&!primaryChar.empty()&&!visit.character.empty()&&visit.character!=primaryChar);
               if(compSpec.rfind("procedural:body_basemap",0)==0){
                 const std::string matLow=EiemGlobalMaterials::LowerAscii(baseMatName);
                 const std::string texLow=EiemGlobalMaterials::LowerAscii(origTexName);
@@ -3135,7 +3059,6 @@ void Frame() noexcept {
                                         texLow.find("_fx")!=std::string::npos||texLow.find("_lod")!=std::string::npos||
                                         texLow.find("crotchanus")!=std::string::npos||texLow.find("crotchinner")!=std::string::npos);
                 if(isSecondary&&!RuntimeMaterials::IsFaceOverlayCached(sp.origTexture.Get(),compSpec))compSpec+="&lod=1";
-                else if(!isSecondary&&isTeammateHalfRes)compSpec+="&half=1";
               }
               static std::unordered_map<void*,unsigned> compNullRetries;
               static uint64_t compRetryRev=~uint64_t(0);
@@ -3172,9 +3095,7 @@ void Frame() noexcept {
                 auto& rc=compNullRetries[matPtr];
                 if(rc<26){++rc;waitingMipComposites=true;}
               }
-            }else if(const auto* lease=RuntimeMaterials::RequestDissolveTexture(
-                (texRule.texturePath.rfind("procedural:glow_tattoo",0)==0&&!visit.isUiModel&&!primaryChar.empty()&&!visit.character.empty()&&visit.character!=primaryChar)
-                ?(texRule.texturePath+"&half=1"):texRule.texturePath)){
+            }else if(const auto* lease=RuntimeMaterials::RequestDissolveTexture(texRule.texturePath)){
               if(lease->source.Get()&&RuntimeShapes::Alive(lease->source.Get())){
                 int pid=propId;
                 void* ta[]={&pid,lease->source.Get()};

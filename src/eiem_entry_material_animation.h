@@ -1635,8 +1635,7 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
     const CachedGlowSource* src=LoadGlowTattooSource(srcPath,neonCore);
     if(!src)return {};
 
-    const bool isHalfRes=(spec.find("&half=1")!=std::string::npos);
-    const int kCanvas=isHalfRes?4096:8192;
+    constexpr int kCanvas=4096;
     constexpr int kMips=4;
     const size_t kMip0Bytes=size_t(kCanvas)*size_t(kCanvas)*4;
     const size_t kTotalMipBytes=kMip0Bytes + (kMip0Bytes/4) + (kMip0Bytes/16) + (kMip0Bytes/64);
@@ -2950,8 +2949,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     int bakedMaxDim=0;
     for(const auto& lv:layers){if(lv.isBaked3D)bakedMaxDim=std::max(bakedMaxDim,std::max(lv.w,lv.h));}
     const bool isLodMat=(spec.find("&lod=1")!=std::string::npos);
-    const bool isHalfRes=(spec.find("&half=1")!=std::string::npos);
-    const int kTargetBody=isLodMat?1024:((isBodyWetSpec||isHalfRes)?2048:std::clamp(std::max({2048,bakedMaxDim,hasBodyTattooEarly?4096:0}),2048,4096));
+    const int kTargetBody=isLodMat?1024:(isBodyWetSpec?2048:std::clamp(std::max({2048,bakedMaxDim,hasBodyTattooEarly?4096:0}),2048,4096));
     const int kMaxCap=kTargetBody;
     int cw=std::clamp(origW,128,kMaxCap);
     int ch=std::clamp(origH,128,kMaxCap);

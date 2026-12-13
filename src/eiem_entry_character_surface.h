@@ -203,10 +203,10 @@ void Frame() noexcept {
   const auto value=active.load(std::memory_order_relaxed)?
       RuntimeControls::characterSurface.load(std::memory_order_relaxed):0;
   if(!value&&!applied&&outputs.empty())return;
-  const bool ownersChanged=ownerRevision!=FullResourceReload::ownerRevision||
+  const bool ownersChanged=ownerRevision!=FullResourceReload::charOwnerRevision||
     cloneRevision!=FullResourceReload::materialCloneRevision;
   if(value==applied&&!ownersChanged)return;
-  ownerRevision=FullResourceReload::ownerRevision;
+  ownerRevision=FullResourceReload::charOwnerRevision;
   cloneRevision=FullResourceReload::materialCloneRevision;
   try {
     mainThread.store(GetCurrentThreadId(),std::memory_order_relaxed);

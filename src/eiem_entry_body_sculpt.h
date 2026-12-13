@@ -1028,11 +1028,11 @@ void Frame() noexcept {
     static ULONGLONG lastAutoScanTick = 0;
     if (RuntimeControls::panel.bodySculpt.scanRequested.exchange(false, std::memory_order_acq_rel)) {
       ScanLiveBones(true);
-      autoScanOwnerRev = FullResourceReload::ownerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+      autoScanOwnerRev = FullResourceReload::charOwnerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
       autoScanAt = 0;
       lastAutoScanTick = GetTickCount64();
     } else if (RuntimeControls::panel.open.load(std::memory_order_relaxed)) {
-      const uint64_t curRev = FullResourceReload::ownerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+      const uint64_t curRev = FullResourceReload::charOwnerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
       const ULONGLONG nowTick = GetTickCount64();
       if (autoScanOwnerRev != curRev) {
         autoScanOwnerRev = curRev;
@@ -1078,10 +1078,10 @@ void Frame() noexcept {
     }
 
     namespace R = FullResourceReload;
-    const bool ownersChanged = lastOwnerRev != R::ownerRevision || lastCloneRev != R::materialCloneRevision ||
+    const bool ownersChanged = lastOwnerRev != R::charOwnerRevision || lastCloneRev != R::materialCloneRevision ||
                                lastSceneRev != RuntimeCharacterScanner::sceneOwnerRevision;
     if (ownersChanged || rigs.empty()) {
-      lastOwnerRev = R::ownerRevision;
+      lastOwnerRev = R::charOwnerRevision;
       lastCloneRev = R::materialCloneRevision;
       lastSceneRev = RuntimeCharacterScanner::sceneOwnerRevision;
       RefreshLiveRigs(false);

@@ -993,7 +993,7 @@ void Reconcile(int frame) noexcept {
   }
   static uint64_t seenStageSpawnRev = ~uint64_t(0);
   const bool revChanged = seenControlsRev != RuntimeControls::revision;
-  const bool ownerChanged = seenOwnerRev != FullResourceReload::ownerRevision;
+  const bool ownerChanged = seenOwnerRev != FullResourceReload::charOwnerRevision;
   const bool spawnChanged = seenStageSpawnRev != RuntimeStage::spawnRevision;
   if (!revChanged && !ownerChanged && !spawnChanged) return;
   lastReconcileFrame = frame;
@@ -1001,7 +1001,7 @@ void Reconcile(int frame) noexcept {
     RestoreAll();
     seenControlsRev = RuntimeControls::revision;
   }
-  seenOwnerRev = FullResourceReload::ownerRevision;
+  seenOwnerRev = FullResourceReload::charOwnerRevision;
   seenStageSpawnRev = RuntimeStage::spawnRevision;
 
   std::map<void*, std::string> liveRoots;

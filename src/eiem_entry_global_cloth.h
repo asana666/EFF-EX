@@ -108,7 +108,7 @@ void PerformInit(void* self,void* path,void* info) {
     if(!Alive(root))return;
     performance.insert_or_assign(root,ModelSource{Ref::Make(root,true),Ref::Make(self,true),
                                                std::move(logical),OwnerKind::Performance});
-    ++Models::ownerRevision;
+    ++Models::ownerRevision;++Models::charOwnerRevision;
   }catch(const std::exception& error){Log("[GLOBAL-CLOTH-GAP] performance=%s",error.what());}
 }
 
@@ -913,14 +913,14 @@ void Frame() noexcept {
       RefreshProfiles();
       refresh=true;
     }
-    const bool lifecycleChanged=owners!=Models::ownerRevision||clones!=Models::materialCloneRevision||
+    const bool lifecycleChanged=owners!=Models::charOwnerRevision||clones!=Models::materialCloneRevision||
                                 seenTimelineRevision!=timelineRevision||
                                 seenStageSpawnRevision!=RuntimeStage::spawnRevision;
     const bool companionChanged=companionVisibility!=RuntimeShapes::companionVisibilityRevision;
     if(((enabled&&activeProfiles)||!bindings.empty())&&
        (lifecycleChanged||companionChanged||(enabled&&pendingOwners&&frame%8==0))){
       Reconcile(lifecycleChanged);
-      owners=Models::ownerRevision;
+      owners=Models::charOwnerRevision;
       clones=Models::materialCloneRevision;
       seenTimelineRevision=timelineRevision;
       seenStageSpawnRevision=RuntimeStage::spawnRevision;

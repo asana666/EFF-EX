@@ -181,6 +181,23 @@ std::map<std::string,Lease> sourceLeases;
 std::vector<std::shared_ptr<Attempt>> retained;
 std::map<std::string,Ref> observedPrefabs;
 uint64_t ownerRevision=0;
+uint64_t charOwnerRevision=0;
+inline bool IsCharOwnerPath(const std::string& path){
+ if(path.empty())return false;
+ const auto norm=NormalizeAssetPath(path);
+ if(norm.find("/npc/")!=std::string::npos||
+    norm.find("/npcs/")!=std::string::npos||
+    norm.find("/enemy/")!=std::string::npos||
+    norm.find("/enemies/")!=std::string::npos||
+    norm.find("/monster/")!=std::string::npos||
+    norm.find("/boss/")!=std::string::npos||
+    norm.find("/doodad/")!=std::string::npos||
+    norm.find("/interactive/")!=std::string::npos)return false;
+ if(!EiemCharacterMods::Character(norm).empty())return true;
+ for(const auto& rule:RuntimeControls::materialOverrides)
+  if(!rule.path.empty()&&rule.path==norm)return true;
+ return false;
+}
 using ResourceGetFn=void*(*)(void*,void*);
 ResourceGetFn originalResourceGet=nullptr;
 #if defined(EIEM_DIAGNOSTICS)
@@ -323,7 +340,10 @@ bool ControlledCloneSource(void* source) noexcept {
 }
 std::string ControlledSourcePath(void* source){if(!RuntimeShapes::enabled||controlledPrefabSources.empty()||!RuntimeShapes::Main())return {};auto known=controlledPrefabSources.find(source);if(known==controlledPrefabSources.end()||known->second.Get()!=source)return {};auto found=controlledPrefabPaths.find(source);return found==controlledPrefabPaths.end()?std::string():found->second;}
 void ForgetControlledClone(void* root){
- if(liveControlledClones.erase(root))++ownerRevision;
+ if(auto it=liveControlledClones.find(root);it!=liveControlledClones.end()){
+  const bool isChar=IsCharOwnerPath(it->second.path);
+  liveControlledClones.erase(it);++ownerRevision;if(isChar)++charOwnerRevision;
+ }
  if(liveMaterialClones.erase(root))++materialCloneRevision;
  controlledPrefabSources.erase(root);controlledPrefabPaths.erase(root);
 }
@@ -345,7 +365,7 @@ void* CompleteControlledClone(void* instance,bool controlled,const std::string& 
   if(RuntimeShapes::Alive(instance)&&Inherits(instance,"UnityEngine","GameObject")){
    if(!controlled){liveMaterialClones[instance]={Ref::Make(instance,true),path};++materialCloneRevision;return instance;}
    auto previous=liveControlledClones.find(instance);bool added=previous==liveControlledClones.end()||previous->second.root.Get()!=instance;
-   liveControlledClones[instance]={Ref::Make(instance,true),path};if(added)++ownerRevision;
+   liveControlledClones[instance]={Ref::Make(instance,true),path};if(added){++ownerRevision;if(IsCharOwnerPath(path))++charOwnerRevision;}
    controlledPrefabSources[instance]=Ref::Make(instance,true);if(!path.empty())controlledPrefabPaths[instance]=path;
    auto ready=RuntimeShapes::RegisterModel(instance);
    Log("[CONTROL-RUNTIME-CLONE] instance=%p ready=%zu sharedModState=1 sceneDiscovery=0",instance,ready);
@@ -706,6 +726,7 @@ void RecordPartFinished(void* self){
   unsigned char persistent=0;il2cpp_field_get_value(cfg.Get(),Field(il2cpp_object_get_class(cfg.Get()),"usePersistentPool","System.Boolean"),&persistent);
   auto& live=liveParts[self];live.part=Ref::Make(self,true);live.root=Ref::Make(root,true);live.path=path;live.persistent=persistent!=0;
   ++ownerRevision;
+  if(IsCharOwnerPath(path))++charOwnerRevision;
   RuntimeShapes::RegisterModel(root);
 #if defined(EIEM_DIAGNOSTICS)
   ProbeModelMaterials(root,"world-complete");
@@ -748,12 +769,14 @@ void ObservePartReleased(void* self,void* info,PartFinishedFn original){
  // It is no longer a live owner; native captures retain their own snapshots.
  for(const auto& renderer:renderers)RuntimeShapes::RetireRenderer(renderer.Get());
  auto live=liveParts.find(self);
+ const bool wasCharPart=(live!=liveParts.end())&&IsCharOwnerPath(live->second.path);
  if(incoming&&live!=liveParts.end()){
   // LoadModel releases the old root before starting its replacement. Keep
   // the incoming load's owner, but retire every reference to the old root.
   live->second.root={};live->second.path.clear();live->second.persistent=false;
  }else liveParts.erase(self);
  ++ownerRevision;
+ if(wasCharPart)++charOwnerRevision;
 }
 void PartReleased(void* self,void* info){ObservePartReleased(self,info,originalPartReleased);}
 void ComplexPartReleased(void* self,void* info){ObservePartReleased(self,info,originalComplexPartReleased);}
@@ -1027,7 +1050,7 @@ void RouteObserved(Attempt& a,size_t index,void* source){
  auto current=std::atomic_load(&routes);auto found=std::find_if(current->begin(),current->end(),[&](const auto& r){return r.source.Get()==source;});
  if(found!=current->end()&&found->sourceId==Id(source)&&found->candidate.Get()==asset.prefab.Get()&&found->candidateId==Id(asset.prefab.Get()))return;
  auto next=std::make_shared<Routes>(*current);PruneRoutes(*next);RetargetRoutes(*next,a.prepared->plan->roots.at(index).path,source,asset.prefab);
- StoreRoutes(std::shared_ptr<const Routes>(next));++ownerRevision;
+ StoreRoutes(std::shared_ptr<const Routes>(next));++ownerRevision;++charOwnerRevision;
 }
 void EnsureObservedBundles(Attempt& a,size_t root);
 void* CandidateForObserved(Attempt& a,size_t index,void* source){

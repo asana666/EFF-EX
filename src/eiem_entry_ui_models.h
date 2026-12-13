@@ -75,7 +75,7 @@ void RecordUIModel(void* loader,void* root,const std::string& path,void* parent,
  EiemLoadPerformance::Scope performance(EiemLoadPerformance::UIRegister);
  if(!uiLifecycleReady||!RuntimeShapes::Main()||!RuntimeShapes::Alive(root)||!UIOwns(loader,root))return;
  performance.hit=true;LiveUIModel live{Ref::Make(loader,true),Ref::Make(root,true),Ref::Make(parent,true),Ref::Make(callback,false),path,request};
- liveUIModels[root]=std::move(live);++ownerRevision;auto controlsReady=RuntimeShapes::RegisterModel(root);
+ liveUIModels[root]=std::move(live);++ownerRevision;++charOwnerRevision;auto controlsReady=RuntimeShapes::RegisterModel(root);
 #if defined(EIEM_DIAGNOSTICS)
  ProbeModelMaterials(root,"ui-complete");
 #endif
@@ -182,7 +182,7 @@ void ForgetUIModel(void* root){
  RuntimeAttachments::OwnerReleasing(root);
  ForgetHelperModels(root);
  if(RuntimeShapes::Alive(root)&&!RuntimeShapes::bound.empty())for(const auto& renderer:Components(root))RuntimeShapes::RetireRenderer(renderer.Get());
- RuntimeShapes::boundCount.store(unsigned(RuntimeShapes::bound.size()));liveUIModels.erase(root);++ownerRevision;
+ RuntimeShapes::boundCount.store(unsigned(RuntimeShapes::bound.size()));liveUIModels.erase(root);++ownerRevision;++charOwnerRevision;
 }
 void UIUnload(void* self,void* root,void* info){
  RuntimeMaterials::ReleaseScope materialRelease;

@@ -2579,7 +2579,7 @@ void Frame() noexcept {
     static uint64_t autoScanOwnerRev=~uint64_t(0);
     static ULONGLONG autoScanAt=0;
     static ULONGLONG lastAutoScanTick=0;
-    const uint64_t curRev=R::ownerRevision+RuntimeCharacterScanner::sceneOwnerRevision;
+    const uint64_t curRev=R::charOwnerRevision+RuntimeCharacterScanner::sceneOwnerRevision;
     const ULONGLONG nowTick=GetTickCount64();
     if(autoScanOwnerRev!=curRev){
       autoScanOwnerRev=curRev;
@@ -2607,7 +2607,7 @@ void Frame() noexcept {
     if(!appliedRules.empty()){appliedRules.clear();roots.clear();dirty=false;}
     return;
   }
-  const bool ownersChanged=ownerRevision!=R::ownerRevision||cloneRevision!=R::materialCloneRevision||
+  const bool ownersChanged=ownerRevision!=R::charOwnerRevision||cloneRevision!=R::materialCloneRevision||
                            sceneRev!=RuntimeCharacterScanner::sceneOwnerRevision;
   const bool controlsChanged=controlRevision!=revision;
   auto tickGlowAnim=[&]() noexcept {
@@ -2726,7 +2726,7 @@ void Frame() noexcept {
   gameThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
   try{
     ruleRevision=materialOverrideRevision;
-    ownerRevision=R::ownerRevision;
+    ownerRevision=R::charOwnerRevision;
     cloneRevision=R::materialCloneRevision;
     sceneRev=RuntimeCharacterScanner::sceneOwnerRevision;
     controlRevision=revision;

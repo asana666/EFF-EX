@@ -366,7 +366,7 @@ void Frame() noexcept {
     } else if (RuntimeControls::panel.open.load(std::memory_order_relaxed)) {
       static uint64_t autoScanOwnerRev = ~uint64_t(0);
       static ULONGLONG autoScanAt = 0;
-      const uint64_t curRev = FullResourceReload::ownerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+      const uint64_t curRev = FullResourceReload::charOwnerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
       const ULONGLONG nowTick = GetTickCount64();
       if (autoScanOwnerRev != curRev) {
         autoScanOwnerRev = curRev;

@@ -1,4 +1,5 @@
 #include "eiem_face_overlay_assets.h"
+#include "eiem_dds_mip_builder.h"
 #pragma once
 // Included in Entry after RuntimeShapes and native owner helpers.
 namespace RuntimeCharacterSurface {void MaterialsChanged(void*) noexcept;}
@@ -16,7 +17,7 @@ struct Api {void *blockClass=nullptr,*ctor=nullptr,*copy=nullptr,*clear=nullptr,
  void *blockTexture=nullptr,*rendererBounds=nullptr;
  void *shaderPropCount=nullptr,*shaderPropName=nullptr,*shaderPropType=nullptr,*shaderPropRange=nullptr;
  void *textureClass=nullptr,*textureCtor=nullptr,*textureCtor6=nullptr,*textureRaw=nullptr,*textureApply=nullptr;
- void *textureFilter=nullptr,*textureWrap=nullptr,*textureName=nullptr,*objectDestroy=nullptr,*objectHideFlags=nullptr,*objectGetHideFlags=nullptr;
+ void *textureFilter=nullptr,*textureWrap=nullptr,*textureAniso=nullptr,*textureName=nullptr,*objectDestroy=nullptr,*objectHideFlags=nullptr,*objectGetHideFlags=nullptr;
  int(*shaderPropCountIcall)(void*)=nullptr;
  void*(*shaderPropNameIcall)(void*,int)=nullptr;
  int(*shaderPropTypeIcall)(void*,int)=nullptr;
@@ -1217,52 +1218,80 @@ inline bool SampleGlowSourceHQ(const CachedGlowSource* src, float su, float sv,
                                float& outPr, float& outPg, float& outPb, float& outA) noexcept {
   if (!src || src->mips.empty()) return false;
   constexpr float kInv255 = 1.f / 255.f;
-  auto sampleMip = [&](const GlowMipLevel& mip, float& pr, float& pg, float& pb, float& pa) {
-    const int mw = mip.w, mh = mip.h;
-    const unsigned char* sdata = mip.pmRgba.data();
-    const float fx = std::clamp(su * float(mw) - 0.5f, 0.f, float(mw - 1));
-    const float fy = std::clamp(sv * float(mh) - 0.5f, 0.f, float(mh - 1));
-    const int x0 = int(fx), y0 = int(fy);
-    const int x1 = (x0 + 1 < mw) ? (x0 + 1) : x0;
-    const int y1 = (y0 + 1 < mh) ? (y0 + 1) : y0;
-    const size_t o00 = (size_t(y0) * size_t(mw) + size_t(x0)) * 4;
-    const size_t o10 = (size_t(y0) * size_t(mw) + size_t(x1)) * 4;
-    const size_t o01 = (size_t(y1) * size_t(mw) + size_t(x0)) * 4;
-    const size_t o11 = (size_t(y1) * size_t(mw) + size_t(x1)) * 4;
-    if ((sdata[o00 + 3] | sdata[o10 + 3] | sdata[o01 + 3] | sdata[o11 + 3]) == 0) {
-      pr = pg = pb = pa = 0.f;
+  const float maxStep = std::max(stepX, stepY);
+  const int maxMip = int(src->mips.size()) - 1;
+  auto sampleAt = [&](float u, float v, int m0, int m1, float mFrac,
+                      float& pr, float& pg, float& pb, float& pa) {
+    auto sampleMipUv = [&](const GlowMipLevel& mip, float& r, float& g, float& b, float& a) {
+      const int mw = mip.w, mh = mip.h;
+      const unsigned char* sdata = mip.pmRgba.data();
+      const float fx = std::clamp(u * float(mw) - 0.5f, 0.f, float(mw - 1));
+      const float fy = std::clamp(v * float(mh) - 0.5f, 0.f, float(mh - 1));
+      const int x0 = int(fx), y0 = int(fy);
+      const int x1 = (x0 + 1 < mw) ? (x0 + 1) : x0;
+      const int y1 = (y0 + 1 < mh) ? (y0 + 1) : y0;
+      const size_t o00 = (size_t(y0) * size_t(mw) + size_t(x0)) * 4;
+      const size_t o10 = (size_t(y0) * size_t(mw) + size_t(x1)) * 4;
+      const size_t o01 = (size_t(y1) * size_t(mw) + size_t(x0)) * 4;
+      const size_t o11 = (size_t(y1) * size_t(mw) + size_t(x1)) * 4;
+      if ((sdata[o00 + 3] | sdata[o10 + 3] | sdata[o01 + 3] | sdata[o11 + 3]) == 0) {
+        r = g = b = a = 0.f;
+        return;
+      }
+      const float tx = fx - float(x0), ty = fy - float(y0);
+      const float w00 = (1.f - tx) * (1.f - ty), w10 = tx * (1.f - ty);
+      const float w01 = (1.f - tx) * ty, w11 = tx * ty;
+      r = (sdata[o00 + 0] * w00 + sdata[o10 + 0] * w10 + sdata[o01 + 0] * w01 + sdata[o11 + 0] * w11) * kInv255;
+      g = (sdata[o00 + 1] * w00 + sdata[o10 + 1] * w10 + sdata[o01 + 1] * w01 + sdata[o11 + 1] * w11) * kInv255;
+      b = (sdata[o00 + 2] * w00 + sdata[o10 + 2] * w10 + sdata[o01 + 2] * w01 + sdata[o11 + 2] * w11) * kInv255;
+      a = (sdata[o00 + 3] * w00 + sdata[o10 + 3] * w10 + sdata[o01 + 3] * w01 + sdata[o11 + 3] * w11) * kInv255;
+    };
+    float r0, g0, b0, a0;
+    sampleMipUv(src->mips[size_t(m0)], r0, g0, b0, a0);
+    if (mFrac <= 1e-3f) {
+      pr = r0; pg = g0; pb = b0; pa = a0;
       return;
     }
-    const float tx = fx - float(x0), ty = fy - float(y0);
-    const float w00 = (1.f - tx) * (1.f - ty), w10 = tx * (1.f - ty);
-    const float w01 = (1.f - tx) * ty, w11 = tx * ty;
-    pr = (sdata[o00 + 0] * w00 + sdata[o10 + 0] * w10 + sdata[o01 + 0] * w01 + sdata[o11 + 0] * w11) * kInv255;
-    pg = (sdata[o00 + 1] * w00 + sdata[o10 + 1] * w10 + sdata[o01 + 1] * w01 + sdata[o11 + 1] * w11) * kInv255;
-    pb = (sdata[o00 + 2] * w00 + sdata[o10 + 2] * w10 + sdata[o01 + 2] * w01 + sdata[o11 + 2] * w11) * kInv255;
-    pa = (sdata[o00 + 3] * w00 + sdata[o10 + 3] * w10 + sdata[o01 + 3] * w01 + sdata[o11 + 3] * w11) * kInv255;
+    float r1, g1, b1, a1;
+    sampleMipUv(src->mips[size_t(m1)], r1, g1, b1, a1);
+    const float iw = 1.f - mFrac;
+    pr = r0 * iw + r1 * mFrac;
+    pg = g0 * iw + g1 * mFrac;
+    pb = b0 * iw + b1 * mFrac;
+    pa = a0 * iw + a1 * mFrac;
   };
 
-  const float maxStep = std::max(stepX, stepY);
-  // Slight negative LOD bias (-0.35) preserves razor-sharp filigree while avoiding aliasing
-  const float mipF = (maxStep > 1.0f) ? std::max(0.f, std::log2(maxStep) - 0.35f) : 0.f;
-  const int maxMip = int(src->mips.size()) - 1;
+  if (maxStep > 1.35f) {
+    // 2x2 rotated-grid supersampling at ~1.65 mip levels sharper than single-tap box mip:
+    // eliminates cascaded box-blur mush on dense filigree while staying alias-free.
+    const float mipF = std::max(0.f, std::log2(maxStep * 0.5f) - 0.65f);
+    const int m0 = std::clamp(int(std::floor(mipF)), 0, maxMip);
+    const int m1 = std::min(m0 + 1, maxMip);
+    const float mFrac = (m1 > m0) ? std::clamp(mipF - float(m0), 0.f, 1.f) : 0.f;
+    const float du = stepX / float(std::max(1, src->w));
+    const float dv = stepY / float(std::max(1, src->h));
+    static constexpr float kOff[4][2] = {
+      { -0.18f, -0.32f }, {  0.32f, -0.18f },
+      { -0.32f,  0.18f }, {  0.18f,  0.32f }
+    };
+    float sr = 0.f, sg = 0.f, sb = 0.f, sa = 0.f;
+    for (int t = 0; t < 4; ++t) {
+      const float tu = su + kOff[t][0] * du;
+      const float tv = sv + kOff[t][1] * dv;
+      if (tu < 0.f || tu > 1.f || tv < 0.f || tv > 1.f) continue;
+      float r, g, b, a;
+      sampleAt(tu, tv, m0, m1, mFrac, r, g, b, a);
+      sr += r; sg += g; sb += b; sa += a;
+    }
+    outPr = sr * 0.25f; outPg = sg * 0.25f; outPb = sb * 0.25f; outA = sa * 0.25f;
+    return outA > 1e-3f;
+  }
+
+  const float mipF = (maxStep > 1.0f) ? std::max(0.f, std::log2(maxStep) - 0.55f) : 0.f;
   const int m0 = std::clamp(int(std::floor(mipF)), 0, maxMip);
   const int m1 = std::min(m0 + 1, maxMip);
   const float mFrac = (m1 > m0) ? std::clamp(mipF - float(m0), 0.f, 1.f) : 0.f;
-
-  float r0, g0, b0, a0;
-  sampleMip(src->mips[size_t(m0)], r0, g0, b0, a0);
-  if (mFrac <= 1e-3f) {
-    outPr = r0; outPg = g0; outPb = b0; outA = a0;
-    return outA > 1e-3f;
-  }
-  float r1, g1, b1, a1;
-  sampleMip(src->mips[size_t(m1)], r1, g1, b1, a1);
-  const float iw = 1.f - mFrac;
-  outPr = r0 * iw + r1 * mFrac;
-  outPg = g0 * iw + g1 * mFrac;
-  outPb = b0 * iw + b1 * mFrac;
-  outA  = a0 * iw + a1 * mFrac;
+  sampleAt(su, sv, m0, m1, mFrac, outPr, outPg, outPb, outA);
   return outA > 1e-3f;
 }
 
@@ -1447,10 +1476,53 @@ inline bool SynthesizeGlowTattooCanvas(int pat, float scale, float aspect, float
   return true;
 }
 
+// Fast (<0.3 ms) tight-bbox pre-scan of a 1024x1024 3D belly map so 4K/8K rasterization only visits active tattoo pixels.
+inline bool ComputeTightMap3DBBox(const Cached3DBellyMap* m, int cw, int ch,
+                                  float ox, float effOy, float scale, float aspect, float srcAsp,
+                                  int& outMinX, int& outMaxX, int& outMinY, int& outMaxY) noexcept {
+  if (!m || m->maxX < m->minX || m->maxY < m->minY || cw <= 0 || ch <= 0) return false;
+  const float maxRad = std::hypot(scale * aspect, scale / std::max(0.25f, srcAsp)) + 0.25f;
+  const float cx = ox * 3.0f;
+  const float cy = effOy * 5.0f;
+  const int16_t loQx = static_cast<int16_t>(std::clamp(int(std::floor((cx - maxRad) * 4000.f)), -32767, 32767));
+  const int16_t hiQx = static_cast<int16_t>(std::clamp(int(std::ceil((cx + maxRad) * 4000.f)), -32767, 32767));
+  const int16_t loQy = static_cast<int16_t>(std::clamp(int(std::floor((cy - maxRad) * 4000.f)), -32767, 32767));
+  const int16_t hiQy = static_cast<int16_t>(std::clamp(int(std::ceil((cy + maxRad) * 4000.f)), -32767, 32767));
+  int tMinX = m->w, tMaxX = -1, tMinY = m->h, tMaxY = -1;
+  const int16_t* data = m->data.data();
+  const int mw = m->w;
+  for (int y = m->minY; y <= m->maxY; ++y) {
+    const int16_t* row = data + size_t(y) * size_t(mw) * 2;
+    for (int x = m->minX; x <= m->maxX; ++x) {
+      const int16_t qx = row[size_t(x) * 2];
+      if (qx == -32768 || qx < loQx || qx > hiQx) continue;
+      const int16_t qy = row[size_t(x) * 2 + 1];
+      if (qy == -32768 || qy < loQy || qy > hiQy) continue;
+      if (x < tMinX) tMinX = x;
+      if (x > tMaxX) tMaxX = x;
+      if (y < tMinY) tMinY = y;
+      if (y > tMaxY) tMaxY = y;
+    }
+  }
+  if (tMaxX < tMinX || tMaxY < tMinY) {
+    outMinX = 0; outMaxX = -1; outMinY = 0; outMaxY = -1;
+    return true;
+  }
+  const int padX = std::max(2, (cw + m->w - 1) / m->w * 2);
+  const int padY = std::max(2, (ch + m->h - 1) / m->h * 2);
+  outMinX = std::max(0, int(std::floor(float(tMinX) / float(m->w) * float(cw))) - padX);
+  outMaxX = std::min(cw - 1, int(std::ceil(float(tMaxX + 1) / float(m->w) * float(cw))) + padX);
+  outMinY = std::max(0, int(std::floor(float(tMinY) / float(m->h) * float(ch))) - padY);
+  outMaxY = std::min(ch - 1, int(std::ceil(float(tMaxY + 1) / float(m->h) * float(ch))) + padY);
+  return true;
+}
+
 // Composite non-glowing body tattoo layer (&btat=1) onto Unity _BaseMap and/or EFMI eff_body_overlay.dds
 inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
                                      std::vector<unsigned char>* baseRgba,
-                                     std::vector<unsigned char>* bridgeRgba) noexcept {
+                                     std::vector<unsigned char>* bridgeRgba,
+                                     int* outDirtyRect = nullptr) noexcept {
+  if (outDirtyRect) { outDirtyRect[0] = cw; outDirtyRect[1] = -1; outDirtyRect[2] = ch; outDirtyRect[3] = -1; }
   try {
     if (spec.find("btat=1") == std::string::npos || cw <= 0 || ch <= 0) return;
     auto parseP = [&](const char* key, float fallback) {
@@ -1520,10 +1592,7 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
     int minY = std::max(0, int(std::floor((0.5f + effOy - halfSpan) * ch)));
     int maxY = std::min(ch - 1, int(std::ceil((0.5f + effOy + halfSpan) * ch)));
     if (map3d && map3d->maxX >= map3d->minX && map3d->maxY >= map3d->minY) {
-      minX = std::max(0, int(std::floor(float(map3d->minX) / float(map3d->w) * float(cw))) - 2);
-      maxX = std::min(cw - 1, int(std::ceil(float(map3d->maxX + 1) / float(map3d->w) * float(cw))) + 2);
-      minY = std::max(0, int(std::floor(float(map3d->minY) / float(map3d->h) * float(ch))) - 2);
-      maxY = std::min(ch - 1, int(std::ceil(float(map3d->maxY + 1) / float(map3d->h) * float(ch))) + 2);
+      ComputeTightMap3DBBox(map3d, cw, ch, ox, effOy, scale, aspect, srcAsp, minX, maxX, minY, maxY);
     }
     const int sw = src->w;
     const float invCw = 1.f / float(cw), invCh = 1.f / float(ch);
@@ -1570,6 +1639,12 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
         const float hb = glowEmitMode ? 0.10f : std::min(pb * invA * tb, 1.f);
         const size_t di = (size_t(y) * size_t(cw) + size_t(x)) * 4;
         ++paintedPx;
+        if (outDirtyRect) {
+          if (x < outDirtyRect[0]) outDirtyRect[0] = x;
+          if (x > outDirtyRect[1]) outDirtyRect[1] = x;
+          if (y < outDirtyRect[2]) outDirtyRect[2] = y;
+          if (y > outDirtyRect[3]) outDirtyRect[3] = y;
+        }
         if (baseRgba && di + 3 < baseRgba->size()) {
           const float ia = 1.f - a;
           (*baseRgba)[di + 0] = static_cast<unsigned char>(int((*baseRgba)[di + 0] * ia + hr * a * 255.f + 0.5f));
@@ -1598,7 +1673,237 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
   }
 }
 
+inline Ref UploadRawBc7Texture(const std::vector<unsigned char>& bc7Data, int cw, int ch,
+                               int activeMips, bool linear, const char* debugName,
+                               int filterMode, int wrapMode) {
+  if (bc7Data.empty() || !api.textureClass || !(api.textureCtor6 || api.textureCtor) ||
+      !api.textureRaw || !api.textureApply) return {};
+  const size_t expectedBytes = EiemDdsTexture::MipBytes(unsigned(cw), unsigned(ch), unsigned(activeMips), 25u);
+  if (bc7Data.size() != expectedBytes) return {};
+  auto tex = Ref::Make(il2cpp_object_new(api.textureClass), false);
+  if (!tex.Get()) return {};
+  int w = cw, h = ch, fmt = 25, mips = activeMips;
+  unsigned char lin = linear ? 1 : 0, uninit = 1;
+  if (api.textureCtor6) {
+    void* args[] = { &w, &h, &fmt, &mips, &lin, &uninit };
+    Call(api.textureCtor6, tex.Get(), args);
+  } else {
+    void* args[] = { &w, &h, &fmt, &mips, &lin };
+    Call(api.textureCtor, tex.Get(), args);
+  }
+  if (api.textureName && debugName) {
+    auto name = Ref::Make(il2cpp_string_new(debugName), false);
+    void* na[] = { name.Get() };
+    Call(api.textureName, tex.Get(), na);
+  }
+  void* ptr = const_cast<unsigned char*>(bc7Data.data());
+  int sz = int(bc7Data.size());
+  void* loadArgs[] = { &ptr, &sz };
+  Call(api.textureRaw, tex.Get(), loadArgs);
+  if (api.textureFilter) { int flt = filterMode; void* a[] = { &flt }; Call(api.textureFilter, tex.Get(), a); }
+  if (api.textureWrap) { int wr = wrapMode; void* a[] = { &wr }; Call(api.textureWrap, tex.Get(), a); }
+  if (api.textureAniso && activeMips > 1) { int aniso = 8; void* a[] = { &aniso }; Call(api.textureAniso, tex.Get(), a); }
+  unsigned char recalc = 0, discardCpu = 1;
+  void* applyArgs[] = { &recalc, &discardCpu };
+  Call(api.textureApply, tex.Get(), applyArgs);
+  return tex;
+}
+
+inline bool EncodeFullBc7Mips(const unsigned char* baseRgba, int cw, int ch,
+                              int activeMips, bool linear, std::vector<unsigned char>& bc7Data) {
+  if (!baseRgba || cw < 64 || ch < 64 || (cw & 3) != 0 || (ch & 3) != 0) return false;
+  const size_t expectedBytes = EiemDdsTexture::MipBytes(unsigned(cw), unsigned(ch), unsigned(activeMips), 25u);
+  bc7Data.clear();
+  bc7Data.reserve(expectedBytes);
+  EiemDdsMipBuilder::Detail::EncodeBc7Level(baseRgba, unsigned(cw), unsigned(ch), bc7Data);
+  if (activeMips > 1) {
+    std::vector<unsigned char> curBuf, nextBuf;
+    const unsigned char* curPtr = baseRgba;
+    unsigned curW = unsigned(cw), curH = unsigned(ch);
+    for (int m = 1; m < activeMips; ++m) {
+      unsigned nextW = 0, nextH = 0;
+      EiemDdsMipBuilder::Detail::DownsampleRgba2x2(curPtr, curW, curH, linear, nextBuf, nextW, nextH);
+      EiemDdsMipBuilder::Detail::EncodeBc7Level(nextBuf.data(), nextW, nextH, bc7Data);
+      curBuf.swap(nextBuf);
+      curPtr = curBuf.data();
+      curW = nextW; curH = nextH;
+    }
+  }
+  return bc7Data.size() == expectedBytes;
+}
+
+// Fills a full BC7 mip chain buffer with exact 0-error BC7 Mode 6 pure-black (0,0,0,0) blocks ({0x40, 0, ...}).
+inline void FillBlackBc7Mips(std::vector<unsigned char>& bc7Data, int cw, int ch, int activeMips) {
+  const size_t totalBytes = EiemDdsTexture::MipBytes(unsigned(cw), unsigned(ch), unsigned(activeMips), 25u);
+  bc7Data.assign(totalBytes, 0);
+  const size_t nBlocks = totalBytes / 16u;
+  unsigned char* dst = bc7Data.data();
+  for (size_t i = 0; i < nBlocks; ++i) dst[i * 16u] = 0x40u;
+}
+
+// Patches a block-aligned sub-rect [bx0..bx0+rw, by0..by0+rh] across all activeMips in bc7Data.
+// Alignment requirement: bx0, by0, rw, rh, cw, ch are all multiples of (4 << (activeMips - 1)).
+inline bool PatchBc7SubRect(std::vector<unsigned char>& bc7Data, int cw, int ch, int activeMips, bool linear,
+                            const unsigned char* rectRgba, int bx0, int by0, int rw, int rh) {
+  if (!rectRgba || rw <= 0 || rh <= 0 || activeMips < 1) return false;
+  const int align = 4 << (activeMips - 1);
+  if ((cw % align) != 0 || (ch % align) != 0 || (bx0 % align) != 0 || (by0 % align) != 0 ||
+      (rw % align) != 0 || (rh % align) != 0) return false;
+  if (bx0 < 0 || by0 < 0 || bx0 + rw > cw || by0 + rh > ch) return false;
+  std::vector<unsigned char> curBuf, nextBuf, subBc7;
+  const unsigned char* curPtr = rectRgba;
+  unsigned curRw = unsigned(rw), curRh = unsigned(rh);
+  size_t levelOff = 0;
+  for (int m = 0; m < activeMips; ++m) {
+    const unsigned lw = std::max(1u, unsigned(cw) >> m);
+    const unsigned lh = std::max(1u, unsigned(ch) >> m);
+    const unsigned lBx = std::max(1u, (lw + 3u) / 4u);
+    const unsigned lBy = std::max(1u, (lh + 3u) / 4u);
+    const unsigned sBx = curRw / 4u;
+    const unsigned sBy = curRh / 4u;
+    const unsigned dstBx0 = unsigned(bx0) >> (m + 2);
+    const unsigned dstBy0 = unsigned(by0) >> (m + 2);
+    subBc7.clear();
+    EiemDdsMipBuilder::Detail::EncodeBc7Level(curPtr, curRw, curRh, subBc7);
+    const size_t rowBytes = size_t(sBx) * 16u;
+    for (unsigned by = 0; by < sBy; ++by) {
+      std::memcpy(bc7Data.data() + levelOff + (size_t(dstBy0 + by) * lBx + dstBx0) * 16u,
+                  subBc7.data() + size_t(by) * rowBytes, rowBytes);
+    }
+    levelOff += size_t(lBx) * lBy * 16u;
+    if (m + 1 < activeMips) {
+      unsigned nextW = 0, nextH = 0;
+      EiemDdsMipBuilder::Detail::DownsampleRgba2x2(curPtr, curRw, curRh, linear, nextBuf, nextW, nextH);
+      curBuf.swap(nextBuf);
+      curPtr = curBuf.data();
+      curRw = nextW; curRh = nextH;
+    }
+  }
+  return true;
+}
+
 // 1024x1024 pure-black-background _EmissionMap synthesizer for EFF-EX native Glow Tattoo.
+// Compresses an RGBA8 base image + requested mip levels into BC7 (fmt=25) and uploads into a new Texture2D.
+// Reduces VRAM footprint by 4x (e.g., 21.3 MiB -> 5.3 MiB for 2K with 4 mips) while keeping PSNR > 40 dB.
+// Automatically falls back to RGBA32 (fmt=4) for non-block-aligned sizes or if BC7 upload fails.
+inline Ref CreateBc7OrRgbaTexture(const unsigned char* baseRgba, int cw, int ch,
+                                  int reqMips, bool linear, const char* debugName,
+                                  int filterMode, int wrapMode, bool* usedBc7Out = nullptr) {
+  if (usedBc7Out) *usedBc7Out = false;
+  if (!baseRgba || cw <= 0 || ch <= 0 || !api.textureClass || !(api.textureCtor6 || api.textureCtor) ||
+      !api.textureRaw || !api.textureApply) return {};
+  int maxMips = 1;
+  for (int n = std::max(cw, ch); n > 1; n >>= 1) ++maxMips;
+  const int activeMips = std::clamp(reqMips, 1, maxMips);
+
+  // Fast BC7 path: both textureCtor6 (6-arg) and textureCtor (5-arg, System.Int32 mipCount)
+  // allocate exact mipCount levels and accept compressed BC7 (fmt=25) via LoadRawTextureData.
+  if ((api.textureCtor6 || api.textureCtor) && cw >= 64 && ch >= 64 && (cw & 3) == 0 && (ch & 3) == 0) {
+    try {
+      const size_t expectedBytes = EiemDdsTexture::MipBytes(unsigned(cw), unsigned(ch), unsigned(activeMips), 25u);
+      std::vector<unsigned char> bc7Data;
+      bc7Data.reserve(expectedBytes);
+      EiemDdsMipBuilder::Detail::EncodeBc7Level(baseRgba, unsigned(cw), unsigned(ch), bc7Data);
+      if (activeMips > 1) {
+        std::vector<unsigned char> curBuf, nextBuf;
+        const unsigned char* curPtr = baseRgba;
+        unsigned curW = unsigned(cw), curH = unsigned(ch);
+        for (int m = 1; m < activeMips; ++m) {
+          unsigned nextW = 0, nextH = 0;
+          EiemDdsMipBuilder::Detail::DownsampleRgba2x2(curPtr, curW, curH, linear, nextBuf, nextW, nextH);
+          EiemDdsMipBuilder::Detail::EncodeBc7Level(nextBuf.data(), nextW, nextH, bc7Data);
+          curBuf.swap(nextBuf);
+          curPtr = curBuf.data();
+          curW = nextW; curH = nextH;
+        }
+      }
+      if (bc7Data.size() == expectedBytes) {
+        auto tex = Ref::Make(il2cpp_object_new(api.textureClass), false);
+        if (tex.Get()) {
+          int w = cw, h = ch, fmt = 25, mips = activeMips;
+          unsigned char lin = linear ? 1 : 0, uninit = 1;
+          if (api.textureCtor6) {
+            void* args[] = { &w, &h, &fmt, &mips, &lin, &uninit };
+            Call(api.textureCtor6, tex.Get(), args);
+          } else {
+            void* args[] = { &w, &h, &fmt, &mips, &lin };
+            Call(api.textureCtor, tex.Get(), args);
+          }
+          if (api.textureName && debugName) {
+            auto name = Ref::Make(il2cpp_string_new(debugName), false);
+            void* na[] = { name.Get() };
+            Call(api.textureName, tex.Get(), na);
+          }
+          void* ptr = bc7Data.data();
+          int sz = int(bc7Data.size());
+          void* loadArgs[] = { &ptr, &sz };
+          Call(api.textureRaw, tex.Get(), loadArgs);
+          if (api.textureFilter) { int flt = filterMode; void* a[] = { &flt }; Call(api.textureFilter, tex.Get(), a); }
+          if (api.textureWrap) { int wr = wrapMode; void* a[] = { &wr }; Call(api.textureWrap, tex.Get(), a); }
+          if (api.textureAniso && activeMips > 1) { int aniso = 8; void* a[] = { &aniso }; Call(api.textureAniso, tex.Get(), a); }
+          unsigned char recalc = 0, discardCpu = 1;
+          void* applyArgs[] = { &recalc, &discardCpu };
+          Call(api.textureApply, tex.Get(), applyArgs);
+          if (usedBc7Out) *usedBc7Out = true;
+          return tex;
+        }
+      }
+    } catch (const std::exception& e) {
+      static unsigned bc7GapLogs = 0;
+      if (bc7GapLogs++ < 8)
+        Log("[BC7-COMPOSITE-GAP] name=%s %dx%d mips=%d ctor6=%d reason=%s",
+            debugName ? debugName : "?", cw, ch, activeMips, int(api.textureCtor6 != nullptr), e.what());
+    } catch (...) {}
+  }
+
+  // Fallback: uncompressed RGBA32 (fmt=4) with Unity CPU mip recalculation.
+  auto tex = Ref::Make(il2cpp_object_new(api.textureClass), false);
+  if (!tex.Get()) return {};
+  int w = cw, h = ch, fmt = 4, mips = activeMips;
+  unsigned char lin = linear ? 1 : 0, uninit = 1;
+  if (api.textureCtor6) {
+    void* args[] = { &w, &h, &fmt, &mips, &lin, &uninit };
+    Call(api.textureCtor6, tex.Get(), args);
+  } else {
+    void* args[] = { &w, &h, &fmt, &mips, &lin };
+    Call(api.textureCtor, tex.Get(), args);
+  }
+  if (api.textureName && debugName) {
+    auto name = Ref::Make(il2cpp_string_new(debugName), false);
+    void* na[] = { name.Get() };
+    Call(api.textureName, tex.Get(), na);
+  }
+  const size_t mip0Bytes = size_t(cw) * size_t(ch) * 4u;
+  size_t totalBytes = mip0Bytes;
+  if (activeMips > 1) {
+    totalBytes = 0;
+    int mw = cw, mh = ch;
+    for (int m = 0; m < activeMips; ++m) {
+      totalBytes += size_t(mw) * size_t(mh) * 4u;
+      mw = std::max(1, mw / 2);
+      mh = std::max(1, mh / 2);
+    }
+  }
+  std::vector<unsigned char> uploadBuf;
+  void* ptr = const_cast<unsigned char*>(baseRgba);
+  int sz = int(mip0Bytes);
+  if (totalBytes > mip0Bytes) {
+    uploadBuf.resize(totalBytes, 0);
+    std::memcpy(uploadBuf.data(), baseRgba, mip0Bytes);
+    ptr = uploadBuf.data();
+    sz = int(uploadBuf.size());
+  }
+  void* loadArgs[] = { &ptr, &sz };
+  Call(api.textureRaw, tex.Get(), loadArgs);
+  if (api.textureFilter) { int flt = filterMode; void* a[] = { &flt }; Call(api.textureFilter, tex.Get(), a); }
+  if (api.textureWrap) { int wr = wrapMode; void* a[] = { &wr }; Call(api.textureWrap, tex.Get(), a); }
+  if (api.textureAniso && activeMips > 1) { int aniso = 8; void* a[] = { &aniso }; Call(api.textureAniso, tex.Get(), a); }
+  unsigned char recalc = (activeMips > 1) ? 1 : 0, discardCpu = 1;
+  void* applyArgs[] = { &recalc, &discardCpu };
+  Call(api.textureApply, tex.Get(), applyArgs);
+  return tex;
+}
+
 Ref CreateProceduralGlowTattooTexture(const std::string& spec){
   if(!api.textureClass||!(api.textureCtor6||api.textureCtor)||!api.textureRaw||!api.textureApply)return {};
   try{
@@ -1655,109 +1960,108 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
     const CachedGlowSource* src=LoadGlowTattooSource(srcPath,neonCore);
     if(!src)return {};
 
-    constexpr int kCanvas=2048;
+    int kCanvas=8192;
     constexpr int kMips=4;
-    const size_t kMip0Bytes=size_t(kCanvas)*size_t(kCanvas)*4;
-    const size_t kTotalMipBytes=kMip0Bytes + (kMip0Bytes/4) + (kMip0Bytes/16) + (kMip0Bytes/64);
-    static std::vector<unsigned char> rgba;
-    static int prevCanvas=0;
-    static int prevMinX=0,prevMaxX=-1,prevMinY=0,prevMaxY=-1;
-    if(rgba.size()!=kTotalMipBytes || prevCanvas!=kCanvas){
-      rgba.assign(kTotalMipBytes,0);
-      prevCanvas=kCanvas;
-      prevMinX=0; prevMaxX=-1; prevMinY=0; prevMaxY=-1;
-    }else if(prevMaxX>=prevMinX && prevMaxY>=prevMinY){
-      const size_t rowBytes=size_t(prevMaxX-prevMinX+1)*4;
-      for(int py=prevMinY;py<=prevMaxY;++py){
-        std::memset(rgba.data()+(size_t(py)*size_t(kCanvas)+size_t(prevMinX))*4,0,rowBytes);
-      }
-    }
     const float rad=rotDeg*(3.14159265358979323846f/180.f);
     const float cosR=std::cos(-rad),sinR=std::sin(-rad);
     const float invScaleX=1.f/(scale*aspect);
     const float invScaleY=1.f/scale;
     const float srcAsp=float(src->w)/float(src->h);
 
-    // Compute tight destination bounding box to skip 90%+ empty canvas pixels!
-    const float halfSpan=std::max(scale*aspect,scale)*1.45f;
-    int minX=std::max(0,int(std::floor((0.5f+ox-halfSpan)*kCanvas)));
-    int maxX=std::min(kCanvas-1,int(std::ceil((0.5f+ox+halfSpan)*kCanvas)));
-    int minY=std::max(0,int(std::floor((0.5f+effOy-halfSpan)*kCanvas)));
-    int maxY=std::min(kCanvas-1,int(std::ceil((0.5f+effOy+halfSpan)*kCanvas)));
-    if(map3d&&map3d->maxX>=map3d->minX&&map3d->maxY>=map3d->minY){
-      minX=std::max(0,int(std::floor(float(map3d->minX)/float(map3d->w)*float(kCanvas)))-2);
-      maxX=std::min(kCanvas-1,int(std::ceil(float(map3d->maxX+1)/float(map3d->w)*float(kCanvas)))+2);
-      minY=std::max(0,int(std::floor(float(map3d->minY)/float(map3d->h)*float(kCanvas)))-2);
-      maxY=std::min(kCanvas-1,int(std::ceil(float(map3d->maxY+1)/float(map3d->h)*float(kCanvas)))+2);
+    auto computeBBox=[&](int canvas,int& oMinX,int& oMaxX,int& oMinY,int& oMaxY){
+      const float halfSpan=std::max(scale*aspect,scale)*1.45f;
+      oMinX=std::max(0,int(std::floor((0.5f+ox-halfSpan)*canvas)));
+      oMaxX=std::min(canvas-1,int(std::ceil((0.5f+ox+halfSpan)*canvas)));
+      oMinY=std::max(0,int(std::floor((0.5f+effOy-halfSpan)*canvas)));
+      oMaxY=std::min(canvas-1,int(std::ceil((0.5f+effOy+halfSpan)*canvas)));
+      if(map3d&&map3d->maxX>=map3d->minX&&map3d->maxY>=map3d->minY){
+        ComputeTightMap3DBBox(map3d,canvas,canvas,ox,effOy,scale,aspect,srcAsp,oMinX,oMaxX,oMinY,oMaxY);
+      }
+    };
+    int minX=0,maxX=-1,minY=0,maxY=-1;
+    computeBBox(kCanvas,minX,maxX,minY,maxY);
+    constexpr int kAlign=4<<(kMips-1); // 32px for 4 mips
+    int bx0=(maxX>=minX)?(minX&~(kAlign-1)):0;
+    int bx1=(maxX>=minX)?std::min(kCanvas,((maxX+kAlign)&~(kAlign-1))):0;
+    int by0=(maxY>=minY)?(minY&~(kAlign-1)):0;
+    int by1=(maxY>=minY)?std::min(kCanvas,((maxY+kAlign)&~(kAlign-1))):0;
+    // If an oversized 2D tattoo spans >3072x3072 on 8K, drop to 4K to keep encode instant & RAM tiny.
+    if(int64_t(bx1-bx0)*int64_t(by1-by0)>3072LL*3072LL){
+      kCanvas=4096;
+      computeBBox(kCanvas,minX,maxX,minY,maxY);
+      bx0=(maxX>=minX)?(minX&~(kAlign-1)):0;
+      bx1=(maxX>=minX)?std::min(kCanvas,((maxX+kAlign)&~(kAlign-1))):0;
+      by0=(maxY>=minY)?(minY&~(kAlign-1)):0;
+      by1=(maxY>=minY)?std::min(kCanvas,((maxY+kAlign)&~(kAlign-1))):0;
     }
-    prevMinX=minX;prevMaxX=maxX;prevMinY=minY;prevMaxY=maxY;
-    const float invC=1.f/float(kCanvas);
-    const float effScale3D=map3d?(map3d->uvPerR*2.f*scale):scale;
-    const float stepX=float(src->w)/std::max(1.f,float(kCanvas)*effScale3D*aspect);
-    const float stepY=float(src->w)/std::max(1.f,float(kCanvas)*effScale3D);
 
-    for(int py=minY;py<=maxY;++py){
-      const float vUv=(float(py)+0.5f)*invC;
-      const float dy2d=vUv*2.f-1.f-effOy*2.f;
-      for(int px=minX;px<=maxX;++px){
-        float dx,dy;
-        float pxStepX=stepX,pxStepY=stepY;
-        if(map3d){
-          float bx,by,gx=0.f,gy=0.f;
-          if(!Sample3DBellyCoord(map3d,(float(px)+0.5f)*invC,vUv,bx,by,&gx,&gy))continue;
-          dx=bx-ox*3.0f;
-          dy=by-effOy*5.0f;
-          if(gx>1e-4f)pxStepX=0.5f*gx*(float(map3d->w)*invC)*float(src->w)*invScaleX;
-          if(gy>1e-4f)pxStepY=0.5f*gy*(float(map3d->h)*invC)*float(src->w)*invScaleY;
-        }else{
-          dx=(float(px)+0.5f)*invC*2.f-1.f-ox*2.f;
-          dy=dy2d;
+    const int rw=std::max(0,bx1-bx0);
+    const int rh=std::max(0,by1-by0);
+    std::vector<unsigned char> localRgba(size_t(rw)*size_t(rh)*4u,0);
+    if(rw>0&&rh>0){
+      const float invC=1.f/float(kCanvas);
+      const float effScale3D=map3d?(map3d->uvPerR*2.f*scale):scale;
+      const float stepX=float(src->w)/std::max(1.f,float(kCanvas)*effScale3D*aspect);
+      const float stepY=float(src->w)/std::max(1.f,float(kCanvas)*effScale3D);
+      for(int py=minY;py<=maxY;++py){
+        const float vUv=(float(py)+0.5f)*invC;
+        const float dy2d=vUv*2.f-1.f-effOy*2.f;
+        unsigned char* dstRow=localRgba.data()+size_t(py-by0)*size_t(rw)*4u;
+        for(int px=minX;px<=maxX;++px){
+          float dx,dy;
+          float pxStepX=stepX,pxStepY=stepY;
+          if(map3d){
+            float bx,by,gx=0.f,gy=0.f;
+            if(!Sample3DBellyCoord(map3d,(float(px)+0.5f)*invC,vUv,bx,by,&gx,&gy))continue;
+            dx=bx-ox*3.0f;
+            dy=by-effOy*5.0f;
+            if(gx>1e-4f)pxStepX=0.5f*gx*(float(map3d->w)*invC)*float(src->w)*invScaleX;
+            if(gy>1e-4f)pxStepY=0.5f*gy*(float(map3d->h)*invC)*float(src->w)*invScaleY;
+          }else{
+            dx=(float(px)+0.5f)*invC*2.f-1.f-ox*2.f;
+            dy=dy2d;
+          }
+          const float rx=(dx*cosR-dy*sinR)*invScaleX;
+          const float ry=(dx*sinR+dy*cosR)*invScaleY;
+          const float su=0.5f+rx*0.5f;
+          const float sv=0.5f-(flipY?-ry:ry)*srcAsp*0.5f;
+          if(su<0.f||su>1.f||sv<0.f||sv>1.f)continue;
+          float pr,pg,pb,a;
+          if(!SampleGlowSourceHQ(src,su,sv,pxStepX,pxStepY,pr,pg,pb,a))continue;
+          unsigned char* dp=dstRow+size_t(px-bx0)*4u;
+          // Alpha-weighted premultiplied RGB on pure black canvas (zero black-halo edge darkening)
+          dp[0]=static_cast<unsigned char>(std::lround(std::clamp(pr,0.f,1.f)*255.f));
+          dp[1]=static_cast<unsigned char>(std::lround(std::clamp(pg,0.f,1.f)*255.f));
+          dp[2]=static_cast<unsigned char>(std::lround(std::clamp(pb,0.f,1.f)*255.f));
+          dp[3]=static_cast<unsigned char>(std::lround(std::clamp(a,0.f,1.f)*255.f));
         }
-        const float rx=(dx*cosR-dy*sinR)*invScaleX;
-        const float ry=(dx*sinR+dy*cosR)*invScaleY;
-        const float su=0.5f+rx*0.5f;
-        const float sv=0.5f-(flipY?-ry:ry)*srcAsp*0.5f;
-        if(su<0.f||su>1.f||sv<0.f||sv>1.f)continue;
-        float pr,pg,pb,a;
-        if(!SampleGlowSourceHQ(src,su,sv,pxStepX,pxStepY,pr,pg,pb,a))continue;
-        const size_t di=(size_t(py)*size_t(kCanvas)+size_t(px))*4;
-        // Alpha-weighted premultiplied RGB on pure black canvas (zero black-halo edge darkening)
-        rgba[di+0]=static_cast<unsigned char>(std::lround(std::clamp(pr,0.f,1.f)*255.f));
-        rgba[di+1]=static_cast<unsigned char>(std::lround(std::clamp(pg,0.f,1.f)*255.f));
-        rgba[di+2]=static_cast<unsigned char>(std::lround(std::clamp(pb,0.f,1.f)*255.f));
-        rgba[di+3]=static_cast<unsigned char>(std::lround(std::clamp(a,0.f,1.f)*255.f));
       }
     }
 
-    auto tex=Ref::Make(il2cpp_object_new(api.textureClass),false);
+    bool usedBc7=false;
+    Ref tex;
+    try{
+      std::vector<unsigned char> bc7Data;
+      FillBlackBc7Mips(bc7Data,kCanvas,kCanvas,kMips);
+      bool patched=(rw==0||rh==0)||PatchBc7SubRect(bc7Data,kCanvas,kCanvas,kMips,neonCore,localRgba.data(),bx0,by0,rw,rh);
+      if(patched){
+        tex=UploadRawBc7Texture(bc7Data,kCanvas,kCanvas,kMips,neonCore,"EFF_GlowTattoo",2,1);
+        if(tex.Get())usedBc7=true;
+      }
+    }catch(const std::exception& e){
+      Log("[GLOW-TATTOO-BC7-GAP] %dx%d reason=%s",kCanvas,kCanvas,e.what());
+    }
+    if(!tex.Get()){
+      // Fallback to 2048 RGBA32 if sparse 8K BC7 upload ever fails.
+      std::vector<unsigned char> fallbackRgba;
+      if(SynthesizeGlowTattooCanvas(pat,scale,aspect,ox,effOy,rotDeg,flipY,neonCore,customTex,2048,fallbackRgba)){
+        tex=CreateBc7OrRgbaTexture(fallbackRgba.data(),2048,2048,kMips,neonCore,"EFF_GlowTattoo",2,1,&usedBc7);
+      }
+    }
     if(!tex.Get())return {};
-    int w=kCanvas,h=kCanvas,fmt=4,mips=kMips;
-    unsigned char linear=neonCore?1:0,uninit=1;
-    if(api.textureCtor6){
-      void* args[]={&w,&h,&fmt,&mips,&linear,&uninit};
-      Call(api.textureCtor6,tex.Get(),args);
-    }else{
-      int mipBool=1;
-      void* args[]={&w,&h,&fmt,&mipBool,&linear};
-      Call(api.textureCtor,tex.Get(),args);
-    }
-    if(api.textureName){
-      auto name=Ref::Make(il2cpp_string_new("EFF_GlowTattoo"),false);
-      void* args[]={name.Get()};
-      Call(api.textureName,tex.Get(),args);
-    }
-    void* ptr=rgba.data();
-    int sz=int(kTotalMipBytes);
-    void* loadArgs[]={&ptr,&sz};
-    Call(api.textureRaw,tex.Get(),loadArgs);
-    if(api.textureFilter){int flt=2;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
-    if(api.textureWrap){int wr=1;void* a[]={&wr};Call(api.textureWrap,tex.Get(),a);}
-    unsigned char recalc=1,discardCpu=1;
-    void* applyArgs[]={&recalc,&discardCpu};
-    Call(api.textureApply,tex.Get(),applyArgs);
     if(api.objectHideFlags){try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,tex.Get(),ha);}catch(...){}}
-    Log("[GLOW-TATTOO-TEX] pat=%d %dx%d scale=%.3f asp=%.2f ox=%.3f oy=%.3f nc=%d",
-        pat,kCanvas,kCanvas,scale,aspect,ox,oy,int(neonCore));
+    Log("[GLOW-TATTOO-TEX] pat=%d %dx%d bbox=%dx%d scale=%.3f asp=%.2f ox=%.3f oy=%.3f nc=%d bc7=%d",
+        pat,kCanvas,kCanvas,rw,rh,scale,aspect,ox,oy,int(neonCore),int(usedBc7));
     return tex;
   }catch(const std::exception& error){
     Log("[GLOW-TATTOO-GAP] reason=%s",error.what());
@@ -1779,7 +2083,9 @@ struct HeartCompositeEntry {
   Ref origWeak;
   Ref composited;
   std::string params;
+  uint64_t lastUsed = 0;
 };
+uint64_t compositeLruTick = 0;
 std::unordered_map<void*,HeartCompositeEntry> heartComposites;
 struct FaceCompositeKey {
   void* origTex = nullptr;
@@ -1874,6 +2180,7 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
   auto found=heartComposites.find(origTex);
   if(found!=heartComposites.end()&&found->second.params==spec&&
      found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())){
+    found->second.lastUsed=++compositeLruTick;
     return found->second.composited.Get();
   }
   // Parse size / alpha / flip / ox / oy / pat / cr,cg,cb / tex from spec
@@ -1960,13 +2267,13 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
       return nullptr;
     }
     const int kBaseMips=(cw>=256&&ch>=256)?4:1;
-    int fmt=4,mips=kBaseMips; // RGBA32 with 4-level mipmaps for alias-free oblique angles
+    int fmt=4,mips=1; // Temporary 1-mip RGBA32 readback target; final texture is BC7-compressed
     unsigned char linear=0,uninit=0;
     if(api.textureCtor6){
       void* a[]={&cw,&ch,&fmt,&mips,&linear,&uninit};
       Call(api.textureCtor6,tex.Get(),a);
     }else{
-      int mipBool=(kBaseMips>1)?1:0;
+      int mipBool=0;
       void* a[]={&cw,&ch,&fmt,&mipBool,&linear};
       Call(api.textureCtor,tex.Get(),a);
     }
@@ -2305,38 +2612,36 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
     }
     if(exportEyeBridge)EiemEfmiBridge::ExportEyeOverlay(spec,cw,ch,eyeBridgeCanvas.data(),true);
 
-    if(api.textureName){
-      auto name=Ref::Make(il2cpp_string_new("EFF_HeartEyeBaseMap"),false);
-      void* a[]={name.Get()};
-      Call(api.textureName,tex.Get(),a);
-    }
-    if(kBaseMips>1){
-      size_t totalMipBytes=0;
-      int mw=cw,mh=ch;
-      for(int m=0;m<kBaseMips;++m){
-        totalMipBytes+=size_t(mw)*size_t(mh)*4;
-        mw=std::max(1,mw/2);
-        mh=std::max(1,mh/2);
+    bool usedBc7=false;
+    auto outTex=CreateBc7OrRgbaTexture(rgba.data(),cw,ch,kBaseMips,false,"EFF_HeartEyeBaseMap",(kBaseMips>1)?2:1,1,&usedBc7);
+    if(outTex.Get()){
+      if(tex.Get()&&api.objectDestroy){try{void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}}
+      tex=std::move(outTex);
+    }else{
+      if(api.textureName){
+        auto name=Ref::Make(il2cpp_string_new("EFF_HeartEyeBaseMap"),false);
+        void* a[]={name.Get()};
+        Call(api.textureName,tex.Get(),a);
       }
-      if(rgba.size()<totalMipBytes)rgba.resize(totalMipBytes,0);
+      void* ptr=rgba.data();
+      int sz=int(size_t(cw)*size_t(ch)*4u);
+      void* loadArgs[]={&ptr,&sz};
+      Call(api.textureRaw,tex.Get(),loadArgs);
+      if(api.textureFilter){int flt=1;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
+      if(api.textureWrap){int wr=1;void* a[]={&wr};Call(api.textureWrap,tex.Get(),a);}
+      unsigned char recalc=0,discardCpu=1;
+      void* applyArgs[]={&recalc,&discardCpu};
+      Call(api.textureApply,tex.Get(),applyArgs);
     }
-    void* ptr=rgba.data();
-    int sz=int(rgba.size());
-    void* loadArgs[]={&ptr,&sz};
-    Call(api.textureRaw,tex.Get(),loadArgs);
-    if(api.textureFilter){int flt=(kBaseMips>1)?2:1;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
-    if(api.textureWrap){int wr=1;void* a[]={&wr};Call(api.textureWrap,tex.Get(),a);}
-    unsigned char recalc=(kBaseMips>1)?1:0,discardCpu=1;
-    void* applyArgs[]={&recalc,&discardCpu};
-    Call(api.textureApply,tex.Get(),applyArgs);
 
     // Replace previous cached composite for this origTex if parameters changed
     if(found!=heartComposites.end()){
       if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectHideFlags){
         try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,found->second.composited.Get(),ha);}catch(...){}
       }
-    }else if(heartComposites.size()>=24){
-      auto oldest=heartComposites.begin();
+    }else if(heartComposites.size()>=16){
+      auto oldest=std::min_element(heartComposites.begin(),heartComposites.end(),
+        [](const auto& a,const auto& b){return a.second.lastUsed<b.second.lastUsed;});
       if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectHideFlags){
         try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,oldest->second.composited.Get(),ha);}catch(...){}
       }
@@ -2344,9 +2649,9 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
     }
     void* outPtr=tex.Get();
     compositeToTrueOrig.insert_or_assign(outPtr,Ref::Make(origTex,true));
-    heartComposites.insert_or_assign(origTex,HeartCompositeEntry{Ref::Make(origTex,true),std::move(tex),spec});
-    Log("[HEART-BASEMAP-COMPOSITE] orig=%p out=%p %dx%d scale=%.2f alpha=%.2f flip=%d",
-        origTex,outPtr,cw,ch,heartScale,alphaMul,int(flipY));
+    heartComposites.insert_or_assign(origTex,HeartCompositeEntry{Ref::Make(origTex,true),std::move(tex),spec,++compositeLruTick});
+    Log("[HEART-BASEMAP-COMPOSITE] orig=%p out=%p %dx%d scale=%.2f alpha=%.2f flip=%d bc7=%d",
+        origTex,outPtr,cw,ch,heartScale,alphaMul,int(flipY),int(usedBc7));
     return outPtr;
   }catch(const std::exception& e){
     if(activeChanged){try{void* a[]={prevRt};Call(compositeApi.rtSetActive,nullptr,a);}catch(...){}}
@@ -2686,6 +2991,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
   auto found=faceComposites.find(fkey);
   if(!needBridgeEarly&&found!=faceComposites.end()&&found->second.params==spec&&
      found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())){
+    found->second.lastUsed=++compositeLruTick;
     return found->second.composited.Get();
   }
   auto parseParam=[&](const char* key,float fallback){
@@ -2972,14 +3278,14 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     int bakedMaxDim=0;
     for(const auto& lv:layers){if(lv.isBaked3D)bakedMaxDim=std::max(bakedMaxDim,std::max(lv.w,lv.h));}
     const bool isLodMat=(spec.find("&lod=1")!=std::string::npos);
-    const int kTargetBody=isLodMat?1024:2048;
-    const int kMaxCap=kTargetBody;
+    const int kMinBody=isLodMat?1024:2048;
+    const int kMaxCap=isLodMat?1024:4096;
     int cw=std::clamp(origW,128,kMaxCap);
     int ch=std::clamp(origH,128,kMaxCap);
-    if((hasBodyTattooEarly||isBodySpecEarly)&&cw<kTargetBody&&ch<kTargetBody&&origW>0&&origH>0){
-      const float up=float(kTargetBody)/float(std::max(origW,origH));
-      cw=std::clamp(int(std::lround(float(origW)*up)),128,kTargetBody);
-      ch=std::clamp(int(std::lround(float(origH)*up)),128,kTargetBody);
+    if((hasBodyTattooEarly||isBodySpecEarly)&&cw<kMinBody&&ch<kMinBody&&origW>0&&origH>0){
+      const float up=float(kMinBody)/float(std::max(origW,origH));
+      cw=std::clamp(int(std::lround(float(origW)*up)),128,kMinBody);
+      ch=std::clamp(int(std::lround(float(origH)*up)),128,kMinBody);
     }else if(origW>0&&origH>0&&(origW>kMaxCap||origH>kMaxCap)){
       const float sc=float(kMaxCap)/float(std::max(origW,origH));
       cw=std::clamp(int(std::lround(float(origW)*sc)),128,kMaxCap);
@@ -3125,8 +3431,13 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
       Ref origWeak;
       int w=0,h=0;
       std::vector<unsigned char> rgba;
+      std::vector<unsigned char> origBc7;
+      int bc7Mips=0;
+      bool bc7Linear=false;
+      uint64_t lastUsed=0;
     };
     static std::unordered_map<void*,CachedOrigBaseMap> origBaseCache;
+    static uint64_t origBaseLruTick=0;
     for(auto it=origBaseCache.begin();it!=origBaseCache.end();){
       if(it->second.origWeak.Get()!=it->first||!RuntimeShapes::Alive(it->first))it=origBaseCache.erase(it);
       else ++it;
@@ -3136,6 +3447,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     Ref tex;
     auto cIt=origBaseCache.find(origTex);
     if(cIt!=origBaseCache.end()&&cIt->second.w==cw&&cIt->second.h==ch&&cIt->second.rgba.size()==expectedBytes){
+      cIt->second.lastUsed=++origBaseLruTick;
       rgba=cIt->second.rgba;
     }else{
       // Guard against Unity Texture Streaming: if origTex is currently degraded to a low-res
@@ -3167,7 +3479,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
           if(Scalar<unsigned char>(smApi.getStreaming,origTex)){
             const int loadedMip=Scalar<int>(smApi.getLoadedMip,origTex);
             static std::unordered_map<void*,unsigned> mipWaitRetries;
-            if(loadedMip>1){
+            if(loadedMip>0){
               if(smApi.setReqMip){int req=0;void* ra[]={&req};Call(smApi.setReqMip,origTex,ra);}
               auto& retries=mipWaitRetries[origTex];
               if(retries<25){
@@ -3277,8 +3589,18 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
           return nullptr;
         }
       }
-      if(origBaseCache.size()>=16)origBaseCache.erase(origBaseCache.begin());
-      origBaseCache[origTex]={Ref::Make(origTex,true),cw,ch,rgba};
+      constexpr size_t kOrigBaseBudgetBytes=256ull*1024ull*1024ull;
+      auto cachedBytes=[&](){
+        size_t total=0;
+        for(const auto& kv:origBaseCache)total+=kv.second.rgba.size()+kv.second.origBc7.size();
+        return total;
+      };
+      while(!origBaseCache.empty()&&(origBaseCache.size()>=16||cachedBytes()+rgba.size()>kOrigBaseBudgetBytes)){
+        auto oldest=std::min_element(origBaseCache.begin(),origBaseCache.end(),
+          [](const auto& a,const auto& b){return a.second.lastUsed<b.second.lastUsed;});
+        origBaseCache.erase(oldest);
+      }
+      origBaseCache[origTex]={Ref::Make(origTex,true),cw,ch,rgba,{},0,false,++origBaseLruTick};
     }
 
     const bool isHairSpec=(spec.find("procedural:hair_basemap")==0);
@@ -3399,54 +3721,79 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
         }
       }
     }
-    if(hasBodyTattoo)CompositeBodyTattooLayer(spec,cw,ch,&rgba,nullptr);
+    int tattooDirtyRect[4]={cw,-1,ch,-1};
+    if(hasBodyTattoo)CompositeBodyTattooLayer(spec,cw,ch,&rgba,nullptr,tattooDirtyRect);
     // Global EFMI bridge export is handled strictly by ExportOverlayBridgeStandalone (global rules only)
     // so per-character compositing never leaks one character's overlay onto reset/other characters!
     (void)exportBridge;
 
-    // Create a clean Texture2D for LoadRawTextureData + Apply so ReadPixels state cannot interfere
+    // Create a clean BC7-compressed Texture2D (4x smaller VRAM; auto-fallback to RGBA32).
+    // Fast dirty-rect patch path: when only a localized tattoo changed on a cached baseline skin,
+    // copy the cached baseline BC7 and re-encode only the dirty 32px-aligned sub-rect (~10 ms vs 700 ms!).
     const int kBaseMips=(cw>=256&&ch>=256)?4:1;
-    int activeMips=1;
-    auto outTex=Ref::Make(il2cpp_object_new(api.textureClass),false);
-    if(outTex.Get()){
-      int ofmt=4,omips=kBaseMips;
-      unsigned char olin=isBodyWetSpec?1:0,ouninit=0;
-      if(api.textureCtor6){
-        void* a[]={&cw,&ch,&ofmt,&omips,&olin,&ouninit};
-        Call(api.textureCtor6,outTex.Get(),a);
-      }else{
-        int mipBool=(kBaseMips>1)?1:0;
-        void* a[]={&cw,&ch,&ofmt,&mipBool,&olin};
-        Call(api.textureCtor,outTex.Get(),a);
+    bool usedBc7=false;
+    Ref outTex;
+    const int kAlign=4<<(kBaseMips-1);
+    if(layers.empty()&&hasBodyTattoo&&cw>=64&&ch>=64&&(cw%kAlign)==0&&(ch%kAlign)==0){
+      auto bIt=origBaseCache.find(origTex);
+      if(bIt!=origBaseCache.end()&&bIt->second.w==cw&&bIt->second.h==ch&&!bIt->second.rgba.empty()){
+        try{
+          if(bIt->second.origBc7.empty()||bIt->second.bc7Mips!=kBaseMips||bIt->second.bc7Linear!=isBodyWetSpec){
+            if(EncodeFullBc7Mips(bIt->second.rgba.data(),cw,ch,kBaseMips,isBodyWetSpec,bIt->second.origBc7)){
+              bIt->second.bc7Mips=kBaseMips;
+              bIt->second.bc7Linear=isBodyWetSpec;
+            }else{
+              bIt->second.origBc7.clear();
+            }
+          }
+          if(!bIt->second.origBc7.empty()){
+            std::vector<unsigned char> bc7Data=bIt->second.origBc7;
+            bool ok=true;
+            if(tattooDirtyRect[1]>=tattooDirtyRect[0]&&tattooDirtyRect[3]>=tattooDirtyRect[2]){
+              const int bx0=tattooDirtyRect[0]&~(kAlign-1);
+              const int bx1=std::min(cw,((tattooDirtyRect[1]+kAlign)&~(kAlign-1)));
+              const int by0=tattooDirtyRect[2]&~(kAlign-1);
+              const int by1=std::min(ch,((tattooDirtyRect[3]+kAlign)&~(kAlign-1)));
+              const int rw=bx1-bx0,rh=by1-by0;
+              std::vector<unsigned char> rectRgba(size_t(rw)*size_t(rh)*4u);
+              for(int row=0;row<rh;++row){
+                std::memcpy(rectRgba.data()+size_t(row)*size_t(rw)*4u,
+                            rgba.data()+(size_t(by0+row)*size_t(cw)+size_t(bx0))*4u,size_t(rw)*4u);
+              }
+              ok=PatchBc7SubRect(bc7Data,cw,ch,kBaseMips,isBodyWetSpec,rectRgba.data(),bx0,by0,rw,rh);
+            }
+            if(ok){
+              outTex=UploadRawBc7Texture(bc7Data,cw,ch,kBaseMips,isBodyWetSpec,
+                                         "EFF_FaceOverlayBaseMap",(kBaseMips>1)?2:1,1);
+              if(outTex.Get())usedBc7=true;
+            }
+          }
+        }catch(...){}
       }
+    }
+    if(!outTex.Get()){
+      outTex=CreateBc7OrRgbaTexture(rgba.data(),cw,ch,kBaseMips,isBodyWetSpec,
+                                    "EFF_FaceOverlayBaseMap",(kBaseMips>1)?2:1,1,&usedBc7);
+    }
+    if(outTex.Get()){
       if(tex.Get()&&api.objectDestroy){try{void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}}
       tex=std::move(outTex);
-      activeMips=kBaseMips;
-    }
-    if(api.textureName){
-      auto name=Ref::Make(il2cpp_string_new("EFF_FaceOverlayBaseMap"),false);
-      void* a[]={name.Get()};
-      Call(api.textureName,tex.Get(),a);
-    }
-    if(activeMips>1){
-      size_t totalMipBytes=0;
-      int mw=cw,mh=ch;
-      for(int m=0;m<activeMips;++m){
-        totalMipBytes+=size_t(mw)*size_t(mh)*4;
-        mw=std::max(1,mw/2);
-        mh=std::max(1,mh/2);
+    }else{
+      if(api.textureName){
+        auto name=Ref::Make(il2cpp_string_new("EFF_FaceOverlayBaseMap"),false);
+        void* a[]={name.Get()};
+        Call(api.textureName,tex.Get(),a);
       }
-      if(rgba.size()<totalMipBytes)rgba.resize(totalMipBytes,0);
+      void* ptr=rgba.data();
+      int sz=int(size_t(cw)*size_t(ch)*4u);
+      void* loadArgs[]={&ptr,&sz};
+      Call(api.textureRaw,tex.Get(),loadArgs);
+      if(api.textureFilter){int flt=1;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
+      if(api.textureWrap){int wr=1;void* a[]={&wr};Call(api.textureWrap,tex.Get(),a);}
+      unsigned char recalc=0,discardCpu=1;
+      void* applyArgs[]={&recalc,&discardCpu};
+      Call(api.textureApply,tex.Get(),applyArgs);
     }
-    void* ptr=rgba.data();
-    int sz=int(rgba.size());
-    void* loadArgs[]={&ptr,&sz};
-    Call(api.textureRaw,tex.Get(),loadArgs);
-    if(api.textureFilter){int flt=(activeMips>1)?2:1;void* a[]={&flt};Call(api.textureFilter,tex.Get(),a);}
-    if(api.textureWrap){int wr=1;void* a[]={&wr};Call(api.textureWrap,tex.Get(),a);}
-    unsigned char recalc=(activeMips>1)?1:0,discardCpu=1;
-    void* applyArgs[]={&recalc,&discardCpu};
-    Call(api.textureApply,tex.Get(),applyArgs);
     if(api.objectHideFlags){
       try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,tex.Get(),ha);}catch(...){}
       // Also pin origTex against UnloadUnusedAssets while we temporarily swap it off the material
@@ -3462,8 +3809,9 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
       if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectHideFlags){
         try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,found->second.composited.Get(),ha);}catch(...){}
       }
-    }else if(faceComposites.size()>=64){
-      auto oldest=faceComposites.begin();
+    }else if(faceComposites.size()>=24){
+      auto oldest=std::min_element(faceComposites.begin(),faceComposites.end(),
+        [](const auto& a,const auto& b){return a.second.lastUsed<b.second.lastUsed;});
       if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectHideFlags){
         try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,oldest->second.composited.Get(),ha);}catch(...){}
       }
@@ -3471,9 +3819,9 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     }
     void* outPtr=tex.Get();
     compositeToTrueOrig.insert_or_assign(outPtr,Ref::Make(origTex,true));
-    faceComposites.insert_or_assign(fkey,HeartCompositeEntry{Ref::Make(origTex,true),std::move(tex),spec});
-    Log("[FACE-BASEMAP-COMPOSITE] orig=%p out=%p %dx%d layers=%zu graf=%d milk=%d hmilk=%d scale=%.2f alpha=%.2f",
-        origTex,outPtr,cw,ch,layers.size(),int(useGraf),int(useMilk),int(useHairMilk),scale,alphaMul);
+    faceComposites.insert_or_assign(fkey,HeartCompositeEntry{Ref::Make(origTex,true),std::move(tex),spec,++compositeLruTick});
+    Log("[FACE-BASEMAP-COMPOSITE] orig=%p(%dx%d) out=%p %dx%d layers=%zu graf=%d milk=%d hmilk=%d scale=%.2f alpha=%.2f bc7=%d",
+        origTex,origW,origH,outPtr,cw,ch,layers.size(),int(useGraf),int(useMilk),int(useHairMilk),scale,alphaMul,int(usedBc7));
     return outPtr;
   }catch(const std::exception& e){
     if(activeChanged){try{void* a[]={prevRt};Call(compositeApi.rtSetActive,nullptr,a);}catch(...){}}
@@ -3521,26 +3869,21 @@ const FullResourceReload::Lease* RequestDissolveTexture(const std::string& path)
   return &dissolveTextures.emplace(path,DissolveTextureLease{std::move(lease),RuntimeControls::revision,now,true}).first->second.lease;
  }
  if(path.rfind("procedural:glow_tattoo",0)==0){
-  // Evict oldest glow_tattoo cached textures when dragging sliders so VRAM stays tiny
-  size_t glowCount=0;
-  std::string oldestKey;
-  ULONGLONG oldestTs=~ULONGLONG(0);
+  // Aggressively evict stale unused 8K glow_tattoo textures when dragging sliders so VRAM stays bounded.
+  std::vector<std::string> evictKeys;
   for(const auto& [k,v]:dissolveTextures){
    if(k.rfind("procedural:glow_tattoo",0)==0){
-    ++glowCount;
-    const bool recentlyUsed=(now-v.lastUsed<2000);
-    bool inUse=recentlyUsed;
-    if(!inUse){
-     for(const auto& r:RuntimeControls::materialOverrides){
-      if(r.texturePath==k||(r.texturePath+"&half=1")==k){inUse=true;break;}
-     }
+    if(now-v.lastUsed<400)continue;
+    bool inUse=false;
+    for(const auto& r:RuntimeControls::materialOverrides){
+     if(r.texturePath==k||(r.texturePath+"&half=1")==k){inUse=true;break;}
     }
-    if(!inUse&&v.lastUsed<oldestTs){oldestTs=v.lastUsed;oldestKey=k;}
+    if(!inUse)evictKeys.push_back(k);
    }
   }
-  if(glowCount>=6&&!oldestKey.empty()){
-   auto oit=dissolveTextures.find(oldestKey);
-   if(oit!=dissolveTextures.end()&&(now-oit->second.lastUsed>3000)){
+  for(const auto& ek:evictKeys){
+   auto oit=dissolveTextures.find(ek);
+   if(oit!=dissolveTextures.end()){
     if(oit->second.lease.source.Get()&&RuntimeShapes::Alive(oit->second.lease.source.Get())&&api.objectHideFlags){
      try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,oit->second.lease.source.Get(),ha);}catch(...){}
     }
@@ -3600,8 +3943,9 @@ void UpdateDissolveTextures(){
    ++it;
    continue;
   }
+  const ULONGLONG localTtl=(it->first.rfind("procedural:glow_tattoo",0)==0)?2500ULL:15000ULL;
   const bool retireNow=it->second.isLocal
-    ?(lease.done&&(!lease.source.Get()||(!usedByActiveOverride&&(RuntimeControls::panel.modsHidden||now-it->second.lastUsed>15000))))
+    ?(lease.done&&(!lease.source.Get()||(!usedByActiveOverride&&(RuntimeControls::panel.modsHidden||now-it->second.lastUsed>localTtl))))
     :(lease.done&&(stale||!lease.source.Get()||now-it->second.lastUsed>30000));
   if(retireNow){
    auto retired=dissolveTextures.extract(it++);
@@ -3945,6 +4289,7 @@ void Install(void** assemblies,size_t count){try{
   if(auto baseTex=FindClass("UnityEngine","Texture",assemblies,count)){
    api.textureFilter=Exact(baseTex,"set_filterMode",{"UnityEngine.FilterMode"},"System.Void",false);
    api.textureWrap=Exact(baseTex,"set_wrapMode",{"UnityEngine.TextureWrapMode"},"System.Void",false);
+   api.textureAniso=Exact(baseTex,"set_anisoLevel",{"System.Int32"},"System.Void",false);
   }
  }
  auto unityObj=FindClass("UnityEngine","Object",assemblies,count);

@@ -1063,14 +1063,15 @@ void ApplyAppearance(InstalledGeneration& next){
 }
 std::shared_ptr<const InstalledGeneration> BuildInstalledGeneration(
     const std::shared_ptr<const std::vector<Package>>& expectedPackages={},unsigned textureMaxSize=0,
-    const EiemCharacterMods::Choices& choices={},bool legacyLuaPanels=false,bool lazyLoadHiddenParts=false){
+    const EiemCharacterMods::Choices& choices={},bool legacyLuaPanels=false,bool lazyLoadHiddenParts=false,
+    bool autoMipmapSingleDds=true,bool modTextureStreaming=false){
   auto begin=std::chrono::steady_clock::now();std::map<std::string,std::shared_ptr<N::Author>> next;auto graph=std::make_shared<std::vector<Package>>();std::vector<EiemMeshTargetDirectory::Target> selected;
   EiemDemandGenerationDiff::Snapshot snapshot;
   auto previous=std::atomic_load(&installedGeneration);
   for(const auto& root:DiscoverModRoots()){
     std::string mod=root.filename().u8string();
     try{
-      auto catalog=std::make_shared<EiemDemandAuthorResources::Catalog>(root,textureMaxSize,Log);
+      auto catalog=std::make_shared<EiemDemandAuthorResources::Catalog>(root,textureMaxSize,Log,autoMipmapSingleDds,modTextureStreaming);
       auto author=std::make_shared<N::Author>(std::move(catalog));author->InstallInstance();mod=author->package.id;author->package.root=root;
       if(!legacyLuaPanels)author->package.customGui={};
       EiemDemandGenerationDiff::Mod fingerprint;fingerprint.root=author->catalog->Root().generic_u8string();
@@ -1190,12 +1191,12 @@ std::shared_ptr<const InstalledGeneration> PrepareInstalledGeneration(
     const std::shared_ptr<const std::vector<Package>>& expectedPackages){
   auto current=CurrentInstalledGeneration();
   const auto config=settings.Get();
-  return BuildInstalledGeneration(expectedPackages,config.modTextureMaxSize,current?current->appearanceChoices:EiemCharacterMods::Choices{},config.legacyLuaPanels,config.lazyLoadHiddenParts);
+  return BuildInstalledGeneration(expectedPackages,config.modTextureMaxSize,current?current->appearanceChoices:EiemCharacterMods::Choices{},config.legacyLuaPanels,config.lazyLoadHiddenParts,config.autoMipmapSingleDds,config.modTextureStreaming);
 }
 std::shared_ptr<const InstalledGeneration> PrepareInstalledGeneration(unsigned textureMaxSize){
   auto current=CurrentInstalledGeneration();
   const auto config=settings.Get();
-  return BuildInstalledGeneration({},textureMaxSize,current?current->appearanceChoices:EiemCharacterMods::Choices{},config.legacyLuaPanels,config.lazyLoadHiddenParts);
+  return BuildInstalledGeneration({},textureMaxSize,current?current->appearanceChoices:EiemCharacterMods::Choices{},config.legacyLuaPanels,config.lazyLoadHiddenParts,config.autoMipmapSingleDds,config.modTextureStreaming);
 }
 std::shared_ptr<const InstalledGeneration> PrepareHiddenGeneration(EiemCharacterMods::Choices choices){
   auto next=std::make_shared<InstalledGeneration>();next->serial=++installedGenerationSerial;
@@ -1214,7 +1215,7 @@ std::shared_ptr<const std::vector<Package>> ReadInstalledPackages(const EiemGlob
   EiemCharacterMods::Choices choices;
   try{choices=EiemCharacterMods::ReadChoices(gameDirectory/"plugin"/"eff_appearance.ini");}
   catch(const std::exception& error){Log("[EFF-APPEARANCE] settings=%s",error.what());}
-  auto next=BuildInstalledGeneration({},config.modTextureMaxSize,choices,config.legacyLuaPanels,config.lazyLoadHiddenParts);
+  auto next=BuildInstalledGeneration({},config.modTextureMaxSize,choices,config.legacyLuaPanels,config.lazyLoadHiddenParts,config.autoMipmapSingleDds,config.modTextureStreaming);
   RuntimeControls::panel.PublishAppearance(std::make_shared<const EiemCharacterMods::Choices>(next->appearance));
   auto packages=next->packages;PublishInstalledGeneration(std::move(next));return packages;
 }

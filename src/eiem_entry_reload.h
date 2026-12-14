@@ -19,9 +19,6 @@ void ReportRuntimeMemory() noexcept {
       RuntimeShapes::lastFrame,int(measured),(unsigned long long)memory.PrivateUsage,
       (unsigned long long)memory.WorkingSetSize,bundleRequests,bundles,bundleUnloads,
       RuntimeMaterials::dissolveTextures.size());
-#if defined(EIEM_DEMAND_NATIVE_ACCEPTANCE)
-    if(!settings.Get().detailedDiagnostics)DemandLoadingProbe::ReportGameTextureMemory(RuntimeShapes::lastFrame);
-#endif
   }catch(const std::exception& error){Log("[EFF-RUNTIME-MEMORY-GAP] reason=%s",error.what());}
 }
 

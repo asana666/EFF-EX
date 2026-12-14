@@ -15,6 +15,8 @@ struct EiemGlobalConfig {
   bool allowModCamera = true;
   bool detailedDiagnostics = false;
   unsigned modTextureMaxSize = 0;
+  bool autoMipmapSingleDds = true;
+  bool modTextureStreaming = false;
   bool lazyLoadHiddenParts = true;
   bool legacyLuaPanels = false;
   float audioVolume = 1.0f;
@@ -37,8 +39,13 @@ static constexpr const char *kEiemDefaultGlobalConfig =
     "; Allow Mod-authored camera animations.\n"
     "allow_mod_camera=true\n"
     "; Mod DDS longest side. 0 keeps full resolution.\n"
-    "; With a cap, use existing lower mips or the declared game texture if no mip fits.\n"
+    "; Single-mip DDS textures auto-generate disk-cached mips for streaming & downsizing.\n"
     "mod_texture_max_size=0\n"
+    "; Automatically generate & disk-cache mipmaps for single-mip Mod DDS textures when needed.\n"
+    "auto_mipmap_single_dds=true\n"
+    "; Allow Unity Texture Streaming (m_StreamingMipmaps) to downgrade Mod textures under VRAM pressure.\n"
+    "; Keep false to prevent blurry body/tattoo mip downgrades when game budgetMB is tight.\n"
+    "mod_texture_streaming=false\n"
     "; Defer loading statically hidden Mod parts/variants until switched on.\n"
     "lazy_load_hidden_parts=true\n"
     "\n[Audio]\n"
@@ -148,6 +155,18 @@ static bool EiemParseGlobalConfig(std::istream &input, EiemGlobalConfig *out,
         auto parsed = std::from_chars(value.data(), value.data()+value.size(), next.modTextureMaxSize);
         if (parsed.ec!=std::errc{} || parsed.ptr!=value.data()+value.size() || next.modTextureMaxSize>16384)
           return fail("mod_texture_max_size expects an integer from 0 to 16384");
+        continue;
+      }
+      if (key == "auto_mipmap_single_dds") {
+        if (!_stricmp(value.c_str(), "true")) next.autoMipmapSingleDds = true;
+        else if (!_stricmp(value.c_str(), "false")) next.autoMipmapSingleDds = false;
+        else return fail("auto_mipmap_single_dds expects true or false");
+        continue;
+      }
+      if (key == "mod_texture_streaming") {
+        if (!_stricmp(value.c_str(), "true")) next.modTextureStreaming = true;
+        else if (!_stricmp(value.c_str(), "false")) next.modTextureStreaming = false;
+        else return fail("mod_texture_streaming expects true or false");
         continue;
       }
       if (key == "lazy_load_hidden_parts") {

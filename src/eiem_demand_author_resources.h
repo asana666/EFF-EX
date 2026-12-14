@@ -4,6 +4,7 @@
 #include "eiem_runtime_author_directory.h"
 #include "eiem_runtime_author_manifest.h"
 #include "eiem_dds_texture.h"
+#include "eiem_dds_mip_builder.h"
 #include "eiem_author_material_edits.h"
 #include "eiem_author_resource_file.h"
 #include "eiem_author_resource_metadata.h"
@@ -47,6 +48,7 @@ struct Texture {
   std::shared_ptr<R::File> dds;
   size_t ddsReadOffset=0;
   bool nativeMipStreaming=false;
+  bool allowNativeStreaming=false;
   bool GameOwned()const{return declaration.file.empty()&&declaration.ddsFile.empty();}
 };
 using TextureResolver=std::function<std::shared_ptr<const Texture>(const Texture&)>;
@@ -176,14 +178,15 @@ inline std::shared_ptr<const Mesh> OpenMesh(const std::filesystem::path& root,co
 inline std::shared_ptr<const Texture> OpenTexture(const std::filesystem::path& root,
     const D::TextureAsset& declaration,
     const EiemRuntimeAuthorManifest::TextureSettings& settings = {},unsigned maxSize=0,
-    void (*log)(const char*,...)=nullptr) {
+    void (*log)(const char*,...)=nullptr,bool autoMipmap=true,bool allowStreaming=false) {
   auto result=std::make_shared<Texture>();result->declaration=declaration;result->ownerRoot=root;
-  result->settings=settings;result->source=declaration.source;
+  result->settings=settings;result->source=declaration.source;result->allowNativeStreaming=allowStreaming;
   if(result->GameOwned())return result;
 
-  auto file=std::make_shared<R::File>(AssetPath(root,declaration.ddsFile),0);
+  const auto srcPath=AssetPath(root,declaration.ddsFile);
+  auto file=std::make_shared<R::File>(srcPath,0);
   Bytes header(std::min(file->Size(),size_t(148)));file->ReadAt(0,header.data(),header.size());
-  const auto original=EiemDdsTexture::Parse(header,file->Size());
+  auto original=EiemDdsTexture::Parse(header,file->Size());
   result->metadataReadBytes=header.size();
   if(!EiemDdsTexture::NativeBaseSupported(original.width,original.height,original.format)){
     // A BC mip tail can be smaller than a block, but Endfield may fail to
@@ -195,18 +198,22 @@ inline std::shared_ptr<const Texture> OpenTexture(const std::filesystem::path& r
     result->declaration.file.clear();result->declaration.ddsFile.clear();
     return result;
   }
+  const bool needCapMip=maxSize&&std::max(original.width,original.height)>maxSize;
+  if(((autoMipmap&&allowStreaming)||needCapMip)&&EiemDdsMipBuilder::NeedsFullMipChain(original)){
+    const bool effectiveLinear=settings.hasLinear?settings.linear:original.linear;
+    const auto cachedPath=EiemDdsMipBuilder::EnsureFullMipChain(
+      srcPath,header,original,file->Size(),effectiveLinear,log);
+    if(!cachedPath.empty()){
+      auto cachedFile=std::make_shared<R::File>(cachedPath,0);
+      Bytes cachedHeader(std::min(cachedFile->Size(),size_t(148)));
+      cachedFile->ReadAt(0,cachedHeader.data(),cachedHeader.size());
+      original=EiemDdsTexture::Parse(cachedHeader,cachedFile->Size());
+      file=std::move(cachedFile);
+    }
+  }
   const auto ddsLayout=EiemDdsTexture::LimitSize(original,maxSize);
   const bool capped=ddsLayout.offset!=original.offset;
   const bool aboveLimit=maxSize&&std::max(ddsLayout.width,ddsLayout.height)>maxSize;
-  if(aboveLimit&&!result->source.path.empty()){
-    // A single-mip DDS cannot be downsized without decoding its pixels.
-    // Honor the player's cap through the existing game Texture binding.
-    if(log)log("[MOD-DDS-SOURCE-FALLBACK] root=%s file=%s size=%ux%u format=%u mips=%u encodedBytes=%zu cap=%u source=%s reason=no-usable-capped-mip action=reexport-with-mips",
-      root.u8string().c_str(),declaration.ddsFile.c_str(),original.width,original.height,
-      original.format,original.mips,original.bytes,maxSize,result->source.path.c_str());
-    result->declaration.file.clear();result->declaration.ddsFile.clear();
-    return result;
-  }
   if(log&&(capped||aboveLimit||std::max(original.width,original.height)>=8192))
     log("[MOD-DDS] root=%s file=%s original=%ux%u effective=%ux%u format=%u mips=%u encodedBytes=%zu originalBytes=%zu cap=%u capUnmet=%d",
       root.u8string().c_str(),declaration.ddsFile.c_str(),original.width,original.height,ddsLayout.width,ddsLayout.height,
@@ -334,6 +341,8 @@ class Catalog {
   std::filesystem::path root_;
   EiemRuntimeAuthorManifest::Manifest manifest_;
   unsigned textureMaxSize_;
+  bool autoMipmap_;
+  bool allowStreaming_;
   void (*textureLog_)(const char*,...);
   D::Directory directory_;
   std::map<std::string,size_t> parts_;
@@ -368,9 +377,9 @@ public:
   const std::vector<EiemMeshTargetDirectory::Target>& Targets() const{return manifest_.targets;}
   bool HasResource(const std::string& id) const{return manifest_.resources.count(id)!=0;}
   struct CacheCounts {size_t meshes=0,textures=0,materials=0,physics=0;};
-  explicit Catalog(const std::filesystem::path& root,unsigned textureMaxSize=0,void (*textureLog)(const char*,...)=nullptr)
+  explicit Catalog(const std::filesystem::path& root,unsigned textureMaxSize=0,void (*textureLog)(const char*,...)=nullptr,bool autoMipmap=true,bool allowStreaming=false)
       :root_(std::filesystem::canonical(root)),manifest_(EiemRuntimeAuthorManifest::Read(root_)),
-       textureMaxSize_(textureMaxSize),textureLog_(textureLog) {
+       textureMaxSize_(textureMaxSize),autoMipmap_(autoMipmap),allowStreaming_(allowStreaming),textureLog_(textureLog) {
     directory_.mod=manifest_.id;
     auto& meshResources=meshResources_;std::set<std::string> effectFiles;
     std::set<std::string> declaredShapeAnimations,declaredMaterialAnimations,declaredEffectAttachments;
@@ -686,8 +695,11 @@ public:
       for(const auto& [skeleton,source,target]:routes)
         result+="[BonePoseRoute]\nskeleton="+skeleton+"\nsource="+source+"\ntarget="+target+"\n";
     }
-    if(textureMaxSize_&&std::any_of(manifest_.resources.begin(),manifest_.resources.end(),[](const auto& row){return !row.second.dds.empty();}))
-      result+="DDS_MAX_SIZE="+std::to_string(textureMaxSize_)+"\n";
+    if(std::any_of(manifest_.resources.begin(),manifest_.resources.end(),[](const auto& row){return !row.second.dds.empty();})){
+      if(textureMaxSize_)result+="DDS_MAX_SIZE="+std::to_string(textureMaxSize_)+"\n";
+      if(autoMipmap_)result+="DDS_AUTO_MIP=1\n";
+      if(allowStreaming_)result+="DDS_STREAM=1\n";
+    }
     return result;
   }
   void BindEffects(Package& package)const {
@@ -708,7 +720,7 @@ public:
             ((resource.type=="Texture2D"||resource.type=="Texture")&&declaration.kind==3),"effect author Resource type differs: "+resource.resource);}
         D::Writer identity;identity.S(manifest->key);identity.S(manifest->authorRoot);
         for(const auto& id:resources){const auto& declaration=manifest_.resources.at(id);identity.S(id);identity.N(declaration.kind);
-          if(!declaration.dds.empty()&&textureMaxSize_)identity.N(textureMaxSize_);
+          if(!declaration.dds.empty()){if(textureMaxSize_)identity.N(textureMaxSize_);if(autoMipmap_)identity.N(1);if(allowStreaming_)identity.N(2);}
           if(declaration.kind!=2){identity.S(declaration.source.path);identity.S(declaration.source.asset);}
           for(const auto& path:{declaration.path,declaration.dds}){identity.S(path);if(!path.empty())identity.S(EiemDemandGenerationDiff::FileFingerprint(AssetPath(root_,path)));}
           identity.S(declaration.sourcePrefab);
@@ -791,7 +803,7 @@ private:
     else{
       CheckAssetFile(entry.file);
       CheckAssetFile(entry.ddsFile);
-      asset=OpenTexture(root_,entry,manifest_.resources.at(canonical).textureSettings,textureMaxSize_,textureLog_);
+      asset=OpenTexture(root_,entry,manifest_.resources.at(canonical).textureSettings,textureMaxSize_,textureLog_,autoMipmap_,allowStreaming_);
     }
     if(!asset->input&&!asset->id&&resolve)asset=resolve(*asset);
     textures_[key]=asset;return asset;

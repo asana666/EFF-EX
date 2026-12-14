@@ -143,6 +143,20 @@ struct Bound {
   uint64_t visibilityRevision=~uint64_t(0);
   uint64_t visibilityCheckedRevision=~uint64_t(0);
   bool shapeCompatible = true;
+  struct ShapeSlot {
+    std::string channel, controlKey;
+    int index = -1;
+    float lastTarget = std::numeric_limits<float>::quiet_NaN();
+    uint8_t stableFrames = 0;
+    bool nativeOverwrites = false;
+  };
+  std::vector<ShapeSlot> shapeSlots;
+  uint64_t shapeSlotRevision = ~uint64_t(0);
+  uint64_t shapeStateRevision = ~uint64_t(0);
+  bool shapeForceSync = true;
+  bool shapeHasNativeOverwrite = false;
+  bool shapeAllSettled = false;
+  bool shapeDeferredWhileHidden = false;
   std::shared_ptr<ModelVisibility> modelVisibility;
   struct MaterialSwitch {
     std::shared_ptr<SwitchMaterial> displayed,requested,outgoingMaterial;
@@ -1083,7 +1097,9 @@ void SetEnabled(void* renderer,bool nativeRequest) {
         if(binding.tracksNativeEnabled){
           // The same native Renderer can receive a new Mesh before registration.
           if(binding.animationCompanion&&binding.nativeEnabled!=nativeRequest)++companionVisibilityRevision;
+          const bool wasEnabled=binding.nativeEnabled;
           binding.nativeEnabled=nativeRequest;
+          if(!wasEnabled&&nativeRequest){binding.shapeForceSync=true;binding.shapeAllSettled=false;}
           if(OwnsMesh(renderer,SourceMeshFor(renderer,binding),binding.mesh.Get())){
             if(!nativeRequest&&binding.materialSwitch){
               auto& state=*binding.materialSwitch;
@@ -1119,6 +1135,7 @@ bool WriteVisibility(void* renderer,Bound& binding) {
   const bool output=binding.nativeEnabled&&AllowsVisibility(binding,renderer);
   const bool changed=WriteEnabled(renderer,output);
   binding.authorSuppressed=binding.nativeEnabled&&!output;
+  if(changed&&output){binding.shapeForceSync=true;binding.shapeAllSettled=false;}
   if(changed&&binding.animationCompanion)++companionVisibilityRevision;
   return changed;
 }
@@ -1421,8 +1438,23 @@ void ApplyOutputs(int frame) {
     // Shape channels can be rewritten by animation each frame. Visibility
     // already follows native setters and only needs work on author changes.
     // Spread idle weak-reference cleanup instead of polling every Renderer.
-    bool cleanup=(uintptr_t(it->first)>>4)%64==unsigned(frame)%64;
-    if((!spec||spec->controls.empty()||it->second.authorSuppressed)&&!visibilityDirty&&!cleanup){++it;continue;}
+    const bool cleanup=(uintptr_t(it->first)>>4)%64==unsigned(frame)%64;
+    const bool shapeActive=spec&&!spec->controls.empty()&&it->second.shapeCompatible&&
+                           !it->second.authorSuppressed&&it->second.nativeEnabled;
+    const uint64_t pkgStateRev=shapeActive?RuntimeControls::StateRevision(spec->package):0;
+    bool shapeWorkNeeded=false;
+    if(shapeActive){
+#if defined(EIEM_SHAPE_DRAW_PROBE) || defined(EIEM_MOD_ANIMATION_PROBE)
+      shapeWorkNeeded=true;
+#else
+      shapeWorkNeeded=it->second.shapeForceSync||!it->second.shapeAllSettled||
+                      it->second.shapeHasNativeOverwrite||
+                      it->second.shapeDeferredWhileHidden||
+                      it->second.shapeSlotRevision!=RuntimeControls::revision||
+                      it->second.shapeStateRevision!=pkgStateRev;
+#endif
+    }
+    if(!shapeWorkNeeded&&!visibilityDirty&&!cleanup){++it;continue;}
     ++EffDiag::cur.applyChecked; if(visibilityDirty)++EffDiag::cur.applyVisDirty;
     auto renderer=it->second.renderer.Get(), mesh=it->second.mesh.Get();
     if (renderer!=it->first || !Alive(renderer)) {
@@ -1443,31 +1475,90 @@ void ApplyOutputs(int frame) {
     auto nativeShapes=it->second.shapeCompatible&&it->second.modelReady?
       ModAnimationProbe::Apply(renderer,mesh,*spec):std::set<std::string>{};
 #endif
-    if(it->second.shapeCompatible&&!it->second.authorSuppressed) for (const auto& control : spec->controls) {
-#if defined(EIEM_MOD_ANIMATION_PROBE)
-      if(nativeShapes.count(control.first))continue;
-#endif
-      // A stable Part marker can also name a replacement with new channels.
-      auto channel=it->second.indices.find(control.first);
-      if(channel==it->second.indices.end())continue;
-      int index=channel->second;
-      if(RuntimeGameBones::OwnsShape(renderer,index))continue;
-      const auto weight=ShapeValue(spec->package,control.second);
-      if(!std::isfinite(weight)||std::abs(weight)>EiemControlProgram::MaxShapeWeight)continue;
-      float target=float(weight*100.0);
-#if defined(EIEM_SHAPE_DRAW_PROBE)
-      target=ShapeDrawProbe::Weight(renderer,mesh,index,target);
-#endif
-      ++EffDiag::cur.applyShapeReads;
-      float before=ReadBlendShapeWeight(renderer,index);
-      if (before!=target) {
-        ++EffDiag::cur.applyShapeWrites;
-        WriteBlendShapeWeight(renderer,index,target);
-#if defined(EIEM_DIAGNOSTICS)
-        Require(std::abs(ReadBlendShapeWeight(renderer,index)-target)<0.0001f,"runtime shape weight readback");
-        if (frame%30==0) Log("[SHAPE-RUNTIME-WEIGHT] renderer=%p channel=%s value=%.6g",renderer,control.first.c_str(),target);
-#endif
+    if(it->second.shapeCompatible&&!it->second.authorSuppressed&&it->second.nativeEnabled&&!spec->controls.empty()&&
+       (shapeWorkNeeded||it->second.shapeForceSync||cleanup)) {
+      auto& b=it->second;
+      // Skip per-frame BlendShape writes on invisible LODs / off-camera renderers (e.g. LOD1-3 copies of
+      // 408-track cloth animations), and force an immediate full sync the frame the renderer becomes visible.
+      if(b.modelReady&&b.shapeStateRevision!=~uint64_t(0)&&(api.rendererVisible||api.rendererVisibleIcall)){
+        if(!RendererRendered(renderer)){
+          b.shapeDeferredWhileHidden=true;
+          ++it;
+          continue;
+        }
+        if(b.shapeDeferredWhileHidden){
+          b.shapeDeferredWhileHidden=false;
+          b.shapeForceSync=true;
+        }
       }
+      if(b.shapeSlotRevision!=RuntimeControls::revision){
+        b.shapeSlots.clear();
+        b.shapeSlots.reserve(spec->controls.size());
+        for(const auto& control:spec->controls){
+          auto channel=b.indices.find(control.first);
+          if(channel==b.indices.end())continue;
+          Bound::ShapeSlot slot;
+          slot.channel=control.first;
+          slot.controlKey=control.second;
+          slot.index=channel->second;
+          b.shapeSlots.push_back(std::move(slot));
+        }
+        b.shapeSlotRevision=RuntimeControls::revision;
+        b.shapeForceSync=true;
+        b.shapeHasNativeOverwrite=false;
+        b.shapeAllSettled=false;
+      }
+      const auto& vals=EffectiveValues(spec->package);
+      const bool stateChanged=(b.shapeStateRevision!=pkgStateRev);
+      const bool forceThisPass=b.shapeForceSync;
+      bool anyNativeOverwrite=false;
+      bool allSettled=true;
+      for(auto& slot:b.shapeSlots){
+#if defined(EIEM_MOD_ANIMATION_PROBE)
+        if(nativeShapes.count(slot.channel))continue;
+#endif
+        if(RuntimeGameBones::OwnsShape(renderer,slot.index))continue;
+        auto vf=vals.find(slot.controlKey);
+        if(vf==vals.end())continue;
+        const auto weight=vf->second;
+        if(!std::isfinite(weight)||std::abs(weight)>EiemControlProgram::MaxShapeWeight)continue;
+        float target=float(weight*100.0);
+#if defined(EIEM_SHAPE_DRAW_PROBE)
+        target=ShapeDrawProbe::Weight(renderer,mesh,slot.index,target);
+        const bool mustCheck=true;
+#else
+        const bool targetChanged=!(std::abs(slot.lastTarget-target)<=0.01f);
+        const bool mustCheck=forceThisPass||targetChanged||slot.nativeOverwrites||slot.stableFrames<4||cleanup;
+#endif
+        if(mustCheck){
+          ++EffDiag::cur.applyShapeReads;
+          const float before=ReadBlendShapeWeight(renderer,slot.index);
+          if(std::abs(before-target)>0.01f){
+            if(!forceThisPass&&!targetChanged){
+              slot.nativeOverwrites=true;
+            }
+            ++EffDiag::cur.applyShapeWrites;
+            WriteBlendShapeWeight(renderer,slot.index,target);
+            slot.lastTarget=target;
+            slot.stableFrames=0;
+#if defined(EIEM_DIAGNOSTICS)
+            Require(std::abs(ReadBlendShapeWeight(renderer,slot.index)-target)<0.0001f,"runtime shape weight readback");
+            if (frame%30==0) Log("[SHAPE-RUNTIME-WEIGHT] renderer=%p channel=%s value=%.6g",renderer,slot.channel.c_str(),target);
+#endif
+          }else{
+            slot.lastTarget=target;
+            if(slot.stableFrames<4)++slot.stableFrames;
+          }
+        }else if(stateChanged){
+          slot.lastTarget=target;
+        }
+        if(slot.nativeOverwrites)anyNativeOverwrite=true;
+        if(slot.stableFrames<4)allSettled=false;
+      }
+      b.shapeForceSync=false;
+      b.shapeStateRevision=pkgStateRev;
+      b.shapeHasNativeOverwrite=anyNativeOverwrite;
+      b.shapeAllSettled=allSettled&&!anyNativeOverwrite;
     }
     ++it;
   }

@@ -33,7 +33,7 @@ inline std::shared_ptr<const A::Texture> Build(const A::Texture& author,R::Reade
   // base dimensions are not multiples of 4 (falling back to solid white), so
   // keep non-4x4-aligned BC textures inline in image data.
   const bool externalPixels=blockAligned&&Integer(streamSize)&&!streamPath.raw.empty();
-  const bool streamed=externalPixels&&d.mips>1&&fullChain&&Integer(streamingFlag)&&
+  const bool streamed=author.allowNativeStreaming&&externalPixels&&d.mips>1&&fullChain&&Integer(streamingFlag)&&
     readable!=fields.end()&&!Integer(readable->second);
   for(const auto& edit:std::vector<std::pair<const char*,uint64_t>>{{"m_Width",d.width},{"m_Height",d.height},
       {"m_MipCount",d.mips},{"m_TextureFormat",d.format},{"m_CompleteImageSize",d.bytes},

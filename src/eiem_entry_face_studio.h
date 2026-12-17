@@ -1,4 +1,6 @@
 #pragma once
+// EFF-EX module (ported onto upstream v2.0.32; included in TU6 eff_runtime_surface.cpp).
+namespace Entry {
 
 namespace RuntimeFaceStudio {
 using RuntimeShapes::Alive;
@@ -722,7 +724,7 @@ void Frame() noexcept {
     } else if (RuntimeControls::panel.open.load(std::memory_order_relaxed)) {
       static uint64_t autoScanOwnerRev = ~uint64_t(0);
       static ULONGLONG autoScanAt = 0;
-      const uint64_t curRev = FullResourceReload::charOwnerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+      const uint64_t curRev = RuntimeCharacterScanner::CharOwnerRevision() + RuntimeCharacterScanner::sceneOwnerRevision;
       const ULONGLONG nowTick = GetTickCount64();
       if (autoScanOwnerRev != curRev) {
         autoScanOwnerRev = curRev;
@@ -765,7 +767,7 @@ void Frame() noexcept {
     static uint64_t cachedFaceCfgRev = ~uint64_t(0);
     static ULONGLONG nextFaceCacheRefresh = 0;
 
-    const uint64_t curFaceRev = R::charOwnerRevision + R::materialCloneRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+    const uint64_t curFaceRev = RuntimeCharacterScanner::CharOwnerRevision() + R::materialCloneRevision + RuntimeCharacterScanner::sceneOwnerRevision;
     const uint64_t curFaceCfgRev = RuntimeControls::panel.faceStudio.revision.load(std::memory_order_acquire);
     const ULONGLONG nowFaceTick = GetTickCount64();
     if (cachedFaceRev != curFaceRev || cachedFaceCfgRev != curFaceCfgRev || nowFaceTick >= nextFaceCacheRefresh) {
@@ -882,3 +884,4 @@ void Frame() noexcept {
 }
 
 } // namespace RuntimeFaceStudio
+}  // namespace Entry

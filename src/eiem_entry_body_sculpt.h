@@ -1,6 +1,17 @@
 #pragma once
+// EFF-EX module (ported onto upstream v2.0.32; included in TU6 eff_runtime_surface.cpp).
+namespace Entry {
 
 namespace RuntimeBodySculpt {
+// Local copies of RuntimeBones::SameRotation / RuntimeGameBones::OnMainThread: this module lives
+// in TU5 (demand) in the split build, so it cannot reach TU7's non-exported helpers.
+inline bool SameRotationEx(const EiemAuthorBoneAnimation::Rotation& a,const EiemAuthorBoneAnimation::Rotation& b) noexcept {
+  const auto sign = a[0]*b[0] + a[1]*b[1] + a[2]*b[2] + a[3]*b[3] < 0 ? -1.f : 1.f;
+  for (size_t i = 0; i < a.size(); ++i)
+    if (std::abs(a[i] - sign*b[i]) > 1e-6f) return false;
+  return true;
+}
+inline bool OnMainThreadEx() noexcept { return RuntimeShapes::enabled && UnityApi::OnMainThreadFast(); }
 using RuntimeShapes::Alive;
 using RuntimeShapes::Call;
 using RuntimeShapes::Ref;
@@ -701,7 +712,7 @@ void RestoreBone(void* t, TrackedBone& tb, bool posOnly = false) noexcept {
     if (posOnly) return;
     if (tb.wroteRot) {
       const auto curR = Scalar<Rotation>(api.getRot, t);
-      if (RuntimeBones::SameRotation(curR, tb.appliedRot)) {
+      if (SameRotationEx(curR, tb.appliedRot)) {
         auto r = tb.baseRot;
         void* a[] = {r.data()};
         Call(api.setRot, t, a);
@@ -808,10 +819,10 @@ void ApplyActivePlans() noexcept {
         const bool wantRot = !Nearly(delta.rotEulerDeg[0], 0.f) || !Nearly(delta.rotEulerDeg[1], 0.f) || !Nearly(delta.rotEulerDeg[2], 0.f);
         if (wantRot) {
           const auto curR = Scalar<Rotation>(api.getRot, t);
-          if (!tb.wroteRot || !RuntimeBones::SameRotation(curR, tb.appliedRot)) tb.baseRot = curR;
+          if (!tb.wroteRot || !SameRotationEx(curR, tb.appliedRot)) tb.baseRot = curR;
           auto targetR = EiemAuthorBoneAnimation::Normalize(
               EiemAuthorBoneAnimation::Multiply(tb.baseRot, EulerDegToQuat(delta.rotEulerDeg)));
-          if (!RuntimeBones::SameRotation(curR, targetR)) {
+          if (!SameRotationEx(curR, targetR)) {
             void* a[] = {targetR.data()};
             Call(api.setRot, t, a);
           }
@@ -819,7 +830,7 @@ void ApplyActivePlans() noexcept {
           tb.wroteRot = true;
         } else if (tb.wroteRot) {
           const auto curR = Scalar<Rotation>(api.getRot, t);
-          if (RuntimeBones::SameRotation(curR, tb.appliedRot)) {
+          if (SameRotationEx(curR, tb.appliedRot)) {
             auto r = tb.baseRot;
             void* a[] = {r.data()};
             Call(api.setRot, t, a);
@@ -854,7 +865,7 @@ void ApplyActivePlans() noexcept {
 // Called right BEFORE ClothUpdate so cloth solvers never accumulate our localPosition offsets
 void BeforeCloth() noexcept {
   if (!methodsReady || !anyWrotePos || tracked.empty() || !RuntimeShapes::enabled) return;
-  if (!RuntimeGameBones::OnMainThread()) return;
+  if (!OnMainThreadEx()) return;
   for (auto& [ptr, tb] : tracked) {
     if (!tb.wrotePos) continue;
     if (tb.transform.Get() == ptr) RestoreBone(ptr, tb, true);
@@ -864,7 +875,7 @@ void BeforeCloth() noexcept {
 // Called right AFTER ClothUpdate / MagicaCloth so sculpted position/scale/rot ALWAYS survive cloth writes!
 void AfterCloth() noexcept {
   if (!methodsReady || !anyActivePlan || lastHidden || !RuntimeShapes::enabled) return;
-  if (!RuntimeGameBones::OnMainThread()) return;
+  if (!OnMainThreadEx()) return;
   static LARGE_INTEGER qFreq{}; if(!qFreq.QuadPart)QueryPerformanceFrequency(&qFreq);
   LARGE_INTEGER t0{},t1{}; QueryPerformanceCounter(&t0);
   ApplyActivePlans();
@@ -1028,11 +1039,11 @@ void Frame() noexcept {
     static ULONGLONG lastAutoScanTick = 0;
     if (RuntimeControls::panel.bodySculpt.scanRequested.exchange(false, std::memory_order_acq_rel)) {
       ScanLiveBones(true);
-      autoScanOwnerRev = FullResourceReload::charOwnerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+      autoScanOwnerRev = RuntimeCharacterScanner::CharOwnerRevision() + RuntimeCharacterScanner::sceneOwnerRevision;
       autoScanAt = 0;
       lastAutoScanTick = GetTickCount64();
     } else if (RuntimeControls::panel.open.load(std::memory_order_relaxed)) {
-      const uint64_t curRev = FullResourceReload::charOwnerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+      const uint64_t curRev = RuntimeCharacterScanner::CharOwnerRevision() + RuntimeCharacterScanner::sceneOwnerRevision;
       const ULONGLONG nowTick = GetTickCount64();
       if (autoScanOwnerRev != curRev) {
         autoScanOwnerRev = curRev;
@@ -1078,10 +1089,10 @@ void Frame() noexcept {
     }
 
     namespace R = FullResourceReload;
-    const bool ownersChanged = lastOwnerRev != R::charOwnerRevision || lastCloneRev != R::materialCloneRevision ||
+    const bool ownersChanged = lastOwnerRev != RuntimeCharacterScanner::CharOwnerRevision() || lastCloneRev != R::materialCloneRevision ||
                                lastSceneRev != RuntimeCharacterScanner::sceneOwnerRevision;
     if (ownersChanged || rigs.empty()) {
-      lastOwnerRev = R::charOwnerRevision;
+      lastOwnerRev = RuntimeCharacterScanner::CharOwnerRevision();
       lastCloneRev = R::materialCloneRevision;
       lastSceneRev = RuntimeCharacterScanner::sceneOwnerRevision;
       RefreshLiveRigs(false);
@@ -1095,3 +1106,4 @@ void Frame() noexcept {
 }
 
 } // namespace RuntimeBodySculpt
+}  // namespace Entry

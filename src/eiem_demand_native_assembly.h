@@ -86,13 +86,12 @@ struct Author {
     }
     package.customGui=catalog->CustomGui();
     package.functional=catalog->Functional();
+    package.requiresMods=catalog->Manifest().requiresMods;
     catalogInstances[catalog->Root()]=package.id;
   }
   void InstallInstance(){EiemComposedPackage::AssignInstalledIdentity(package);catalogInstances[catalog->Root()]=package.id;}
-  using LazyOmittedParts = std::map<std::string,std::set<std::string>>;
   static std::shared_ptr<Author> Compose(const std::vector<std::shared_ptr<Author>>& authors,
-                                         const EiemCharacterMods::Choices& appearance={},
-                                         const LazyOmittedParts& lazyOmitted={}) {
+                                         const EiemCharacterMods::Choices& appearance={}) {
     Require(!authors.empty(),"native author composition is empty");auto result=std::make_shared<Author>(*authors.front());
     std::vector<Package> packages;packages.reserve(authors.size());for(const auto& author:authors)packages.push_back(author->package);
     // Material payloads are immutable native assets. Their content-addressed
@@ -123,56 +122,6 @@ struct Author {
       for(const auto& source:author->meshSources){auto part=prefix+source.first;
         Require(result->package.meshes.count(part),"composed native Mesh part is absent");
         result->meshSources.emplace(part,source.second);}
-    }
-    if(!lazyOmitted.empty()){
-      std::set<std::string> omittedComposed;
-      for(const auto& author:authors){
-        auto found=lazyOmitted.find(author->package.id);
-        if(found==lazyOmitted.end()||found->second.empty())continue;
-        const auto prefix=EiemComposedPackage::Prefix(author->package.id);
-        for(const auto& rawPart:found->second)omittedComposed.insert(prefix+rawPart);
-      }
-      if(!omittedComposed.empty()){
-        for(auto& [ruleId,rule]:result->package.rules){
-          if(rule.parts.empty())continue;
-          const auto isNonAdditiveMesh=[&](const std::string& pid){
-            auto it=result->package.parts.find(pid);
-            return it!=result->package.parts.end()&&!it->second.additive&&!it->second.mesh.empty();
-          };
-          const bool hadNonAdditive=!rule.skip&&std::any_of(rule.parts.begin(),rule.parts.end(),isNonAdditiveMesh);
-          rule.parts.erase(std::remove_if(rule.parts.begin(),rule.parts.end(),
-            [&](const std::string& pid){return omittedComposed.count(pid)!=0;}),rule.parts.end());
-          if(hadNonAdditive&&std::none_of(rule.parts.begin(),rule.parts.end(),isNonAdditiveMesh)){
-            // All non-additive replacement parts are currently hidden: hide the
-            // vanilla source renderer instead of letting vanilla geometry bleed through.
-            rule.skip=true;
-          }
-        }
-        // Drop any MaterialSwitch whose group was pruned by lazy filtering (e.g.
-        // down to 0 or 1 active variant), so the surviving active part bakes its
-        // Mod material directly into the Prefab instead of leaving the vanilla
-        // material slot exposed to game VFXInstance clones on map load/transition.
-        for(auto it=result->materialSwitches.begin();it!=result->materialSwitches.end();){
-          auto ruleIdx=result->package.targetIndex.find(it->first);
-          bool keep=false;
-          if(ruleIdx!=result->package.targetIndex.end()){
-            const auto& active=result->package.rules.at(ruleIdx->second);
-            if(!active.skip){
-              const auto primary=std::find_if(active.parts.begin(),active.parts.end(),[&](const auto& pid){
-                return EiemMaterialSwitch::ReplacesSource(result->package.parts.at(pid));
-              });
-              if(primary!=active.parts.end()&&*primary==it->second.primary){
-                const size_t present=size_t(std::count_if(active.parts.begin(),active.parts.end(),[&](const auto& pid){
-                  return it->second.parts.count(pid)!=0;
-                }));
-                keep=(present==it->second.parts.size()&&present>=2);
-              }
-            }
-          }
-          if(!keep)it=result->materialSwitches.erase(it);
-          else ++it;
-        }
-      }
     }
     return result;
   }
@@ -360,7 +309,8 @@ inline Consumer StageConsumer(EiemNativeEditTransaction::Member& transaction,
     const RendererMaterialReferences* materials=nullptr,const MaterialPreloadIndex* materialClosures=nullptr,
     const RendererTargetMatches* matchedTargets=nullptr,
     const EiemMaterialSwitch::Consumers* switches=nullptr,uint64_t switchScope=0,
-    const std::function<void(const char*,double)>& cost={}) {
+    const std::function<void(const char*,double)>& cost={},
+    const std::set<RendererMaterialKey>* lazyMaterialParts=nullptr) {
   const auto& cab=transaction.Cab();Consumer result;
   RendererTargetMatches local;
   if(!matchedTargets){local=MatchConsumers(transaction,author,targets);matchedTargets=&local;}
@@ -421,6 +371,7 @@ inline Consumer StageConsumer(EiemNativeEditTransaction::Member& transaction,
   if(materials)builder.SetMaterialReferences(*materials);else builder.UseSourceMaterials();
   if(materialClosures)builder.SetMaterialClosures(*materialClosures);
   if(switches)builder.SetMaterialSwitches(*switches,switchScope);
+  if(lazyMaterialParts&&!lazyMaterialParts->empty())builder.SetLazyMaterialParts(*lazyMaterialParts,switchScope);
   // Physics adds auxiliary components and bones without changing consumer Mesh references.
   result.result=builder.Build(nullptr,nullptr,matchedTargets);transaction.Stage(builder.OutputLayout(),builder.TakeChanges(),builder.TakeAdded());
   if(!result.result.parts.empty()&&hasCloth(true)){

@@ -35,12 +35,28 @@ inline std::string& LastBodySpec() {
   return s;
 }
 
+// Returns the bridge texture folder only when EFMI is actually installed (its Mods folder exists).
+// Without this check every user got %APPDATA%\XXMI Launcher\... created by the placeholder writes.
+// The existence probe is cached for 10 s so per-frame callers never hit the filesystem repeatedly.
 inline std::filesystem::path GetBridgeTexturesDir() {
+  static std::mutex cacheMutex;
+  static std::filesystem::path cached;
+  static ULONGLONG checkedAt = 0;
+  static bool available = false;
+  std::lock_guard<std::mutex> lock(cacheMutex);
+  const ULONGLONG now = GetTickCount64();
+  if (checkedAt && now - checkedAt < 10000) return available ? cached : std::filesystem::path{};
+  checkedAt = now;
+  available = false;
   wchar_t appData[MAX_PATH] = {};
   DWORD n = GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH);
   if (n == 0 || n >= MAX_PATH) return {};
-  return std::filesystem::path(appData) / L"XXMI Launcher" / L"EFMI" / L"Mods" /
-         L"\u529f\u80fd" / L"EFF_Overlay_Bridge" / L"Textures";
+  const auto mods = std::filesystem::path(appData) / L"XXMI Launcher" / L"EFMI" / L"Mods";
+  std::error_code ec;
+  if (!std::filesystem::is_directory(mods, ec)) return {};
+  cached = mods / L"\u529f\u80fd" / L"EFF_Overlay_Bridge" / L"Textures";
+  available = true;
+  return cached;
 }
 
 inline bool WriteRgba8SrgbDds(const std::filesystem::path& outPath, int w, int h,

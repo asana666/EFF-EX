@@ -1,4 +1,6 @@
 #pragma once
+// EFF-EX module (ported onto upstream v2.0.32; included in TU6 eff_runtime_surface.cpp).
+namespace Entry {
 
 namespace RuntimeGlobalAttachments {
 using RuntimeShapes::Alive;
@@ -357,6 +359,7 @@ void ScanCatalog(bool manual = true) noexcept {
 }
 
 void Frame() noexcept {
+  try {
   if (!RuntimeShapes::enabled || !RuntimeShapes::Main() || !Native::enabled) return;
   try {
     static ULONGLONG lastAutoScanTick = 0;
@@ -366,7 +369,7 @@ void Frame() noexcept {
     } else if (RuntimeControls::panel.open.load(std::memory_order_relaxed)) {
       static uint64_t autoScanOwnerRev = ~uint64_t(0);
       static ULONGLONG autoScanAt = 0;
-      const uint64_t curRev = FullResourceReload::charOwnerRevision + RuntimeCharacterScanner::sceneOwnerRevision;
+      const uint64_t curRev = RuntimeCharacterScanner::CharOwnerRevision() + RuntimeCharacterScanner::sceneOwnerRevision;
       const ULONGLONG nowTick = GetTickCount64();
       if (autoScanOwnerRev != curRev) {
         autoScanOwnerRev = curRev;
@@ -561,6 +564,17 @@ void Frame() noexcept {
     static unsigned failures = 0;
     if (failures++ < 5) Log("[GLOBAL-ATTACH-GAP] frame=%s", e.what());
   }
+
+  } catch (const std::exception& eexNoexceptGuard) {
+    static unsigned eexGuardHits = 0;  // first 8, then every 600th: never floods eff_log.txt
+    if (eexGuardHits++ < 8 || eexGuardHits % 600 == 0)
+      Log("[EFF-EX-GUARD] fn=%s hits=%u reason=%s", "Frame", eexGuardHits, eexNoexceptGuard.what());
+  } catch (...) {
+    static unsigned eexGuardUnknown = 0;
+    if (eexGuardUnknown++ < 8 || eexGuardUnknown % 600 == 0)
+      Log("[EFF-EX-GUARD] fn=%s hits=%u reason=unknown", "Frame", eexGuardUnknown);
+  }
 }
 
 } // namespace RuntimeGlobalAttachments
+}  // namespace Entry

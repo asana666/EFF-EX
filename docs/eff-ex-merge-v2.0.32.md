@@ -1,5 +1,7 @@
 # EFF-EX 同步上游 v2.0.32 紀錄
 
+> 這份是 v2.0.32 合併當時的紀錄。之後的狀態（MSVC 建置已通過、已併入 v2.0.33、待辦事項）請看 [eff-ex-maintenance-log.md](eff-ex-maintenance-log.md)。
+
 - 基準：EFF-EX v0.61（上游 v2.0.27）＋ 上游 ssice-a/EFF `ae0054d`（v2.0.32）
 - 原則：上游後來也有的功能以上游為準；最優先的是功能不能壞。
 

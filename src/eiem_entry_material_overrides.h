@@ -968,7 +968,11 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
          std::fabs(ta.v-tb.v)>0.45f||std::fabs(tb.v-tc.v)>0.45f||std::fabs(tc.v-ta.v)>0.45f)continue;
       totalUvTriArea+=0.5*std::fabs(double(tb.u-ta.u)*double(tc.v-ta.v)-double(tb.v-ta.v)*double(tc.u-ta.u));
     }
-    const int kOutW=(totalUvTriArea>0.01&&totalUvTriArea<0.38)?4096:2048;
+    // EFF-EX fix (2026-12-17): always bake at 4096. The old rule baked at 2048 whenever the body used
+    // >= 38% of the atlas; on a 4096 body _BaseMap that bake was then enlarged 2x and every graffiti
+    // line became visible 2x2 stair-steps. A 4096 bake is only ever shrunk (filtered) into the base map.
+    (void)totalUvTriArea;
+    const int kOutW=4096;
     const int kOutH=kOutW;
     std::vector<unsigned char> canvas(size_t(kOutW)*size_t(kOutH)*4,0);
     std::vector<unsigned char> uvCovered(size_t(kOutW)*size_t(kOutH),0);
@@ -1326,8 +1330,8 @@ __declspec(noinline) bool Bake3DBodyGraffitiPng(
        SUCCEEDED(encoder->Commit())){
       auto u8s=outPath.u8string();
       outPathUtf8.assign(reinterpret_cast<const char*>(u8s.data()),u8s.size());
-      Log("[GLOW-AUTO-ALIGN-3D-BAKE] ch=%s mesh=%s tris=%zu px=%zu S=%.2f dMid=%.3f xRight=%.0f out=%s",
-          matchedChar.c_str(),matchedMesh.c_str(),bestTris.size(),outBakedPx,S,globalDMid,xRightSign,outPathUtf8.c_str());
+      Log("[GLOW-AUTO-ALIGN-3D-BAKE] ch=%s mesh=%s tris=%zu px=%zu S=%.2f dMid=%.3f xRight=%.0f bake=%dx%d src=%dx%d uvArea=%.3f out=%s",
+          matchedChar.c_str(),matchedMesh.c_str(),bestTris.size(),outBakedPx,S,globalDMid,xRightSign,kOutW,kOutH,srcW,srcH,totalUvTriArea,outPathUtf8.c_str());
       return true;
     }
   }catch(const std::exception& be){

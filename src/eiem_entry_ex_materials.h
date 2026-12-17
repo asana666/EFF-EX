@@ -3002,29 +3002,86 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
         continue;
       }
       if(layer.isBaked3D&&layer.w>0&&layer.h>0){
+        // EFF-EX fix (2026-12-17): the 3D bake and the base map can differ in size (bake 4096, base map
+        // 1024..4096). This used nearest-neighbour resampling, which turned every graffiti line into
+        // stair-steps. Now: box filter when shrinking, bilinear when enlarging. Colours are averaged with
+        // alpha weights, so transparent texels never darken the line edges.
         const unsigned char* ovData=layer.rgba->data();
         const int ovW=layer.w,ovH=layer.h;
         const float alphaMul=layer.alphaMul;
-        std::vector<int> xMap(static_cast<size_t>(cw), 0);
-        for(int px=0;px<cw;++px)xMap[size_t(px)]=(px*ovW)/cw;
-        for(int py=0;py<ch;++py){
-          const int sy=((ch-1-py)*ovH)/ch;
-          const unsigned char* srcRowBase=ovData+size_t(sy)*size_t(ovW)*4;
-          unsigned char* dstRow=rgba.data()+size_t(py)*size_t(cw)*4;
-          for(int px=0;px<cw;++px,dstRow+=4){
-            const unsigned char* sp=srcRowBase+size_t(xMap[size_t(px)])*4;
-            if(sp[3]==0)continue;
-            const float blend=std::min(float(sp[3])*kInv255*alphaMul,1.f);
-            if(isBodyWetSpec){
-              const float wet=std::min(blend*1.65f,1.f);
-              const float iw=1.f-wet;
-              dstRow[2]=static_cast<unsigned char>(int(dstRow[2]*iw+26.f*wet+0.5f));
-              dstRow[3]=static_cast<unsigned char>(int(dstRow[3]*iw+215.f*wet+0.5f));
-            }else{
-              const float ib=1.f-blend;
-              dstRow[0]=static_cast<unsigned char>(int(dstRow[0]*ib+sp[0]*blend+0.5f));
-              dstRow[1]=static_cast<unsigned char>(int(dstRow[1]*ib+sp[1]*blend+0.5f));
-              dstRow[2]=static_cast<unsigned char>(int(dstRow[2]*ib+sp[2]*blend+0.5f));
+        const float sxr=float(ovW)/float(cw),syr=float(ovH)/float(ch);
+        auto blendOut=[&](unsigned char* dstRow,float a01,float sr,float sg,float sb){
+          const float blend=std::min(a01*alphaMul,1.f);
+          if(isBodyWetSpec){
+            const float wet=std::min(blend*1.65f,1.f);
+            const float iw=1.f-wet;
+            dstRow[2]=static_cast<unsigned char>(int(dstRow[2]*iw+26.f*wet+0.5f));
+            dstRow[3]=static_cast<unsigned char>(int(dstRow[3]*iw+215.f*wet+0.5f));
+          }else{
+            const float ib=1.f-blend;
+            dstRow[0]=static_cast<unsigned char>(std::clamp(int(dstRow[0]*ib+sr*blend+0.5f),0,255));
+            dstRow[1]=static_cast<unsigned char>(std::clamp(int(dstRow[1]*ib+sg*blend+0.5f),0,255));
+            dstRow[2]=static_cast<unsigned char>(std::clamp(int(dstRow[2]*ib+sb*blend+0.5f),0,255));
+          }
+        };
+        if(sxr>=1.f&&syr>=1.f){
+          std::vector<int> xa(static_cast<size_t>(cw),0),xb(static_cast<size_t>(cw),1);
+          for(int px=0;px<cw;++px){
+            const int a0=std::clamp(int(float(px)*sxr),0,ovW-1);
+            xa[size_t(px)]=a0;
+            xb[size_t(px)]=std::clamp(int(std::ceil(float(px+1)*sxr-1e-4f)),a0+1,ovW);
+          }
+          for(int py=0;py<ch;++py){
+            const int r=ch-1-py;
+            const int ya=std::clamp(int(float(r)*syr),0,ovH-1);
+            const int yb=std::clamp(int(std::ceil(float(r+1)*syr-1e-4f)),ya+1,ovH);
+            unsigned char* dstRow=rgba.data()+size_t(py)*size_t(cw)*4;
+            for(int px=0;px<cw;++px,dstRow+=4){
+              const int x0=xa[size_t(px)],x1=xb[size_t(px)];
+              uint32_t sa=0,sr=0,sg=0,sb=0,n=0;
+              for(int yy=ya;yy<yb;++yy){
+                const unsigned char* sp=ovData+(size_t(yy)*size_t(ovW)+size_t(x0))*4;
+                for(int xx=x0;xx<x1;++xx,sp+=4){
+                  const uint32_t a=sp[3];
+                  sa+=a;sr+=uint32_t(sp[0])*a;sg+=uint32_t(sp[1])*a;sb+=uint32_t(sp[2])*a;++n;
+                }
+              }
+              if(sa==0||n==0)continue;
+              const float inv=1.f/float(sa);
+              blendOut(dstRow,float(sa)*kInv255/float(n),float(sr)*inv,float(sg)*inv,float(sb)*inv);
+            }
+          }
+        }else{
+          std::vector<int> bx0(static_cast<size_t>(cw),0),bx1(static_cast<size_t>(cw),0);
+          std::vector<float> btx(static_cast<size_t>(cw),0.f);
+          for(int px=0;px<cw;++px){
+            const float f=std::clamp((float(px)+0.5f)*sxr-0.5f,0.f,float(ovW-1));
+            const int x0=int(f);
+            bx0[size_t(px)]=x0;bx1[size_t(px)]=std::min(x0+1,ovW-1);btx[size_t(px)]=f-float(x0);
+          }
+          for(int py=0;py<ch;++py){
+            const int r=ch-1-py;
+            const float fy=std::clamp((float(r)+0.5f)*syr-0.5f,0.f,float(ovH-1));
+            const int y0=int(fy),y1=std::min(y0+1,ovH-1);
+            const float ty=fy-float(y0);
+            const unsigned char* row0=ovData+size_t(y0)*size_t(ovW)*4;
+            const unsigned char* row1=ovData+size_t(y1)*size_t(ovW)*4;
+            unsigned char* dstRow=rgba.data()+size_t(py)*size_t(cw)*4;
+            for(int px=0;px<cw;++px,dstRow+=4){
+              const unsigned char* p00=row0+size_t(bx0[size_t(px)])*4;
+              const unsigned char* p10=row0+size_t(bx1[size_t(px)])*4;
+              const unsigned char* p01=row1+size_t(bx0[size_t(px)])*4;
+              const unsigned char* p11=row1+size_t(bx1[size_t(px)])*4;
+              if((p00[3]|p10[3]|p01[3]|p11[3])==0)continue;
+              const float tx=btx[size_t(px)];
+              const float a00=p00[3]*(1.f-tx)*(1.f-ty),a10=p10[3]*tx*(1.f-ty),a01=p01[3]*(1.f-tx)*ty,a11=p11[3]*tx*ty;
+              const float sa=a00+a10+a01+a11;
+              if(sa<1e-3f)continue;
+              const float inv=1.f/sa;
+              blendOut(dstRow,sa*kInv255,
+                       (p00[0]*a00+p10[0]*a10+p01[0]*a01+p11[0]*a11)*inv,
+                       (p00[1]*a00+p10[1]*a10+p01[1]*a01+p11[1]*a11)*inv,
+                       (p00[2]*a00+p10[2]*a10+p01[2]*a01+p11[2]*a11)*inv);
             }
           }
         }
@@ -3185,8 +3242,8 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     void* outPtr=tex.Get();
     compositeToTrueOrig.insert_or_assign(outPtr,Ref::Make(origTex,true));
     faceComposites.insert_or_assign(fkey,HeartCompositeEntry{Ref::Make(origTex,true),std::move(tex),spec,++compositeLruTick});
-    Log("[FACE-BASEMAP-COMPOSITE] orig=%p(%dx%d) out=%p %dx%d layers=%zu graf=%d milk=%d hmilk=%d scale=%.2f alpha=%.2f bc7=%d",
-        origTex,origW,origH,outPtr,cw,ch,layers.size(),int(useGraf),int(useMilk),int(useHairMilk),scale,alphaMul,int(usedBc7));
+    Log("[FACE-BASEMAP-COMPOSITE] orig=%p(%dx%d) out=%p %dx%d layers=%zu graf=%d milk=%d hmilk=%d bgraf=%d bmilk=%d bake3d=%d scale=%.2f alpha=%.2f bc7=%d",
+        origTex,origW,origH,outPtr,cw,ch,layers.size(),int(useGraf),int(useMilk),int(useHairMilk),int(useBodyGraf),int(useBodyMilk),bakedMaxDim,scale,alphaMul,int(usedBc7));
     return outPtr;
   }catch(const std::exception& e){
     if(activeChanged){try{void* a[]={prevRt};Call(compositeApi.rtSetActive,nullptr,a);}catch(...){}}

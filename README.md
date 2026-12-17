@@ -8,6 +8,8 @@
 
 上游 Mod 製作教學：[中文](Mod%20Tutorial.md) · [English](Mod%20Tutorial_EN.md)；MMD VMD 舞蹈動作 Mod 請參考上游的 [VMD 舞蹈動作轉換實戰教程與避坑手冊](docs/vmd-dance-conversion-guide.md)。
 
+EFF-EX 同步上游與修正的維護紀錄（目前狀態、待辦、接點）：[docs/eff-ex-maintenance-log.md](docs/eff-ex-maintenance-log.md)。
+
 ## 核心擴充功能
 
 ### Tier 1（T1）— 即時材質工作坊（Material Studio）

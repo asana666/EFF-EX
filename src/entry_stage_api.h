@@ -151,6 +151,6 @@ void UpdateAccessory(AccessoryInstance& inst, const std::array<float, 3>& pos,
                      const std::array<float, 3>& rotDeg, const std::array<float, 3>& scale) noexcept;
 void DestroyAccessory(AccessoryInstance& inst) noexcept;
 bool AccessoryAlive(const AccessoryInstance& inst) noexcept;
-void ListAccessoryParts(std::vector<std::string>& out) noexcept;
+void ListAccessoryParts(std::vector<std::string>& out, std::map<std::string, std::string>* labels = nullptr) noexcept;
 }  // namespace RuntimeStage
 }  // namespace Entry

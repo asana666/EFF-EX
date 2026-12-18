@@ -42,10 +42,12 @@ struct Part {
   std::map<std::string,std::string> sourceShapes;
   MaterialScope materialScope = MaterialScope::Legacy;
   std::map<Identity, std::set<Identity>> materialBindings;
+  std::string label;
 };
 struct Manifest {
   std::filesystem::path root;
   std::string id;
+  std::string label;
   std::map<std::string, Resource> resources;
   std::map<std::string, Part> parts;
   std::vector<EiemMeshTargetDirectory::Target> targets;
@@ -197,7 +199,7 @@ inline Manifest Read(const std::filesystem::path& root,
 
   auto mod = index.find("Mod");
   Require(mod != index.end(), "format 3 Mod section absent");
-  Keys(*mod->second, {"format", "id"}, {"controls", "key_switch_enabled", "type", "gui_script", "gui_key", "gui_enabled", "script_version", "assembly_version", "requires"});
+  Keys(*mod->second, {"format", "id"}, {"controls", "key_switch_enabled", "type", "gui_script", "gui_key", "gui_enabled", "script_version", "assembly_version", "requires", "label"});
   const unsigned scriptVersion = EiemControlProgram::ReadScriptVersion(mod->second->values);
   if (auto reqIt = mod->second->values.find("requires"); reqIt != mod->second->values.end() && !reqIt->second.empty()) {
     std::set<std::string> seenReq;
@@ -215,6 +217,7 @@ inline Manifest Read(const std::filesystem::path& root,
   Require(mod->second->values.at("format") == "3", "runtime accepts format 3 Mods only");
   Require(Identifier(mod->second->values.at("id")), "invalid format 3 Mod id");
   result.id = mod->second->values.at("id");
+  if (auto lbl = mod->second->values.find("label"); lbl != mod->second->values.end()) result.label = lbl->second;
   result.customGui = EiemCustomGui::Declaration::Read(mod->second->values);
   const auto modType=mod->second->values.find("type");
   Require(modType==mod->second->values.end()||modType->second.empty()||
@@ -385,7 +388,7 @@ inline Manifest Read(const std::filesystem::path& root,
       }
       isResource = true;
     } else if (Begins(section.id, "Part")) {
-      Keys(section, {}, {"visible", "mesh", "material", "material_slot", "material_scope", "afterimage", "additive", "game_skeleton"}, {"shape.", "source_shape.", "material_binding."});
+      Keys(section, {}, {"visible", "mesh", "material", "material_slot", "material_scope", "afterimage", "additive", "game_skeleton", "label"}, {"shape.", "source_shape.", "material_binding."});
       auto material = values.find("material");
       auto afterimage = values.find("afterimage");
       bool participates = true;
@@ -401,6 +404,7 @@ inline Manifest Read(const std::filesystem::path& root,
           values.count("additive") && KeySwitchEnabled(values.at("additive")),
           values.count("game_skeleton") ? values.at("game_skeleton") : std::string{}, {}}).first->second;
       ReadPartMaterialScope(section, part, sourceSlots, compactAssembly);
+      if (auto lbl = values.find("label"); lbl != values.end()) part.label = lbl->second;
       if(values.count("game_skeleton"))
         Require(Identifier(values.at("game_skeleton")), "invalid Part game_skeleton: " + section.id);
       if(!values.count("mesh")){

@@ -51,6 +51,7 @@ struct AccessoryInstance {
   bool adjustApplied = false;
   struct ShapeSlot { int index = -1; std::string variable; float last = NAN; };
   std::vector<ShapeSlot> shapes;
+  std::shared_ptr<EiemAnimationSamples::Owner> animationOwner;  // keeps source Mod's .effanim active even when source character is off-field
   Ref ownerRoot;
   std::vector<Ref> ownerSkins;
   int layer = -1;
@@ -289,6 +290,7 @@ void DestroyAccessory(AccessoryInstance& inst) noexcept {
   inst.mesh = {};
   inst.ownerSkins.clear();
   inst.ownerRoot = {};
+  inst.animationOwner.reset();
   if (inst.part && inst.part->bundle) inst.part->bundle->retireAfterFrame = RuntimeShapes::lastFrame + 4;
   inst.part.reset();
 }
@@ -420,12 +422,15 @@ std::shared_ptr<AccessoryInstance> MountAccessory(const std::shared_ptr<Accessor
         if (index >= 0) inst->shapes.push_back({index, variable, NAN});
       }
     }
+    if (!inst->shapes.empty() && part->disk && part->disk->catalog) {
+      inst->animationOwner = part->disk->catalog->AcquireAnimationOwner();
+    }
 
     AccessoryDetail::ScanOwner(*inst);
     if (api.setActive) { unsigned char on = 1; void* a[] = {&on}; Call(api.setActive, inst->go.Get(), a); }
-    Log("[EFF-EX-ACCESSORY-MOUNT] part=%s/%s bones=%zu clone=%d poses=%zu shapes=%zu/%zu layer=%d mask=0x%X",
+    Log("[EFF-EX-ACCESSORY-MOUNT] part=%s/%s bones=%zu clone=%d poses=%zu shapes=%zu/%zu animOwner=%d layer=%d mask=0x%X",
         part->package.c_str(), part->part.c_str(), mount.bones.size(), int(inst->ownsMesh), inst->basePoses.size(),
-        inst->shapes.size(), part->shapeControls.size(), inst->layer, inst->renderMask);
+        inst->shapes.size(), part->shapeControls.size(), int(bool(inst->animationOwner)), inst->layer, inst->renderMask);
     return inst;
   } catch (const std::exception& e) {
     error = e.what();
@@ -492,23 +497,35 @@ void UpdateAccessory(AccessoryInstance& inst, const std::array<float, 3>& pos,
   }
 }
 
-void ListAccessoryParts(std::vector<std::string>& out) noexcept {
+void ListAccessoryParts(std::vector<std::string>& out, std::map<std::string, std::string>* labels) noexcept {
   out.clear();
+  if (labels) labels->clear();
   try {
     auto generation = DemandLoadingProbe::CurrentInstalledGeneration();
     if (!generation) return;
     std::set<std::string> seen;
+    std::vector<std::string> labeled, unlabeled;
     for (const auto& [pkgId, author] : generation->authors) {
       if (!author || !author->catalog) continue;
       const auto& manifest = author->catalog->Manifest();
       const auto baseId = AccessoryDetail::BaseModId(pkgId);  // stable across reinstalls
+      const std::string& modTitle = manifest.label.empty() ? baseId : manifest.label;
       for (const auto& [partId, part] : manifest.parts) {
         if (part.mesh.empty() || part.additive) continue;
         auto src = "part:" + baseId + "/" + partId;
-        if (seen.insert(src).second) out.push_back(std::move(src));
-        if (out.size() >= 4096) return;
+        if (!seen.insert(src).second) continue;
+        const bool hasCustomLabel = !part.label.empty() || !manifest.label.empty();
+        if (labels && hasCustomLabel) {
+          (*labels)[src] = modTitle + " / " + (part.label.empty() ? partId : part.label);
+        }
+        (hasCustomLabel ? labeled : unlabeled).push_back(std::move(src));
+        if (labeled.size() + unlabeled.size() >= 4096) break;
       }
+      if (labeled.size() + unlabeled.size() >= 4096) break;
     }
+    out.reserve(labeled.size() + unlabeled.size());
+    for (auto& s : labeled) out.push_back(std::move(s));
+    for (auto& s : unlabeled) out.push_back(std::move(s));
   } catch (...) {}
 }
 

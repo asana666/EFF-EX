@@ -99,6 +99,7 @@ struct Catalog {
   size_t failedCount = 0;
   std::string lastError;
   std::vector<std::string> availableParts;  // "part:<pkg>/<PartId>" of installed Format 3 Mods
+  std::map<std::string, std::string> availablePartLabels;  // optional display name (e.g. Chinese Mod/Part label)
 };
 
 inline Config LoadConfigFile(const std::filesystem::path& path) {

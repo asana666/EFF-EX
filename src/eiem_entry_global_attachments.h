@@ -515,8 +515,13 @@ void ScanCatalog(bool manual = true) noexcept {
     cat->pendingCount = pending;
     cat->failedCount = failed;
     cat->lastError = lastRuntimeError;
-    if (manual) RuntimeStage::ListAccessoryParts(cat->availableParts);
-    else if (auto prev = RuntimeControls::panel.globalAttachments.ReadCatalog()) cat->availableParts = prev->availableParts;
+    auto prev = RuntimeControls::panel.globalAttachments.ReadCatalog();
+    if (manual || !prev || prev->availableParts.empty()) {
+      RuntimeStage::ListAccessoryParts(cat->availableParts, &cat->availablePartLabels);
+    } else {
+      cat->availableParts = prev->availableParts;
+      cat->availablePartLabels = prev->availablePartLabels;
+    }
 
     if (manual || settings.DetailedDiagnostics()) {
       Log("[GLOBAL-ATTACH-SCAN] chars=%zu liveMounted=%zu pending=%zu failed=%zu",

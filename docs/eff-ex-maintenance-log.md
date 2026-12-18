@@ -2,7 +2,7 @@
 
 > **用途**：記錄 EFF-EX 每次同步上游與修正時做了什麼、目前狀態、還沒做完的事。之後接手時（不論人或 AI）先讀這份，不需要重新翻對話。
 > 每次有新動作就更新「目前狀態」和「待辦」，並在「時間軸」最上面加一筆。
-> 最後更新：2026-12-18 13:00（台北時間）
+> 最後更新：2026-12-18 18:25（台北時間）
 
 ## 目前狀態（2026-12-18）
 
@@ -41,6 +41,22 @@
   - 合成後釋放快取，省 RAM。
 
 ## 時間軸（新的在上）
+
+### 2026-12-18 18:25 — 獨立玩具配件包拆出＋掛件頁支援中文部件名稱與搜尋
+
+- **獨立配件包**：從伊馮 Mod 切出獨立 `type=logic`（`script_version=3`）配件包 `EFF_Universal_Toys`（含 19 個玩具／翅膀部件、重簽 11 個網格 CAB 零衝突、10 份材質、19 張貼圖、4 支 `.effanim` 與獨立速度滑桿），部署至遊戲 `plugin\mods\EFF_Universal_Toys`。
+- **EFF-EX 中文選單支援**：
+  - `src/eiem_runtime_author_manifest.h`：`[Mod]` 與 `[Part*]` 新增可選 `label=` 欄位。
+  - `src/eiem_global_attachments.h` / `src/entry_stage_api.h` / `src/eiem_entry_accessory_parts.h` / `src/eiem_entry_global_attachments.h`：`Catalog` 新增 `availablePartLabels`，有中文 `label` 的部件自動排在清單最上方，且開啟面板首次掃描自動載入部件清單。
+  - `src/eiem_control_panel_win32.h`：「從 Mod 部件掛載」清單直接顯示中文名、支援中英文混合篩選、滑鼠懸停顯示原始 `part:` ID，按 `+` 加入時自動把中文部件名寫入規則 `label`。
+
+### 2026-12-18 18:05 — 修正：跨角色掛載的玩具動畫只在伊馮在場時才會動
+
+- **原因**：`EiemDemandAuthorResources::Catalog` 對非 `functional` Mod（角色 Mod，如 `yvonne_succubus_remiel`）會幫所有 `.effanim` 掛上 `animationActivity_`（`EiemAnimationSamples::Activity`）。`EiemAnimationSamples::Source::Active()` 要求 `activity->owners != 0`；否則 `EiemShapeAnimation::Player::Advance()`（`eiem_shape_animation_player.h` L1052）會直接跳過步進，並在 `Evaluate()`（L901）清掉 `output` 裡的 `$shape_*` 變數。先前實作以為 `autoplay=1` 會無條件跑，沒持有 `EiemAnimationSamples::Owner`，導致伊馮離場後 `owners` 歸零、其他角色身上的玩具立刻定格。
+- **修正**（`src/eiem_entry_accessory_parts.h`）：
+  - `AccessoryInstance` 新增 `std::shared_ptr<EiemAnimationSamples::Owner> animationOwner`。
+  - `MountAccessory()` 在 `!inst->shapes.empty() && part->disk && part->disk->catalog` 時呼叫 `part->disk->catalog->AcquireAnimationOwner()`，並在 `[EFF-EX-ACCESSORY-MOUNT]` 記下 `animOwner=1`。
+  - `DestroyAccessory()` 釋放 `inst.animationOwner.reset()`，確保無任何角色掛載該配件時仍能按需卸載樣本不浪費 CPU。
 
 ### 2026-12-18 13:00 — 第一次實測：李芷妍加了玩具規則，但完全沒有掛上
 

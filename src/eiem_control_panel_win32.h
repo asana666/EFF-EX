@@ -4673,7 +4673,7 @@ class Window {
         u8"部件绑定到目标角色自己的骨骼并沿用 Mod 的形态键动画；位置=身体空间偏移(米)，旋转/缩放以部件中心为轴；骨骼栏位不使用。",
         "Binds to the target's own bones and keeps the Mod's shape-key animation; Pos = body-space offset (m), Rot/Scale pivot on the part centre; Bone is unused."));
       ImGui::SetNextItemWidth(-128);
-      ImGui::InputTextWithHint("##part-filter",Localized(u8"筛选: 包名或部件名","Filter: package or part"),attachPartFilter,sizeof(attachPartFilter));
+      ImGui::InputTextWithHint("##part-filter",Localized(u8"筛选: 中文名 / 包名 / 部件名","Filter: label, package, or part"),attachPartFilter,sizeof(attachPartFilter));
       ImGui::SameLine();
       if(ImGui::Button(Localized(u8"刷新部件","Refresh Parts")))store.globalAttachments.RequestScan();
       if(!catalog||catalog->availableParts.empty()){
@@ -4681,9 +4681,13 @@ class Window {
       }else{
         std::string filterLow=EiemGlobalMaterials::LowerAscii(EiemGlobalMaterials::TrimLine(attachPartFilter));
         int shown=0,hidden=0;
-        if(ImGui::BeginChild("##part-list",{0,180},true)){
+        if(ImGui::BeginChild("##part-list",{0,210},true)){
           for(const auto& src:catalog->availableParts){
-            if(!filterLow.empty()&&EiemGlobalMaterials::LowerAscii(src).find(filterLow)==std::string::npos)continue;
+            auto lblIt=catalog->availablePartLabels.find(src);
+            const std::string display=(lblIt!=catalog->availablePartLabels.end()&&!lblIt->second.empty())?lblIt->second:src.substr(5);
+            if(!filterLow.empty()&&
+               EiemGlobalMaterials::LowerAscii(src).find(filterLow)==std::string::npos&&
+               EiemGlobalMaterials::LowerAscii(display).find(filterLow)==std::string::npos)continue;
             if(shown>=80){++hidden;continue;}
             ImGui::PushID(src.c_str());
             if(ImGui::SmallButton("+")){
@@ -4691,13 +4695,18 @@ class Window {
               r.enabled=true;
               r.bonePath="**/Bip001_Pelvis";
               r.source=src;
+              if(lblIt!=catalog->availablePartLabels.end()&&!lblIt->second.empty()){
+                const auto sep=lblIt->second.find(" / ");
+                r.label=(sep!=std::string::npos&&sep+3<lblIt->second.size())?lblIt->second.substr(sep+3):lblIt->second;
+              }
               workProf.rules.push_back(std::move(r));
               changed=true;
               attachNotice=Localized(u8"已加入部件配饰","Added part accessory");
               attachNoticeUntil=GetTickCount64()+2000;
             }
             ImGui::SameLine();
-            ImGui::TextUnformatted(src.c_str()+5);
+            ImGui::TextUnformatted(display.c_str());
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",src.c_str());
             ImGui::PopID();
             ++shown;
           }

@@ -143,6 +143,7 @@ std::shared_ptr<AccessoryPart> RequestAccessoryPart(const std::string& package, 
 int PollAccessoryPart(AccessoryPart& part) noexcept;  // 1 ready, 0 pending, -1 failed
 const std::vector<std::string>& AccessoryBones(const AccessoryPart& part) noexcept;
 std::string AccessoryError(const AccessoryPart& part);
+std::string AccessoryStage(const AccessoryPart& part);  // "mesh-disk", "mesh-bundle", "mesh-asset", "material", "ready"
 uint64_t AccessoryGeneration(const AccessoryPart& part) noexcept;
 std::shared_ptr<AccessoryInstance> MountAccessory(const std::shared_ptr<AccessoryPart>& part,
                                                   const AccessoryMount& mount, std::string& error) noexcept;

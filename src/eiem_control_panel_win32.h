@@ -4606,6 +4606,12 @@ class Window {
     if(!attachNotice.empty()&&GetTickCount64()<attachNoticeUntil){
       ImGui::TextColored({0.45f,0.92f,0.62f,1.f},"%s",attachNotice.c_str());
     }
+    if(!attachCfg.masterEnabled){
+      bool anyRules=attachCfg.global.HasAnyActive();
+      for(const auto& [cid,prof]:attachCfg.perChar)anyRules=anyRules||prof.HasAnyActive();
+      if(anyRules)ImGui::TextColored({1.f,0.72f,0.30f,1.f},"%s",Localized(
+        u8"「启用跨体型挂饰」未勾选：下面的挂饰都不会生效","\"Enable Global Attachments\" is off: none of the rules below will mount"));
+    }
     ImGui::Separator();
 
     EiemGlobalAttachments::Profile workProf;

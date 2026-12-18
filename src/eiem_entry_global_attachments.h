@@ -115,6 +115,8 @@ std::map<std::string, GamePrefabCache> gamePrefabs;
 struct PartLoadEntry {
   std::shared_ptr<RuntimeStage::AccessoryPart> load;
   ULONGLONG retryAt = 0;
+  ULONGLONG requestedAt = 0;
+  bool waitLogged = false;
   std::string error;
 };
 std::map<std::string, PartLoadEntry> partLoads;
@@ -124,6 +126,7 @@ uint64_t lastStudioRev = 0;
 uint64_t lastIniRev = 0;
 uint64_t catalogGeneration = 0;
 bool lastHidden = false;
+bool rulesMatchLogged = false;  // one [GLOBAL-ATTACH-MATCH] line per rule rebuild
 std::vector<EffectiveRule> activeRules;
 
 void ApplyLocalTrs(void* go, Mounted& m,
@@ -211,6 +214,8 @@ std::shared_ptr<RuntimeStage::AccessoryPart> EnsurePartLoad(const std::string& s
       return {};
     }
     e.load = RuntimeStage::RequestAccessoryPart(rest.substr(0, slash), rest.substr(slash + 1));
+    e.requestedAt = nowTick;
+    e.waitLogged = false;
   }
   return e.load;
 }
@@ -259,13 +264,22 @@ void MountPartSource(Mounted& m, const EffectiveRule& rule, void* rootPtr,
     auto load = EnsurePartLoad(rule.source, nowTick);
     if (!load) return;
     const int state = RuntimeStage::PollAccessoryPart(*load);
-    if (state == 0) return;
+    if (state == 0) {
+      auto& e = partLoads[rule.source];
+      if (!e.waitLogged && e.requestedAt && nowTick - e.requestedAt > 8000) {
+        e.waitLogged = true;
+        Log("[GLOBAL-ATTACH-WAIT] part=%s stage=%s waitedMs=%llu", rule.source.c_str(),
+            RuntimeStage::AccessoryStage(*load).c_str(), (unsigned long long)(nowTick - e.requestedAt));
+      }
+      return;
+    }
     if (state < 0) {
       auto& e = partLoads[rule.source];
       e.error = RuntimeStage::AccessoryError(*load);
       e.retryAt = nowTick + 10000;
       e.load.reset();
       lastRuntimeError = rule.source + ": " + e.error;
+      changed = true;  // republish the catalog so the panel shows the failure
       Log("[GLOBAL-ATTACH-GAP] part=%s reason=%s retryInMs=10000", rule.source.c_str(), e.error.c_str());
       return;
     }
@@ -293,6 +307,7 @@ void MountPartSource(Mounted& m, const EffectiveRule& rule, void* rootPtr,
     m.nextRespawnAt = nowTick + 800;
     if (!m.accessory) {
       m.failed = true;
+      changed = true;
       lastRuntimeError = rule.source + ": " + error;
       Log("[GLOBAL-ATTACH-GAP] partMount=%s char=%s reason=%s", rule.source.c_str(), rig.character.c_str(), error.c_str());
       return;
@@ -440,6 +455,20 @@ void RebuildEffectiveRules() {
       if (!cid.empty()) appendProf(cid, prof);
     }
   }
+  {
+    size_t parts = 0, perCharRules = 0;
+    std::string chars;
+    for (const auto& r : activeRules) {
+      if (IsPartSource(r.source)) ++parts;
+      if (!r.character.empty()) { ++perCharRules; if (chars.find(r.character) == std::string::npos) chars += r.character + ","; }
+    }
+    size_t configured = cachedConfig.global.rules.size();
+    for (const auto& [cid, prof] : cachedConfig.perChar) configured += prof.rules.size();
+    Log("[GLOBAL-ATTACH-RULES] master=%d hidden=%d configured=%zu ini=%zu active=%zu parts=%zu perChar=%zu chars=[%s]",
+        int(cachedConfig.masterEnabled), int(lastHidden), configured, RuntimeControls::boneAttachRules.size(),
+        activeRules.size(), parts, perCharRules, chars.c_str());
+    rulesMatchLogged = false;
+  }
   // Drop shared "part:" loads (Mesh bundle + Material lease) that no rule references any more.
   for (auto it = partLoads.begin(); it != partLoads.end();) {
     const bool used = std::any_of(activeRules.begin(), activeRules.end(),
@@ -548,6 +577,23 @@ void Frame() noexcept {
     const ULONGLONG nowTick = GetTickCount64();
     std::set<Native::Generation*> stepped;
     bool mountedStateChanged = false;
+
+    if (!rulesMatchLogged) {
+      rulesMatchLogged = true;
+      std::string rigChars;
+      size_t matchedRules = 0;
+      for (const auto& [rootPtr, rig] : RuntimeBodySculpt::rigs) {
+        rigChars += rig.character + (rig.isPreview ? "(ui)," : ",");
+      }
+      for (const auto& r : activeRules) {
+        bool any = false;
+        for (const auto& [rootPtr, rig] : RuntimeBodySculpt::rigs)
+          if (Alive(rootPtr) && !rig.nodes.empty() && (r.character.empty() || r.character == rig.character)) { any = true; break; }
+        if (any) ++matchedRules;
+        else Log("[GLOBAL-ATTACH-MATCH] rule=%s char=%s source=%s liveCharacter=0", r.key.c_str(), r.character.c_str(), r.source.c_str());
+      }
+      Log("[GLOBAL-ATTACH-MATCH] rules=%zu matched=%zu rigs=[%s]", activeRules.size(), matchedRules, rigChars.c_str());
+    }
 
     for (const auto& [rootPtr, rig] : RuntimeBodySculpt::rigs) {
       if (!Alive(rootPtr) || rig.nodes.empty()) continue;

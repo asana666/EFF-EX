@@ -30,6 +30,7 @@ struct AccessoryMount {
 
 struct AccessoryPart {
   std::string package, part, materialId, error;
+  std::string stage = "request";  // what the load is waiting for (diagnostics)
   uint64_t generation = 0;
   bool failed = false;
   std::shared_ptr<AuthorPartMeshLoad> disk;
@@ -100,6 +101,15 @@ namespace AccessoryDetail {
 inline bool Finite3(const std::array<float, 3>& v) {
   return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
 }
+// Format 3 Mods can be installed as "<id>_INSTANCE_<hex digest>"; rules may name either form.
+inline std::string BaseModId(const std::string& id) {
+  const auto at = id.find("_INSTANCE_");
+  if (at == std::string::npos || at == 0) return id;
+  const auto tail = id.substr(at + 10);
+  if (tail.size() < 16 || !std::all_of(tail.begin(), tail.end(), [](unsigned char c) { return std::isxdigit(c) != 0; }))
+    return id;
+  return id.substr(0, at);
+}
 inline std::string LowerAscii(std::string s) {
   for (auto& ch : s) if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
   return s;
@@ -165,8 +175,13 @@ std::shared_ptr<AccessoryPart> RequestAccessoryPart(const std::string& package, 
     Require(bool(generation), "Mod generation not installed yet");
     r->generation = generation->serial;
     auto authorIt = generation->authors.find(package);
+    if (authorIt == generation->authors.end()) {
+      for (auto it = generation->authors.begin(); it != generation->authors.end(); ++it)
+        if (AccessoryDetail::BaseModId(it->first) == package) { authorIt = it; break; }
+    }
     Require(authorIt != generation->authors.end() && authorIt->second && authorIt->second->catalog,
             "Mod not loaded (or not Format 3): " + package);
+    r->package = authorIt->first;  // installed (possibly _INSTANCE_) id: controls, variables, materials
     auto catalogPtr = authorIt->second->catalog;
     const auto& manifest = catalogPtr->Manifest();
     auto partIt = manifest.parts.find(part);
@@ -175,7 +190,7 @@ std::shared_ptr<AccessoryPart> RequestAccessoryPart(const std::string& package, 
     r->materialId = partIt->second.material;
     if (const auto graph = RuntimeControls::controlGraph) {
       for (const auto& pkg : *graph) {
-        if (pkg.id != package) continue;
+        if (pkg.id != r->package) continue;
         if (auto p = pkg.parts.find(part); p != pkg.parts.end()) r->shapeControls = p->second.shapes;
         break;
       }
@@ -191,11 +206,11 @@ std::shared_ptr<AccessoryPart> RequestAccessoryPart(const std::string& package, 
     SetEvent(queueEvent);
     if (!r->materialId.empty()) {
       Require(RuntimeShapes::requestSwitchMaterial != nullptr, "accessory Part material loader unavailable");
-      r->material = RuntimeShapes::requestSwitchMaterial(nullptr, package, r->materialId, false, false);
+      r->material = RuntimeShapes::requestSwitchMaterial(nullptr, r->package, r->materialId, false, false);
       Require(bool(r->material.ptr), "accessory Part material request failed: " + r->materialId);
     }
     Log("[EFF-EX-ACCESSORY-REQUEST] part=%s/%s material=%s shapes=%zu",
-        package.c_str(), part.c_str(), r->materialId.c_str(), r->shapeControls.size());
+        r->package.c_str(), part.c_str(), r->materialId.c_str(), r->shapeControls.size());
   } catch (const std::exception& e) {
     r->failed = true;
     r->error = e.what();
@@ -206,10 +221,12 @@ std::shared_ptr<AccessoryPart> RequestAccessoryPart(const std::string& package, 
 int PollAccessoryPart(AccessoryPart& r) noexcept {
   if (r.failed) return -1;
   try {
+    r.stage = "mesh-disk";
     if (!r.disk || !r.disk->ready.load(std::memory_order_acquire)) return 0;
     Require(r.disk->error.empty(), r.disk->error);
     Require(bool(r.disk->mesh), "accessory Part Mesh absent: " + r.part);
     const auto& mesh = *r.disk->mesh;
+    r.stage = "mesh-bundle";
     if (!r.bundle) {
       r.bundle = RequestAuthorMemoryBundle("eff-mesh:" + mesh.native.first, mesh.declaration.hash, mesh.input);
       if (!r.bundle) return 0;  // an older copy of the same CAB is still unloading
@@ -222,12 +239,14 @@ int PollAccessoryPart(AccessoryPart& r) noexcept {
     const auto& asset = r.bundle->assets.at(r.assetPath);
     Require(asset.error.empty(), asset.error);
     bool ready = Alive(asset.object.Get());
+    r.stage = !r.bundle->bundle.Get() ? "mesh-bundle" : (ready ? "material" : "mesh-asset");
     if (r.material.ptr) {
       const auto status = r.material.ptr->status;
       Require(status != RuntimeShapes::SwitchMaterial::Failed, "accessory Part material load failed: " + r.materialId);
       if (status != RuntimeShapes::SwitchMaterial::Ready) ready = false;
       else Require(Alive(r.material.ptr->object.Get()), "accessory Part material was destroyed: " + r.materialId);
     }
+    if (ready) r.stage = "ready";
     return ready ? 1 : 0;
   } catch (const std::exception& e) {
     r.failed = true;
@@ -240,6 +259,7 @@ int PollAccessoryPart(AccessoryPart& r) noexcept {
 
 const std::vector<std::string>& AccessoryBones(const AccessoryPart& part) noexcept { return part.bones; }
 std::string AccessoryError(const AccessoryPart& part) { return part.error; }
+std::string AccessoryStage(const AccessoryPart& part) { return part.stage; }
 uint64_t AccessoryGeneration(const AccessoryPart& part) noexcept { return part.generation; }
 
 void DestroyAccessory(AccessoryInstance& inst) noexcept {
@@ -477,12 +497,15 @@ void ListAccessoryParts(std::vector<std::string>& out) noexcept {
   try {
     auto generation = DemandLoadingProbe::CurrentInstalledGeneration();
     if (!generation) return;
+    std::set<std::string> seen;
     for (const auto& [pkgId, author] : generation->authors) {
       if (!author || !author->catalog) continue;
       const auto& manifest = author->catalog->Manifest();
+      const auto baseId = AccessoryDetail::BaseModId(pkgId);  // stable across reinstalls
       for (const auto& [partId, part] : manifest.parts) {
         if (part.mesh.empty() || part.additive) continue;
-        out.push_back("part:" + pkgId + "/" + partId);
+        auto src = "part:" + baseId + "/" + partId;
+        if (seen.insert(src).second) out.push_back(std::move(src));
         if (out.size() >= 4096) return;
       }
     }

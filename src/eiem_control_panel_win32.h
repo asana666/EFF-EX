@@ -129,6 +129,7 @@ class Window {
   std::string globalScanNotice;
   int quickAttachBoneIdx=0;
   char newGamePrefabPath[256]={};
+  char attachPartFilter[96]={};  // EFF-EX: Mod Part accessory picker filter
   float fontSize=17.f,appliedFontSize=0.f;
   int savedAudioMixMode=1;
   double savedAudioMaxDist=20.0;
@@ -4639,13 +4640,13 @@ class Window {
 
     ImGui::SetNextItemWidth(-128);
     ImGui::InputTextWithHint("##game-prefab-add",
-      Localized(u8"手动汇入: mod:<pkg>/<eff> 或 game:assets/.../*.prefab","Manual import: mod:<pkg>/<eff> or game:assets/.../*.prefab"),
+      Localized(u8"手动汇入: mod:<pkg>/<eff> · game:assets/.../*.prefab · part:<pkg>/<Part>","Manual import: mod:<pkg>/<eff> · game:assets/.../*.prefab · part:<pkg>/<Part>"),
       newGamePrefabPath,sizeof(newGamePrefabPath));
     ImGui::SameLine();
     if(ImGui::Button(Localized(u8"+ 手动汇入","+ Import"))){
       std::string src=EiemGlobalMaterials::TrimLine(newGamePrefabPath);
-      if(!EiemGlobalAttachments::IsValidGamePrefabSource(src)&&!EiemGlobalAttachments::IsValidModEffectSource(src)){
-        attachNotice=Localized(u8"路径无效：需为 mod:<pkg>/<eff> 或 game:assets/.../*.prefab","Invalid path: use mod:<pkg>/<eff> or game:assets/.../*.prefab");
+      if(!EiemGlobalAttachments::IsValidSource(src)){
+        attachNotice=Localized(u8"路径无效：需为 mod:<pkg>/<eff>、game:assets/.../*.prefab 或 part:<pkg>/<Part>","Invalid path: use mod:<pkg>/<eff>, game:assets/.../*.prefab or part:<pkg>/<Part>");
         attachNoticeUntil=GetTickCount64()+3000;
       }else{
         EiemGlobalAttachments::AttachRule r;
@@ -4660,6 +4661,46 @@ class Window {
       }
     }
 
+    // EFF-EX: skinned Mod Parts (toys / accessories) bound to the target body's own bones.
+    if(ImGui::CollapsingHeader(Localized(u8"从 Mod 部件挂载 (蒙皮配饰)","Mount a Mod Part (skinned accessory)"))){
+      ImGui::TextDisabled("%s",Localized(
+        u8"部件绑定到目标角色自己的骨骼并沿用 Mod 的形态键动画；位置=身体空间偏移(米)，旋转/缩放以部件中心为轴；骨骼栏位不使用。",
+        "Binds to the target's own bones and keeps the Mod's shape-key animation; Pos = body-space offset (m), Rot/Scale pivot on the part centre; Bone is unused."));
+      ImGui::SetNextItemWidth(-128);
+      ImGui::InputTextWithHint("##part-filter",Localized(u8"筛选: 包名或部件名","Filter: package or part"),attachPartFilter,sizeof(attachPartFilter));
+      ImGui::SameLine();
+      if(ImGui::Button(Localized(u8"刷新部件","Refresh Parts")))store.globalAttachments.RequestScan();
+      if(!catalog||catalog->availableParts.empty()){
+        ImGui::TextDisabled("%s",Localized(u8"(没有已加载的 Format 3 部件；按「刷新部件」)","(no loaded Format 3 parts; press Refresh Parts)"));
+      }else{
+        std::string filterLow=EiemGlobalMaterials::LowerAscii(EiemGlobalMaterials::TrimLine(attachPartFilter));
+        int shown=0,hidden=0;
+        if(ImGui::BeginChild("##part-list",{0,180},true)){
+          for(const auto& src:catalog->availableParts){
+            if(!filterLow.empty()&&EiemGlobalMaterials::LowerAscii(src).find(filterLow)==std::string::npos)continue;
+            if(shown>=80){++hidden;continue;}
+            ImGui::PushID(src.c_str());
+            if(ImGui::SmallButton("+")){
+              EiemGlobalAttachments::AttachRule r;
+              r.enabled=true;
+              r.bonePath="**/Bip001_Pelvis";
+              r.source=src;
+              workProf.rules.push_back(std::move(r));
+              changed=true;
+              attachNotice=Localized(u8"已加入部件配饰","Added part accessory");
+              attachNoticeUntil=GetTickCount64()+2000;
+            }
+            ImGui::SameLine();
+            ImGui::TextUnformatted(src.c_str()+5);
+            ImGui::PopID();
+            ++shown;
+          }
+          if(hidden>0)ImGui::TextDisabled(Localized(u8"… 另有 %d 项，请输入筛选","… %d more, type a filter"),hidden);
+        }
+        ImGui::EndChild();
+      }
+    }
+
     ImGui::SeparatorText(Localized(u8"已汇入的骨骼挂饰","Imported Bone Attachments"));
     int removeIdx=-1;
     for(int i=0;i<int(workProf.rules.size());++i){
@@ -4667,7 +4708,8 @@ class Window {
       ImGui::PushID(i);
       if(ImGui::Checkbox("##en",&r.enabled))changed=true;
       ImGui::SameLine();
-      const bool validSrc=EiemGlobalAttachments::IsValidGamePrefabSource(r.source)||EiemGlobalAttachments::IsValidModEffectSource(r.source);
+      const bool validSrc=EiemGlobalAttachments::IsValidSource(r.source);
+      const bool partSrc=EiemGlobalAttachments::IsValidModPartSource(r.source);
       if(!validSrc){
         ImGui::TextColored({1.f,0.45f,0.45f,1.f},Localized(u8"[无效路径] %s","[Invalid] %s"),r.label.empty()?r.source.c_str():r.label.c_str());
       }else{
@@ -4684,7 +4726,9 @@ class Window {
       strncpy_s(sBuf,r.source.c_str(),sizeof(sBuf)-1);
       if(ImGui::InputText(Localized(u8"骨骼","Bone"),bBuf,sizeof(bBuf))){r.bonePath=bBuf;changed=true;}
       if(ImGui::InputText(Localized(u8"来源","Source"),sBuf,sizeof(sBuf))){r.source=sBuf;changed=true;}
-      if(ImGui::DragFloat3(Localized(u8"位置 XYZ","Pos XYZ"),r.position.data(),0.005f,-5.f,5.f,"%.3f"))changed=true;
+      if(partSrc)ImGui::TextDisabled("%s",Localized(u8"部件配饰：位置为身体空间(X左右/Y上下/Z前后)，旋转缩放以部件中心为轴",
+                                                   "Part accessory: Pos in body space (X side / Y up / Z forward), Rot/Scale about the part centre"));
+      if(ImGui::DragFloat3(Localized(u8"位置 XYZ","Pos XYZ"),r.position.data(),partSrc?0.001f:0.005f,-5.f,5.f,"%.3f"))changed=true;
       if(ImGui::DragFloat3(Localized(u8"旋转 XYZ (°)","Rot XYZ (°)"),r.rotation.data(),0.5f,-180.f,180.f,"%.1f"))changed=true;
       if(ImGui::Checkbox(Localized(u8"等比缩放","Uniform"),&r.uniformScale))changed=true;
       ImGui::SameLine();

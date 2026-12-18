@@ -12,6 +12,10 @@ namespace Native = EffectDebug;
 // Cross-body / Global & Per-Character Bone Attachment runtime (manual import only):
 // - Mounts user-imported "mod:<pkg>/<eff>" OR "game:assets/.../*.prefab" onto any matched
 //   bone (e.g. **/Bip001_Head, **/Bip001_Pelvis, **/Bip001_L_Hand, etc.).
+// - EFF-EX: "part:<pkg>/<PartId>" mounts a Mod's skinned [Part] (Mesh + Material + shape.*
+//   animation) onto the character's OWN bones (RuntimeStage accessory parts, TU8). For these the
+//   rule bone is ignored and pos/rot/scale are a body-space adjustment baked into per-character
+//   bindposes (pivot = part centre), so a per-character profile fits each body.
 // - Real-time local Position / Euler Rotation / Scale editing without re-instantiating!
 // - Neutralizes UnityEngine.Collider on cloned game prefabs to prevent self-collision.
 // - Works across open world, operator preview UI (auto layer follow + UI particle flags),
@@ -41,6 +45,9 @@ struct Mounted {
   // For "mod:" sources
   std::shared_ptr<Native::Generation> modGen;
   std::shared_ptr<Native::Instance> modInst;
+  // For "part:" sources (EFF-EX accessory parts, owned by TU8)
+  std::shared_ptr<RuntimeStage::AccessoryInstance> accessory;
+  uint64_t partGeneration = 0;
   // For "game:" sources
   Ref gameClone;
   std::vector<Ref> gameLayerObjs;
@@ -104,6 +111,13 @@ std::string lastRuntimeError;
 using MountKey = std::tuple<std::string, uintptr_t, uintptr_t>;
 std::map<MountKey, Mounted> mounted;
 std::map<std::string, GamePrefabCache> gamePrefabs;
+// "part:" sources: one shared load per source (Mesh bundle + Material lease), retried after failures.
+struct PartLoadEntry {
+  std::shared_ptr<RuntimeStage::AccessoryPart> load;
+  ULONGLONG retryAt = 0;
+  std::string error;
+};
+std::map<std::string, PartLoadEntry> partLoads;
 
 EiemGlobalAttachments::Config cachedConfig;
 uint64_t lastStudioRev = 0;
@@ -138,6 +152,10 @@ void ApplyLocalTrs(void* go, Mounted& m,
 
 void RetireMounted(Mounted& m) noexcept {
   try {
+    if (m.accessory) {
+      RuntimeStage::DestroyAccessory(*m.accessory);
+      m.accessory.reset();
+    }
     if (m.modInst) {
       --m.modInst->generation->externalPins;
       Native::Retire(m.modInst);
@@ -173,6 +191,118 @@ void RetireMounted(Mounted& m) noexcept {
 void RetireAll() noexcept {
   for (auto& [k, m] : mounted) RetireMounted(m);
   mounted.clear();
+  partLoads.clear();
+}
+
+bool IsPartSource(const std::string& source) noexcept { return source.rfind("part:", 0) == 0; }
+
+// Shared Part load for a "part:<pkg>/<PartId>" source; nullptr while a failed load waits to retry.
+std::shared_ptr<RuntimeStage::AccessoryPart> EnsurePartLoad(const std::string& source, ULONGLONG nowTick) {
+  auto& e = partLoads[source];
+  const uint64_t serial = DemandLoadingProbe::CurrentInstalledGenerationSerial();
+  if (e.load && RuntimeStage::AccessoryGeneration(*e.load) != serial) e.load.reset();  // F10 reload
+  if (!e.load) {
+    if (e.retryAt && nowTick < e.retryAt) return {};
+    const auto rest = source.substr(5);
+    const auto slash = rest.find('/');
+    if (slash == rest.npos || slash == 0 || slash + 1 >= rest.size()) {
+      e.error = "invalid part source (use part:<pkg>/<PartId>)";
+      e.retryAt = nowTick + 30000;
+      return {};
+    }
+    e.load = RuntimeStage::RequestAccessoryPart(rest.substr(0, slash), rest.substr(slash + 1));
+  }
+  return e.load;
+}
+
+// Target-character bone for one Mesh bone path: full suffix, then leaf, then nearest ancestor.
+void* ResolveRigBone(const RuntimeBodySculpt::CachedRig& rig, const std::string& path, bool& exact) {
+  exact = false;
+  auto pick = [&](const std::string& selector) -> void* {
+    auto idx = RuntimeBodySculpt::MatchSelector(rig, selector);
+    size_t best = size_t(-1);
+    for (size_t i : idx) {
+      if (!Alive(rig.nodes[i].transform.Get())) continue;
+      if (best == size_t(-1) || rig.nodes[i].relPath.size() < rig.nodes[best].relPath.size()) best = i;
+    }
+    return best == size_t(-1) ? nullptr : rig.nodes[best].transform.Get();
+  };
+  if (path.empty()) return nullptr;
+  if (void* t = pick("**/" + path)) { exact = true; return t; }
+  std::string cur = path;
+  for (;;) {
+    const auto slash = cur.find_last_of('/');
+    const auto leaf = slash == cur.npos ? cur : cur.substr(slash + 1);
+    if (!leaf.empty()) {
+      if (void* t = pick("**/" + leaf)) { exact = (cur == path); return t; }
+    }
+    if (slash == cur.npos || slash == 0) break;
+    cur.resize(slash);
+  }
+  return nullptr;
+}
+
+void* RigNode(const RuntimeBodySculpt::CachedRig& rig, size_t idx) {
+  return idx < rig.nodes.size() && Alive(rig.nodes[idx].transform.Get()) ? rig.nodes[idx].transform.Get() : nullptr;
+}
+
+void MountPartSource(Mounted& m, const EffectiveRule& rule, void* rootPtr,
+                     const RuntimeBodySculpt::CachedRig& rig, ULONGLONG nowTick, bool& changed) {
+  const uint64_t serial = DemandLoadingProbe::CurrentInstalledGenerationSerial();
+  if (m.accessory && (!RuntimeStage::AccessoryAlive(*m.accessory) || m.partGeneration != serial)) {
+    RuntimeStage::DestroyAccessory(*m.accessory);
+    m.accessory.reset();
+    changed = true;
+  }
+  if (!m.accessory) {
+    if (m.everSpawned && nowTick < m.nextRespawnAt) return;
+    auto load = EnsurePartLoad(rule.source, nowTick);
+    if (!load) return;
+    const int state = RuntimeStage::PollAccessoryPart(*load);
+    if (state == 0) return;
+    if (state < 0) {
+      auto& e = partLoads[rule.source];
+      e.error = RuntimeStage::AccessoryError(*load);
+      e.retryAt = nowTick + 10000;
+      e.load.reset();
+      lastRuntimeError = rule.source + ": " + e.error;
+      Log("[GLOBAL-ATTACH-GAP] part=%s reason=%s retryInMs=10000", rule.source.c_str(), e.error.c_str());
+      return;
+    }
+    RuntimeStage::AccessoryMount mount;
+    mount.parent = rig.rootTransform.Get();
+    mount.ownerRoot = rootPtr;
+    mount.name = "EFF_Accessory_" + rule.source.substr(rule.source.find('/') + 1);
+    size_t matched = 0;
+    for (const auto& bp : RuntimeStage::AccessoryBones(*load)) {
+      bool exact = false;
+      void* t = ResolveRigBone(rig, bp, exact);
+      if (exact) ++matched;
+      if (!t) t = RigNode(rig, rig.pelvisIdx);
+      if (!t) t = RigNode(rig, rig.bipRootIdx);
+      mount.bones.push_back(t);
+    }
+    mount.rootBone = RigNode(rig, rig.rootScaleIdx);
+    if (!mount.rootBone) mount.rootBone = RigNode(rig, rig.bipRootIdx);
+    if (!mount.rootBone) mount.rootBone = rig.rootTransform.Get();
+    for (auto& b : mount.bones) if (!b) b = mount.rootBone;
+    if (!Alive(mount.parent)) mount.parent = mount.rootBone;
+    std::string error;
+    m.accessory = RuntimeStage::MountAccessory(load, mount, error);
+    m.everSpawned = true;
+    m.nextRespawnAt = nowTick + 800;
+    if (!m.accessory) {
+      m.failed = true;
+      lastRuntimeError = rule.source + ": " + error;
+      Log("[GLOBAL-ATTACH-GAP] partMount=%s char=%s reason=%s", rule.source.c_str(), rig.character.c_str(), error.c_str());
+      return;
+    }
+    m.partGeneration = RuntimeStage::AccessoryGeneration(*load);
+    changed = true;
+    Log("[GLOBAL-ATTACH-MOUNT] source=%s char=%s bones=%zu matched=%zu preview=%d",
+        rule.source.c_str(), rig.character.c_str(), mount.bones.size(), matched, int(rig.isPreview));
+  }
+  RuntimeStage::UpdateAccessory(*m.accessory, rule.position, rule.rotation, rule.scale);
 }
 
 void OwnerReleasing(void* root) noexcept {
@@ -293,6 +423,7 @@ void RebuildEffectiveRules() {
   for (const auto& r : RuntimeControls::boneAttachRules) {
     for (const auto& bp : r.bonePaths) {
       activeRules.push_back({"ini:" + r.id + "#" + std::to_string(seq++), r.character, bp, r.source, r.position, r.rotation, r.scale});
+      if (IsPartSource(r.source)) break;  // skinned parts bind their own bones: one mount per rule
     }
   }
   if (cachedConfig.masterEnabled) {
@@ -308,6 +439,12 @@ void RebuildEffectiveRules() {
     for (const auto& [cid, prof] : cachedConfig.perChar) {
       if (!cid.empty()) appendProf(cid, prof);
     }
+  }
+  // Drop shared "part:" loads (Mesh bundle + Material lease) that no rule references any more.
+  for (auto it = partLoads.begin(); it != partLoads.end();) {
+    const bool used = std::any_of(activeRules.begin(), activeRules.end(),
+                                  [&](const EffectiveRule& r) { return r.source == it->first; });
+    it = used ? std::next(it) : partLoads.erase(it);
   }
 }
 
@@ -329,9 +466,11 @@ void ScanCatalog(bool manual = true) noexcept {
 
     size_t liveCount = 0, pending = 0, failed = 0;
     for (const auto& [k, m] : mounted) {
-      if ((m.modInst && Alive(m.modInst->object.Get())) || Alive(m.gameClone.Get())) {
+      if ((m.modInst && Alive(m.modInst->object.Get())) || Alive(m.gameClone.Get()) ||
+          (m.accessory && RuntimeStage::AccessoryAlive(*m.accessory))) {
         ++liveCount;
-      } else if (m.failed) {
+      } else if (m.failed || (IsPartSource(m.source) && partLoads.count(m.source) &&
+                              !partLoads.at(m.source).error.empty() && !partLoads.at(m.source).load)) {
         ++failed;
       } else {
         bool gFailed = false;
@@ -347,6 +486,8 @@ void ScanCatalog(bool manual = true) noexcept {
     cat->pendingCount = pending;
     cat->failedCount = failed;
     cat->lastError = lastRuntimeError;
+    if (manual) RuntimeStage::ListAccessoryParts(cat->availableParts);
+    else if (auto prev = RuntimeControls::panel.globalAttachments.ReadCatalog()) cat->availableParts = prev->availableParts;
 
     if (manual || settings.DetailedDiagnostics()) {
       Log("[GLOBAL-ATTACH-SCAN] chars=%zu liveMounted=%zu pending=%zu failed=%zu",
@@ -423,10 +564,16 @@ void Frame() noexcept {
         if (!rule.character.empty() && rule.character != rig.character) continue;
         if (hasCharStudioRules && rule.character.empty() && rule.key.rfind("studio:", 0) == 0) continue;
 
-        auto boneIndices = RuntimeBodySculpt::MatchSelector(rig, rule.bonePath);
-        if (boneIndices.empty()) continue;
-        const size_t boneIdx = boneIndices.front();
-        void* boneT = rig.nodes[boneIdx].transform.Get();
+        const bool partSource = IsPartSource(rule.source);
+        void* boneT = nullptr;
+        if (partSource) {
+          // Skinned parts bind every Mesh bone themselves; the mount key only needs a stable anchor.
+          boneT = rig.rootTransform.Get();
+        } else {
+          auto boneIndices = RuntimeBodySculpt::MatchSelector(rig, rule.bonePath);
+          if (boneIndices.empty()) continue;
+          boneT = rig.nodes[boneIndices.front()].transform.Get();
+        }
         if (!Alive(boneT)) continue;
 
         const MountKey mk{rule.key, reinterpret_cast<uintptr_t>(rootPtr), reinterpret_cast<uintptr_t>(boneT)};
@@ -443,7 +590,9 @@ void Frame() noexcept {
         m.activeThisPass = true;
         if (m.failed) continue;
 
-        if (rule.source.rfind("mod:", 0) == 0) {
+        if (partSource) {
+          MountPartSource(m, rule, rootPtr, rig, nowTick, mountedStateChanged);
+        } else if (rule.source.rfind("mod:", 0) == 0) {
           const auto* eff = FindModEffect(rule.source);
           if (!eff) { m.failed = true; continue; }
           if (!m.modGen) {

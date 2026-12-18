@@ -2540,8 +2540,8 @@ EIEM_CP_LINKAGE void AddRule(Program& p,const std::string& id,const RuleFields& 
         rule.id=id;
         std::istringstream tok(Trim(command.substr(7)));
         tok>>rule.source;
-        Check(Starts(rule.source,"mod:")||Starts(rule.source,"game:assets/"),
-              "attach requires mod:<pkg>/<eff> or game:assets/.../*.prefab");
+        Check(Starts(rule.source,"mod:")||Starts(rule.source,"game:assets/")||Starts(rule.source,"part:"),
+              "attach requires mod:<pkg>/<eff>, game:assets/.../*.prefab or part:<pkg>/<PartId>");
         std::string arg;
         while(tok>>arg){
           if(Starts(arg,"pos="))rule.position=EiemControlRenderRules::Vector<3>(arg.substr(4));

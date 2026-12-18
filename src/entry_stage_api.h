@@ -124,5 +124,32 @@ bool TryGetCameraTransform(std::array<float, 3>& outPos, std::array<float, 3>& o
 bool TryGetSessionAnchorPos(EiemAnim::AnimSessionId sessionId, std::array<float, 3>& outPos) noexcept;
 bool TryGetPackageNearestAnchorPos(const std::string& pkgId, const std::array<float, 3>& refPos,
                                    std::array<float, 3>& outPos) noexcept;
+
+// EFF-EX: mod Part accessories (Global Bone Attachments source "part:<pkg>/<PartId>").
+// AccessoryPart / AccessoryInstance stay opaque outside TU8 (src/eiem_entry_accessory_parts.h).
+struct AccessoryPart;
+struct AccessoryInstance;
+#ifndef EIEM_ACCESSORY_MOUNT_DEFINED
+#define EIEM_ACCESSORY_MOUNT_DEFINED 1
+struct AccessoryMount {
+  void* parent = nullptr;     // Transform the accessory GameObject is parented under (character root)
+  void* ownerRoot = nullptr;  // character root GameObject (layer / rendering mask / visibility source)
+  void* rootBone = nullptr;   // SkinnedMeshRenderer rootBone + skinningRoot
+  std::vector<void*> bones;   // one target-character Transform per AccessoryBones() entry
+  std::string name;
+};
+#endif
+std::shared_ptr<AccessoryPart> RequestAccessoryPart(const std::string& package, const std::string& part) noexcept;
+int PollAccessoryPart(AccessoryPart& part) noexcept;  // 1 ready, 0 pending, -1 failed
+const std::vector<std::string>& AccessoryBones(const AccessoryPart& part) noexcept;
+std::string AccessoryError(const AccessoryPart& part);
+uint64_t AccessoryGeneration(const AccessoryPart& part) noexcept;
+std::shared_ptr<AccessoryInstance> MountAccessory(const std::shared_ptr<AccessoryPart>& part,
+                                                  const AccessoryMount& mount, std::string& error) noexcept;
+void UpdateAccessory(AccessoryInstance& inst, const std::array<float, 3>& pos,
+                     const std::array<float, 3>& rotDeg, const std::array<float, 3>& scale) noexcept;
+void DestroyAccessory(AccessoryInstance& inst) noexcept;
+bool AccessoryAlive(const AccessoryInstance& inst) noexcept;
+void ListAccessoryParts(std::vector<std::string>& out) noexcept;
 }  // namespace RuntimeStage
 }  // namespace Entry

@@ -2,33 +2,152 @@
 
 > **用途**：記錄 EFF-EX 每次同步上游與修正時做了什麼、目前狀態、還沒做完的事。之後接手時（不論人或 AI）先讀這份，不需要重新翻對話。
 > 每次有新動作就更新「目前狀態」和「待辦」，並在「時間軸」最上面加一筆。
-> 最後更新：2026-12-17 13:10（台北時間）
+> 最後更新：2026-12-18 12:35（台北時間）
 
-## 目前狀態（2026-12-17）
+## 目前狀態（2026-12-18）
 
 | 項目 | 狀態 |
 | --- | --- |
-| 上游基準 | ssice-a/EFF **v2.0.33**（`16d3cc6`） |
-| EFF-EX 版本號 | 仍為 **0.61**（`VERSION` 第一行，尚未決定新版號） |
-| 本機原始碼 | `C:\Users\admin\Desktop\EFF-EX-main`，已含 v2.0.33 合併（12:15 寫入）＋身體塗鴉鋸齒修正（13:10 寫入） |
-| GitHub `asana666/EFF-EX` main | `f2e0f2b`（2026-12-17 10:18，帳號 gwu9091 推送）= v2.0.32 合併＋`cleanup_v0.61_leftovers.bat`。**12:15 之後的變更都還沒推送**（v2.0.33 的 28 個檔＋維護紀錄 3 個文件檔＋13:10 修正的 2 個 src 檔） |
-| MSVC 建置 | v2.0.32 合併版：`build.bat` 通過（2026-12-16）。v2.0.33＋塗鴉修正：**尚未建置** |
-| 遊戲內實測 | **尚未完成**（見下方「實測清單」） |
-| 已知問題 | 身體塗鴉：缺 4K 圖檔的問題已由使用者補上（明顯變清楚）；剩下的鋸齒已在 13:10 修正，待建置實測。另有「身體貼圖解析度上限」的根本限制，見「已知問題」 |
+| 版本 | **EFF-EX v1.0**（`VERSION` 第一行 1.0），上游基準 ssice-a/EFF **v2.0.33** |
+| GitHub `asana666/EFF-EX` main | `e6dcc70`（2026-12-17 20:02）。tag `v1.0` 在 `1655383`（19:07，asana666 發佈）。內容：v2.0.33 合併（`3801588`）＋4096 塗鴉烘焙與濾波合成（`4022b25`） |
+| 本機原始碼 | `C:\Users\admin\Desktop\EFF-EX-main`。2026-12-18 11:29 使用者把資料夾重設為 GitHub `e6dcc70`（v1.0），**衣服疊圖功能已移除**，只畫素體 |
+| 換行 | 使用者資料夾由 Windows git checkout，檔案是 **CRLF**。之後寫入檔案請維持 CRLF，避免整檔 diff |
+| 建置／實測 | v1.0 的內容使用者 12-17 已建置並實測過：缺圖問題由使用者放回 4K 圖解決，鋸齒修正已上線 |
+| 進行中 | **配飾掛 Mod 部件**（伊冯玩具）：階段 1＋2 已寫好並通過交叉編譯（12:35，尚未寫入使用者資料夾的版本見時間軸），等使用者建置實測；階段 3 自動對齊未做 |
+| 已知限制 | 3D 烘焙接縫（正反面交界、脖子、大腿內側）會斷字或拉出殘影，整理工作延後（見待辦）。身體貼圖解析度上限，見「已知問題」 |
 
 ## 待辦
 
-- [ ] 用 v2.0.33 合併版重新執行 `build.bat`，把 `bin\resource-directory-entry-format3\eff.dll` 換進遊戲 `plugin\`。
-- [x] 從 v0.61 把圖片資料夾複製到遊戲 `plugin\`（使用者已完成，2026-12-17 12:55 回報明顯變清楚）。
-- [ ] 建置新版後，在 Ins 面板按「一键 3D 网格自动贴合全身涂鸦」（或切換一次塗鴉款式）重新烘焙，讓 4096 烘焙生效；舊的 2048 烘焙檔不會自動重做。
-- [ ] 把 `plugin\eff_log.txt` 裡最新的 `[GLOW-AUTO-ALIGN-3D-BAKE]` 與 `[FACE-BASEMAP-COMPOSITE]`（`bgraf=1` 那行）回報，確認身體貼圖實際解析度，決定要不要把身體合成畫布提高到 4096（見「已知問題」）。
-- [ ] 確認建置通過後，提交並推送 12:15 之後的所有變更（v2.0.33 的 28 個檔案、3 個文件檔、13:10 的 2 個 src 檔）。建議 commit 訊息：
-      `feat(upstream): sync upstream EFF v2.0.33 (fast 4K DDS loading, controls.effres compat, v2.0.28 regression fixes)`
-- [ ] 遊戲內實測（見「實測清單」），結果回報後更新本檔。
-- [ ] （可選）若身體貼圖本身只有 2048，考慮把身體合成畫布最低提高到 4096（`kMinBody`），代價見「已知問題」。
-- [ ] 決定 EFF-EX 新版號（目前仍 0.61）。
+- [ ] **配飾掛 Mod 部件（伊冯玩具）**：
+  - [x] 階段 1：`part:<pkg>/<Part>` 來源，蒙皮綁到目標角色自己的骨頭，沿用 Mod 的材質與形態鍵動畫（12:35）。
+  - [x] 階段 2：每個角色的位置／旋轉／縮放，寫進每次掛載各自複製的網格綁定姿勢（12:35）。
+  - [ ] 使用者在別禮、李芷妍上實測（步驟見時間軸 12:35）。
+  - [ ] 階段 3：自動對齊（量胯下中心、臀寬、大腿粗細，算出位移與縮放）。等實測結果再做。
+- [ ] **3D 烘焙接縫整理（加強版 A）**：使用者已決定要做，但延後處理。分析見時間軸 2026-12-17 15:15。
+  - 修改位置：`eiem_entry_material_overrides.h` 的 `Bake3DBodyGraffitiPng`（背景執行緒）。
+  - 三種塗鴉、三種牛奶、自訂圖全部自動適用，**不需要逐張微調**，只有共用參數。
+  1. 來源圖依連通區分塊；先小幅膨脹，讓同一個字、同一個圖形歸成一塊。
+  2. 先跑一遍投影，記錄來源每個像素是否被身體取用，算出每塊的覆蓋率以及是否碰到交界。被切到的塊整塊拿掉，完整的整塊保留（覆蓋率門檻暫定 90%）。
+  3. 超過面積上限的大塊只在接縫處淡出，不整塊拿掉。
+  4. `suMin`／`suMax`／`svMin`／`svMax` 由 clamp 改成透明，消除條紋殘影。
+  5. 脖子頂端（`cy > dyTop+0.08*S`）改成漸淡。
+  6. 軀幹和手臂交界（`|x|≈armStart`）兩側漸淡。
+  7. 拉伸過度的三角形淡出。
+  - 驗收：三種款式各重新烘焙一次，截圖脖子、身體兩側、大腿內側。
+- [ ] （之後再說）**B. UV 版型匯出**：輸出角色實際 UV 展開圖，讓使用者在上面直接畫，再用「自訂」以 UV 座標貼回，可完美對齊。每個身體模型、每種效果都要各畫一張。
+- [ ] （可選）身體貼圖只有 2048 時，把身體合成畫布最低提高到 4096（`kMinBody`）。代價見「已知問題」。
+- [ ] （可選）省資源，見「資源占用估算」：
+  - 淫紋發光 8192→4096，每個角色省約 64 MiB。
+  - 合成後釋放快取，省 RAM。
 
 ## 時間軸（新的在上）
+
+### 2026-12-18 12:35 — 階段 1＋2 實作：配飾可掛 Mod 部件（蒙皮＋形態鍵動畫），可依角色微調
+
+和 11:55 計畫不同的地方（讀過程式碼後改的，理由在括號裡）：
+- **不另做玩具配飾包，直接引用伊冯 Mod 的 Part**，來源寫成 `part:yvonne_succubus_remiel/PartRemC_Yangju_Blk`。（複製一份網格／材質，載入時會和伊冯 Mod 本身的同名 CAB 撞在一起，Unity 拒絕載入同一個 CAB 兩次。直接引用只有一份資源。）
+- **材質直接用 Mod 自己的材質**（MaterialSwitch，跟 Stage `[ActorPrefab]` 的 part 同一條路），不從目標角色複製衣服材質。
+- **形態鍵不自己播 `.effanim`**，改成每格讀來源 Mod 的變數（`shape.<通道>=$變數`，乘 100）。伊冯 Mod 的 `[Animation...]` 是 `autoplay=1`，不管有沒有畫面上的伊冯都會一直跑，所以速度也跟著伊冯 Mod 的設定。
+
+做法：
+- 新檔 `src/eiem_entry_accessory_parts.h`（TU8 `eff_runtime_stage`，由 `eiem_entry_stage.h` 最後一行 include；monolithic 也走這裡）：
+  - `RequestAccessoryPart` / `PollAccessoryPart`：沿用 Stage 的 `AuthorPartMeshLoad` 磁碟工作 → `RequestAuthorMemoryBundle`（記憶體 AssetBundle）→ Mesh；材質用 `requestSwitchMaterial`；形態鍵對應從 `RuntimeControls::controlGraph` 的 Part `shapes` 取得。
+  - `MountAccessory`：網格可讀（有形態鍵的 Part 一定可讀）就 `Instantiate` 複製一份並改名 `EFF_Accessory_<Part>`（避開 EFF 的 `__EFF_SHAPE_` 標記，不會被形態鍵系統接管）；在角色根節點下建 GameObject＋SkinnedMeshRenderer，骨頭用**目標角色自己的骨頭**，rootBone／skinningRoot 抄身體 SMR 的；bounds 以 rootBone 為中心、半徑 2.5 m。
+  - `UpdateAccessory`：(1) 階段 2 的微調 A = T(中心+位置)·R·S·T(−中心)，寫成 `bindpose_i · A`（多骨頭的自慰器也能一致移動）；(2) 形態鍵權重；(3) 每 10 格跟隨角色圖層／renderingLayerMask，角色身體 SMR 全部沒在畫時自己也隱藏。
+- `entry_stage_api.h`：跨 TU 介面（`AccessoryPart`／`AccessoryInstance` 對 TU5 保持不透明）。
+- `eiem_entry_stage.h` 的 `Api`：多綁 `Mesh.set_bindposes`、`Matrix4x4`、`SMR.get_rootBone`、`SMR.get_skinningRoot`。
+- `eiem_entry_global_attachments.h`（TU5）：`part:` 來源不看規則的骨頭欄位，錨點用角色根節點；網格的每根骨頭依路徑找目標骨頭（完整後綴 → 葉名 → 往上找祖先 → 骨盆）；同一個來源共用一份載入；失敗 10 秒後重試；F10 換世代會重新掛；沒有規則用到的載入會釋放。
+- `eiem_global_attachments.h`：`IsValidModPartSource`、`IsValidSource`、`Catalog::availableParts`。
+- `eiem_control_program.h`：Mod INI 的 `do=attach` 也接受 `part:`（一條規則只掛一次）。
+- `eiem_control_panel_win32.h`：掛件頁新增「从 Mod 部件挂载 (蒙皮配饰)」，可篩選、按 + 加入；部件規則會顯示座標說明。
+
+驗證：8 個 TU＋monolithic 交叉編譯 0 錯誤；符號表與 v2.0.33 基準相比沒有新增未解析符號，非 COMDAT 重複定義為 0；矩陣與來源驗證的單元測試（g++ ASan/UBSan）全過，包含 Unity `Quaternion.Euler` 的 Z→X→Y 順序。
+
+使用方式（實測步驟）：
+1. 伊冯 Mod 要裝在遊戲的 Mod 資料夾並處於載入狀態（它只會替換伊冯，不影響別人）。
+2. 建置後進遊戲，Ins 面板 → 掛件頁 →「编辑目标」選別禮 → 展開「从 Mod 部件挂载」→ 按「刷新部件」→ 篩選打 `RemC` → 按 `+` 加入 `yvonne_succubus_remiel/PartRemC_Yangju_Blk`（或 `_Wht`、`Gangzhu`、`Ziweiqi_*`）。
+3. 用「位置 XYZ」微調（身體空間：X 左右、Y 上下、Z 前後，單位公尺，拖曳一格 1 mm）。旋轉和縮放以部件中心為軸。
+4. 目標改成李芷妍，重複 2～3（每個角色各自一份設定）。
+5. 回報時附上 `plugin\eff_log.txt` 中這幾行：`[EFF-EX-ACCESSORY-REQUEST]`、`[EFF-EX-ACCESSORY-MOUNT]`、`[GLOBAL-ATTACH-MOUNT] ... matched=`、`[GLOBAL-ATTACH-GAP]`。
+
+已知限制：
+- 伊冯本人在場而且也顯示同一個玩具時，同一個網格 CAB 可能已被載入，配飾會失敗，10 秒後重試（log 會寫原因）。
+- 沒有接角色的溶解、淡入、天氣濕潤等每次繪製資料，只跟隨圖層與顯示／隱藏。
+- 自慰器的 `pregnant` 形態鍵跟著伊冯 Mod 的 `$pregnant`。
+
+### 2026-12-18 11:55 — 評估：把伊冯 Mod 的玩具與動畫拆出來，當配飾對齊到其他角色素體（只分析）
+
+- 來源：`C:\Users\admin\Desktop\伊冯`（Format 3，id `yvonne_succubus_remiel`，由 EFMI 轉換；素體為 sandcat base body）。使用者授權唯讀存取。
+- 玩具都是蒙皮網格 part，掛在伊冯的 `S_actor_yvonne_cloth_01_lod0` 替換裡；「動畫」都是**形態鍵動畫**（`.effanim` 驅動變數，變數再驅動 `shape.*`）：
+
+| Part | 網格 | 綁定骨頭 | 形態鍵／動畫 |
+| --- | --- | --- | --- |
+| `PartRemC_Yangju_*` | `RemC_Yangju_Blk.effres` | 只有 `Bip001_Pelvis` | `yangju_stroke` ← `陽具抽插動畫`（1.6 秒循環） |
+| `PartRemC_Gangzhu_*` | `RemC_Gangzhu_Blk.effres` | 只有 `Bip001_Pelvis` | `gangzhu_stroke` ← `肛珠往返動畫`（1.6 秒） |
+| `PartRemC_Ziweiqi_{Bare,TightsFlat,TightsHeel}_*` | 3 個網格（裸腿／褲襪平底／褲襪高跟） | Pelvis＋`L_ThighTwist6`＋`L_Calf` | `zwq_vib_a/b` ← `自慰器3D震動`（1 秒），另有 `pregnant` |
+
+- **EFF-EX 現有的配飾（全域骨骼掛件）**只能以剛體方式掛 `mod:<pkg>/<effect>` 特效或 `game:assets/...prefab`，**不支援 Mod 網格、蒙皮、形態鍵動畫**。
+- **EFF 同一個網格目標只會有一個 Mod 生效**（`EiemTargetModPrecedence`：依名稱排序取最後一個），所以「另做一個玩具 Mod 疊在別人的身體 Mod 上」，會和替換同一資源的 Mod 互相覆蓋。
+- 骨架命名全角色共通，所以玩具跟著骨頭動沒問題。但「完美貼合」要看目標角色是否使用同一套素體幾何；身形不同時，需要依角色微調位置。
+- **使用者決定（12:10）**：
+  - 採**甲**：擴充框架配飾，讓它能掛 Mod 網格（蒙皮＋形態鍵動畫），每個角色可以微調。
+  - 測試角色：**別禮（lastrite）**、**李芷妍（lizhiyan）**，兩者都是 EFF Mod 身體。
+  - 順序：階段 1 → 階段 2 → 階段 3。
+- 階段：
+  1. 配飾能掛 Mod 網格：獨立載入 `.effres` 網格，建立 SkinnedMeshRenderer，依骨頭路徑綁到目標角色骨架；材質用目標角色的衣服材質複製後換上 Mod 貼圖；依 `.effanim` 播放形態鍵。另外把伊冯 Mod 的玩具拆成配飾包。
+  2. 每個角色的位置、旋轉、縮放微調，依角色儲存。做法傾向修改綁定姿勢，讓多骨頭蒙皮（自慰器）也能一致位移。
+  3. 自動對齊：以伊冯的 sandcat 素體為基準，量胯下中心、臀寬、大腿粗細等位置，算出目標角色要的位移和縮放。只適用 EFF Mod 身體。
+### 2026-12-18 11:29 — 使用者把資料夾重設為 GitHub v1.0，衣服疊圖移除
+
+- 使用者回報「已回退到純畫素體」。比對（忽略 CRLF 差異）後確認：資料夾所有檔案都等於 GitHub `e6dcc70`。
+- 12-17 15:30–17:30 做的衣服疊圖功能（見下一筆）**不在目前程式碼內**。同時期的維護紀錄也一併退回，本筆把之後的紀錄補回。
+
+### 2026-12-17 15:30–17:30 — 衣服疊圖（已實作，實測後被使用者移除）
+
+- 需求：塗鴉、牛奶、淫紋用一顆開關畫到衣服上。後來改成三段：只畫皮膚／皮膚＋衣服／只畫衣服。
+- 做法：
+  - 沿用皮膚頂點建立身體座標系，把同一套模板投影到衣服三角形，每張衣服 `_BaseMap` 各烘焙一張。
+  - 規則 shader 用特殊值 `@cloth`／`@clothglow`，清單檔是 `.eff-cache/cloth~<char>~<tick>.txt`。
+  - 獨立的「只烘焙衣服」請求（auto-align slot 4），不動皮膚設定。
+  - 合成時 `&cloth=1` 一律不退回 2D 擺放。
+  - 衣服的發光貼圖用 4096（`cv=4096`）。
+- 實測結果：
+  - **只有 EFF Mod 帶的衣服畫得上**（lastrite 的 `M_actor_lastrite_cloth_04`）。
+  - **遊戲原版衣服畫不上**：網格鎖住，無法讀取頂點。GPU 讀回的備用路徑也不可用（`GPU-PROBE vb=0 ib=0`）：程式找的 `Mesh::GetNativeVertexBufferPtr` 被 IL2CPP 剪掉了，真正的名稱是 `...Impl`。而且這條路徑只支援 DX11，又在主執行緒用 immediate context，就算補上名稱也有閃退風險。
+  - 使用者選方案 A：把 Mod 網格可讀的條件由 `body` 放寬到 `actor`。原版衣服仍然不支援。
+- 最後使用者決定回到只畫素體（見上一筆）。
+- 若要重做：
+  - 主要改動在 `eiem_global_materials.h`（設定、規則、spec 轉換）、`eiem_entry_material_overrides.h`（收集衣服三角形、烘焙、套用）、`eiem_entry_ex_materials.h`（禁止 2D 退回、`cv` 參數）、`eiem_control_panel_win32.h`（三段單選）、`eiem_demand_native_assembly.h`（可讀條件）。
+  - 原版衣服要支援，只能走兩條路：
+    - 讀遊戲資源檔（B2）
+    - 各圖形 API 在渲染執行緒做 GPU 讀回（B1）
+
+### 2026-12-17 15:15 — 回報：脖子、大腿內側的疊圖斷掉或錯位（只分析，未改程式）
+
+- 3D 烘焙（`Bake3DBodyGraffitiPng`）不是直接畫在角色的 UV 上，而是把「紙娃娃」模板投影到身體上。模板分成正面、背面兩個身體剪影，再加兩條手臂。每個三角形依深度判斷屬於正面還是背面，再用繞軀幹或腿的橢圓角度換算成模板座標。
+- 會出問題的地方：
+  1. **正面／背面交界**：在身體兩側和每條腿的兩側，包括**大腿內側**。正面模板和背面模板的圖案本來就不連續，所以字或線條會在交界處被切斷。
+  2. **超出剪影邊界時被夾在邊緣**：`suMin`／`suMax`／`svMin`／`svMax` 是用 clamp 夾住，不是淡出，所以會重複取模板邊緣那一欄或那一列，拉成條紋狀的殘影。**脖子**和肩膀側邊的黑色碎線很可能就是這個。
+  3. **脖子頂端硬切**：`cy > dyTop+0.08*S` 的三角形直接跳過，加上頭部是另一個網格，所以脖子上會有一條硬邊。
+  4. **軀幹和手臂交界**：在 `|x| = armStart` 處逐三角形切換到手臂模板，肩膀處的圖案也不連續。
+- 結論：用模板投影的做法，接縫處**不可能**完全連續，因為模板本身的正反面圖案就不相接。可行的方向：
+  - A. 接縫整理：
+    - 交界處淡出，不再切出半個字。
+    - 超出剪影邊界改成透明，不再拉出殘影。
+    - 脖子頂端和肩膀改成漸淡。
+    - 拉伸過度的三角形也淡出。
+    - 代價：接縫附近會變成一條沒有圖案的帶狀區域。
+  - B. 真正的完美對齊：匯出角色實際的 UV 版型圖，在上面直接畫，再用「自訂」以 UV 座標貼上（不經過投影）。
+
+### 2026-12-17 14:55 — 檢查牛奶與淫紋是否有同樣的鋸齒問題（只檢查，未改程式）
+
+| 效果 | 流程 | 有沒有階梯鋸齒 |
+| --- | --- | --- |
+| 身體牛奶（3 種濃度）、身體自訂圖 | 與身體塗鴉相同的 3D 烘焙（`Bake3DBodyGraffitiPng`，bKind=1／2）→ 烘焙層合成 | **有，同一個問題**，13:10 的修正一併涵蓋。要重新烘焙才生效（按「一键 3D 网格自动贴合全身牛奶／自订」或切換一次濃度） |
+| 臉部塗鴉／牛奶、頭髮牛奶 | 2D 圖層，雙線性取樣貼到臉／頭髮貼圖 | 沒有 |
+| 淫紋發光層（`CreateProceduralGlowTattooTexture`） | 直接在 8192（圖案大時 4096）畫布上用 `SampleGlowSourceHQ` 高品質取樣 | 沒有，而且解析度很高 |
+| 淫紋皮膚顏色層（`CompositeBodyTattooLayer`，`btat=1`） | 直接在身體 `_BaseMap` 解析度上逐像素用 `SampleGlowSourceHQ` 繪製 | 沒有；但和塗鴉一樣受「身體貼圖解析度」限制 |
+| 淫紋 3D 投影表（`Bake3DBellyProjectionMap`） | 1024×1024 的座標對照表，讀取時對座標做雙線性內插（`Sample3DBellyCoord`） | 沒有（存的是座標不是顏色） |
 
 ### 2026-12-17 13:10 — 修正身體塗鴉鋸齒（原有問題）
 
@@ -136,6 +255,44 @@
     - 合成時 BC7 壓縮在主執行緒上，耗時約變 4 倍，切換設定時可能卡頓。
   - 要先看 log 的 `orig=(寬x高)` 確認實際大小再決定。
 
+## 資源占用估算（一個角色效果全開，2026-12-17 依程式碼估算）
+
+計算基準：合成貼圖都是 BC7（每像素 1 byte）、4 層 mip。
+- 1024：1.33 MiB
+- 2048：5.31 MiB
+- 4096：21.25 MiB
+- 8192：85 MiB
+
+顯存（額外增加，原貼圖仍在）：
+
+| 項目 | 大小規則 | 身體貼圖 2048 | 身體貼圖 4096 |
+| --- | --- | --- | --- |
+| 身體 `_BaseMap` 合成（塗鴉、牛奶、淫紋顏色、自訂圖都合在這張） | 等於原圖，最低 2048、上限 4096 | 5.3 | 21.3 |
+| 身體濕潤貼圖 `_MetallicGlossMap`（開身體牛奶才有） | 同上 | 5.3 | 21.3 |
+| 臉部合成（臉塗鴉／牛奶） | 等於臉部原圖（假設 2048） | 5.3 | 5.3 |
+| 頭髮合成（頭髮牛奶） | 等於頭髮原圖（假設 2048） | 5.3 | 5.3 |
+| 淫紋發光貼圖 `EFF_GlowTattoo` | 固定 8192（圖案範圍 > 3072² 時降為 4096） | 85 | 85 |
+| 愛心眼 | 眼睛原圖，很小 | ≈1 | ≈1 |
+| LOD 材質 | 每張固定 1024 | 每張 1.3 | 每張 1.3 |
+| **合計（MiB）** | | **≈107** | **≈139** |
+
+主記憶體（RAM）：
+- 原圖快取 `origBaseCache`：每個角色約 85／213 MiB（2048／4096），全域上限 256 MiB、16 張，用 LRU 淘汰。
+- 共用的來源快取，全域各一份，不隨角色數增加：
+  - 3D 烘焙層：塗鴉、牛奶、自訂各 64 MiB（13:10 改成一律 4096 烘焙後，原本用 2048 烘焙的情況會從 16 增加到 64）。
+  - 臉／頭髮來源圖：約 48 MiB。
+  - 淫紋圖案來源加 mip 金字塔：約 5–21 MiB。
+- 暫時尖峰：
+  - 合成時：工作畫布 64 MiB＋BC7 緩衝。
+  - 3D 烘焙執行緒：約 150 MiB，烘焙完就釋放。
+- 合計常駐約 250–450 MiB（多數是全域共用，第二個角色增加得較少）。
+
+可行的節省選項（尚未實作）：
+- 淫紋發光改 4096：每個角色省約 64 MiB 顯存，發光線條解析度減半。
+- 合成完成後釋放來源與原圖快取：省約 150–300 MiB RAM，代價是之後調整參數時要重新解碼，會比較慢。
+
+13:10 的鋸齒修正**不增加顯存**（合成輸出大小只看身體原圖），只增加上述烘焙層的 RAM 快取。
+
 ## 疊圖素材（不在 git 裡，需手動放到遊戲 `plugin\`）
 
 | 資料夾 | 檔案 | 用途 |
@@ -166,6 +323,7 @@ EFF-EX 模組與所在編譯單元（分割建置）：
 | 本地 DDS／愛心／發光刺青／疊圖合成／BC7／EFMI 匯出 | `eiem_entry_ex_materials.h`（自己的 `RuntimeMaterials::InstallEx`，**不裝 hook**） | TU6 |
 | 表情工坊 | `eiem_entry_face_studio.h` | TU7 `eff_runtime_animation` |
 | 身材調整、全域骨骼掛件 | `eiem_entry_body_sculpt.h`、`eiem_entry_global_attachments.h` | TU5 `eff_runtime_demand` |
+| 配飾 Mod 部件（`part:` 來源的載入、蒙皮、綁定姿勢微調） | `eiem_entry_accessory_parts.h`（介面在 `entry_stage_api.h`） | TU8 `eff_runtime_stage` |
 | 場上角色掃描器 | `eiem_entry_character_scanner.h`（header-only，inline） | TU5／6／7 共用 |
 | Ins 面板頁 | `eiem_control_panel_win32.h` | TU4 |
 
@@ -186,6 +344,8 @@ EFF-EX 模組與所在編譯單元（分割建置）：
 - `eiem_entry_full_resource_reload.h` 的 `MaterialClonePath` 與 `eiem_entry_prefab_owner_registry.h` 的 `materialOverridePaths`。
 - `eiem_entry_controls.h`／`entry_surface_controls_api.h`：`GlobalMaterialRoute`、`BoneSculptRoute`、`BoneAttachRoute`、`RefreshMaterialOverrides`、`RefreshBoneRules`，以及 `DissolveRoute::resolvedProfiles`。
 - `eiem_control_program.h`：`globalMaterials`、`globalBoneSculpts`、`globalBoneAttachments`，以及 Transition 本地 `file:*.dds`。
+- `eiem_entry_stage.h`：`Api` 多 4 個欄位（`setMeshBindPoses`、`matrixClass`、`getSkinRootBone`、`getSkinningRoot`）與綁定；檔尾 include `eiem_entry_accessory_parts.h`。配飾依賴 Stage 的 `AuthorPartMeshLoad`、`authorPartMeshQueue`、`RequestAuthorMemoryBundle`、`AdvanceAuthorBundles`，上游改這些時要一起檢查。
+- `entry_stage_api.h`：檔尾的配飾介面。
 - `eiem_dds_texture.h`：新增 `MipBytesAny`、`ParseAny`、`LimitSizeAny`（只新增，不改上游函式）。
 - `eiem_global_settings.h`：接受 `auto_mipmap_single_dds`、`mod_texture_streaming`、`lazy_load_hidden_parts`，但不做任何事。
 - `eiem_efmi_bridge.h`：只有 `%APPDATA%\XXMI Launcher\EFMI\Mods` 存在才寫出。
@@ -199,6 +359,7 @@ EFF-EX 模組與所在編譯單元（分割建置）：
 5. 表情工坊：表情預設、滑桿、眼睛改色。
 6. 身材調整：跑動時布料不會蓋掉雕塑。
 7. 骨骼掛件：切換角色、F10 後會正確移除並重新掛上。
+7b. 配飾 Mod 部件：別禮、李芷妍各掛伊冯玩具，位置跟著骨盆／大腿動，形態鍵動畫在動，微調即時生效，換角色、F10、F11 都會正確移除再掛上。
 8. v2.0.33：多 Mod 角色第二次啟動後載入變快；有按鍵切換的舊 Mod 能正常切換；條件部件不會隱形。
 9. EFMI 橋接：沒裝 XXMI 的電腦不會多出 `%APPDATA%\XXMI Launcher`。
 

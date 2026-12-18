@@ -30,19 +30,30 @@ inline bool IsValidModEffectSource(const std::string& src) {
   return slash != src.npos && slash > 4 && slash + 1 < src.size();
 }
 
+// EFF-EX: "part:<pkg>/<PartId>" = a Mod's skinned [Part] (Mesh + Material + shape animation),
+// bound to the target character's own bones; pos/rot/scale adjust it in body space.
+inline bool IsValidModPartSource(const std::string& src) {
+  if (src.rfind("part:", 0) != 0) return false;
+  const auto slash = src.find('/', 5);
+  return slash != src.npos && slash > 5 && src.compare(slash + 1, 4, "Part") == 0 && slash + 5 < src.size();
+}
+
+inline bool IsValidSource(const std::string& src) {
+  return IsValidModEffectSource(src) || IsValidGamePrefabSource(src) || IsValidModPartSource(src);
+}
+
 struct AttachRule {
   bool enabled = true;
   std::string label;
   std::string bonePath = "**/Bip001_Head";
-  std::string source; // "mod:<pkg>/<eff>" or "game:assets/.../*.prefab"
+  std::string source; // "mod:<pkg>/<eff>", "game:assets/.../*.prefab" or "part:<pkg>/<PartId>"
   std::array<float, 3> position{0.f, 0.f, 0.f};
   std::array<float, 3> rotation{0.f, 0.f, 0.f}; // Euler degrees XYZ
   std::array<float, 3> scale{1.f, 1.f, 1.f};
   bool uniformScale = true;
 
   bool Valid() const {
-    return enabled && !bonePath.empty() &&
-           (IsValidModEffectSource(source) || IsValidGamePrefabSource(source));
+    return enabled && (!bonePath.empty() || IsValidModPartSource(source)) && IsValidSource(source);
   }
   bool operator==(const AttachRule& o) const {
     return enabled == o.enabled && label == o.label && bonePath == o.bonePath &&
@@ -87,6 +98,7 @@ struct Catalog {
   size_t pendingCount = 0;
   size_t failedCount = 0;
   std::string lastError;
+  std::vector<std::string> availableParts;  // "part:<pkg>/<PartId>" of installed Format 3 Mods
 };
 
 inline Config LoadConfigFile(const std::filesystem::path& path) {

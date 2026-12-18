@@ -74,6 +74,10 @@ struct Api {
   void (*setSkinningRootIcall)(void*, void*) = nullptr;
   void* getMeshBounds = nullptr;
   void* setSkinBounds = nullptr;
+  void* setMeshBindPoses = nullptr;  // EFF-EX accessory parts (per-character bindpose adjust)
+  void* matrixClass = nullptr;       // EFF-EX accessory parts
+  void* getSkinRootBone = nullptr;   // EFF-EX accessory parts (copy the body's skin roots)
+  void* getSkinningRoot = nullptr;   // EFF-EX accessory parts
   void* materialClass = nullptr;
   void* setSharedMaterial = nullptr;
   void* setSharedMaterials = nullptr;
@@ -4163,6 +4167,8 @@ void InstallOptional(void** assemblies, size_t count) noexcept {
     if (auto mesh = FindClass("UnityEngine", "Mesh", assemblies, count)) {
       next.meshType = makeType(mesh);
       next.getMeshBounds = Exact(mesh, "get_bounds", {}, "UnityEngine.Bounds", false);
+      next.setMeshBindPoses = Exact(mesh, "set_bindposes", {"UnityEngine.Matrix4x4[]"}, "System.Void", false);
+      next.matrixClass = FindClass("UnityEngine", "Matrix4x4", assemblies, count);
     }
     if (auto mf = FindClass("UnityEngine", "MeshFilter", assemblies, count)) {
       next.meshFilterType = makeType(mf);
@@ -4176,6 +4182,8 @@ void InstallOptional(void** assemblies, size_t count) noexcept {
       next.setSkinBones = Exact(smr, "set_bones", {"UnityEngine.Transform[]"}, "System.Void", false);
       next.setSkinRootBone = Exact(smr, "set_rootBone", {"UnityEngine.Transform"}, "System.Void", false);
       next.setSkinningRoot = Exact(smr, "set_skinningRoot", {"UnityEngine.Transform"}, "System.Void", false);
+      next.getSkinRootBone = Exact(smr, "get_rootBone", {}, "UnityEngine.Transform", false);
+      next.getSkinningRoot = Exact(smr, "get_skinningRoot", {}, "UnityEngine.Transform", false);
       if (!next.setSkinningRoot && il2cpp_resolve_icall) {
         next.setSkinningRootIcall = reinterpret_cast<void (*)(void*, void*)>(
             il2cpp_resolve_icall("UnityEngine.SkinnedMeshRenderer::set_skinningRoot(UnityEngine.Transform)"));
@@ -4607,3 +4615,4 @@ void CollectSurfaceRoots(std::unordered_map<void*, StageSurfaceRoot>& out) noexc
 
 }  // namespace RuntimeStage
 } // namespace Entry
+#include "eiem_entry_accessory_parts.h"  // EFF-EX: mod Part accessories

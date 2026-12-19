@@ -100,6 +100,9 @@ struct Catalog {
   std::string lastError;
   std::vector<std::string> availableParts;  // "part:<pkg>/<PartId>" of installed Format 3 Mods
   std::map<std::string, std::string> availablePartLabels;  // optional display name (e.g. Chinese Mod/Part label)
+  std::set<std::string> dualBreastParts;    // live mounted parts detected as symmetric dual-breast (nipple piercings)
+  std::string lastAlignMessage;             // latest Phase 3 auto-align status message
+  uint64_t alignSeq = 0;
 };
 
 inline Config LoadConfigFile(const std::filesystem::path& path) {
@@ -228,14 +231,22 @@ inline std::string ExportIniRules(const Config& cfg) {
   return ss.str();
 }
 
+struct AutoAlignRequest {
+  std::string character;  // empty = global profile
+  int ruleIndex = -1;     // -1 = align all part: rules in this profile
+  int zoneOverride = 0;   // 0=auto, 1=crotch, 2=breast, 3=back, 4=neck, 5=head, 6=limb
+};
+
 class Store {
   mutable std::mutex mutex;
   Config config;
   std::shared_ptr<const Catalog> catalog;
+  std::vector<AutoAlignRequest> alignRequests;
 public:
   std::filesystem::path configPath;
   std::atomic<uint64_t> revision{1};
   std::atomic<bool> scanRequested{false};
+  std::atomic<bool> hasAlignRequest{false};
 
   void Init(const std::filesystem::path& path) {
     std::lock_guard<std::mutex> lock(mutex);
@@ -272,6 +283,20 @@ public:
   }
   void RequestScan() noexcept {
     scanRequested.store(true, std::memory_order_release);
+  }
+  void RequestAutoAlign(const std::string& character, int ruleIndex = -1, int zoneOverride = 0) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      alignRequests.push_back({character, ruleIndex, zoneOverride});
+    }
+    hasAlignRequest.store(true, std::memory_order_release);
+  }
+  std::vector<AutoAlignRequest> TakeAutoAlignRequests() {
+    std::vector<AutoAlignRequest> out;
+    if (!hasAlignRequest.exchange(false, std::memory_order_acq_rel)) return out;
+    std::lock_guard<std::mutex> lock(mutex);
+    out.swap(alignRequests);
+    return out;
   }
 };
 

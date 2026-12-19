@@ -121,6 +121,9 @@ class Window {
   // T2 Global Attachments state
   EiemGlobalAttachments::Config attachCfg;
   bool attachCfgLoaded=false;
+  uint64_t attachCfgSyncedRev=0;
+  uint64_t lastSeenAlignSeq=0;
+  int attachAlignZoneIdx=0;
   bool& attachTargetAutoPicked=matTargetAutoPicked;
   std::string& selectedAttachTarget=selectedMatTarget;
   ULONGLONG saveAttachAt=0,attachNoticeUntil=0;
@@ -4508,12 +4511,25 @@ class Window {
 
   void CommitGlobalAttachments(bool immediateSave=false){
     store.globalAttachments.WriteConfig(attachCfg);
+    attachCfgSyncedRev=store.globalAttachments.revision.load(std::memory_order_acquire);
     if(immediateSave){store.globalAttachments.SaveNow();saveAttachAt=0;}
     else saveAttachAt=GetTickCount64()+500;
   }
   void GlobalAttachmentsView(){
-    if(!attachCfgLoaded){attachCfg=store.globalAttachments.ReadConfig();attachCfgLoaded=true;}
+    const uint64_t storeRev=store.globalAttachments.revision.load(std::memory_order_acquire);
+    if(!attachCfgLoaded||storeRev!=attachCfgSyncedRev){
+      attachCfg=store.globalAttachments.ReadConfig();
+      attachCfgLoaded=true;
+      attachCfgSyncedRev=storeRev;
+    }
     auto catalog=store.globalAttachments.ReadCatalog();
+    if(catalog&&catalog->alignSeq!=lastSeenAlignSeq){
+      lastSeenAlignSeq=catalog->alignSeq;
+      if(!catalog->lastAlignMessage.empty()){
+        attachNotice=catalog->lastAlignMessage;
+        attachNoticeUntil=GetTickCount64()+4000;
+      }
+    }
     if(!catalog)store.globalAttachments.RequestScan();
     if(!attachTargetAutoPicked&&catalog&&!catalog->detectedCharacters.empty()){
       selectedAttachTarget=catalog->detectedCharacters.front();
@@ -4593,6 +4609,22 @@ class Window {
       if(selectedAttachTarget.empty())attachCfg.global=EiemGlobalAttachments::Profile{};
       else attachCfg.perChar.erase(selectedAttachTarget);
       topChanged=true;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"全部自动对齐","Auto Align All"))){
+      store.globalAttachments.RequestAutoAlign(selectedAttachTarget,-1,attachAlignZoneIdx);
+      attachNotice=Localized(u8"正在扫描身体网格并自动对齐全部部件...","Scanning body mesh & aligning all parts...");
+      attachNoticeUntil=GetTickCount64()+3000;
+    }
+    static const char* kAlignZonesZh[]={u8"对齐区域: 自动识别",u8"对齐区域: 胯下玩具",u8"对齐区域: 双胸乳钉",u8"对齐区域: 背部翅膀",u8"对齐区域: 颈部项圈",u8"对齐区域: 头部饰品",u8"对齐区域: 四肢环饰"};
+    static const char* kAlignZonesEn[]={"Zone: Auto","Zone: Crotch","Zone: Dual Breast","Zone: Back/Wings","Zone: Neck","Zone: Head","Zone: Limb"};
+    if(attachAlignZoneIdx<0||attachAlignZoneIdx>=IM_ARRAYSIZE(kAlignZonesZh))attachAlignZoneIdx=0;
+    ImGui::SetNextItemWidth(210);
+    if(ImGui::BeginCombo("##attach-align-zone",Localized(kAlignZonesZh[attachAlignZoneIdx],kAlignZonesEn[attachAlignZoneIdx]))){
+      for(int zi=0;zi<IM_ARRAYSIZE(kAlignZonesZh);++zi){
+        if(ImGui::Selectable(Localized(kAlignZonesZh[zi],kAlignZonesEn[zi]),zi==attachAlignZoneIdx))attachAlignZoneIdx=zi;
+      }
+      ImGui::EndCombo();
     }
     if(catalog){
       ImGui::TextDisabled(Localized(u8"已生效挂载=%zu · 加载中=%zu · 仅支持手动汇入",
@@ -4730,6 +4762,14 @@ class Window {
       }else{
         ImGui::Text("%s",r.label.empty()?r.source.c_str():r.label.c_str());
       }
+      if(partSrc){
+        ImGui::SameLine();
+        if(ImGui::SmallButton(Localized(u8"自动对齐","Auto Align"))){
+          store.globalAttachments.RequestAutoAlign(selectedAttachTarget,i,attachAlignZoneIdx);
+          attachNotice=Localized(u8"正在自动对齐...","Auto aligning...");
+          attachNoticeUntil=GetTickCount64()+2500;
+        }
+      }
       ImGui::SameLine();
       if(ImGui::SmallButton(Localized(u8"重置坐标","Reset TRS"))){
         r.position={0.f,0.f,0.f};r.rotation={0.f,0.f,0.f};r.scale={1.f,1.f,1.f};changed=true;
@@ -4741,8 +4781,12 @@ class Window {
       strncpy_s(sBuf,r.source.c_str(),sizeof(sBuf)-1);
       if(ImGui::InputText(Localized(u8"骨骼","Bone"),bBuf,sizeof(bBuf))){r.bonePath=bBuf;changed=true;}
       if(ImGui::InputText(Localized(u8"来源","Source"),sBuf,sizeof(sBuf))){r.source=sBuf;changed=true;}
-      if(partSrc)ImGui::TextDisabled("%s",Localized(u8"部件配饰：位置为身体空间(X左右/Y上下/Z前后)，旋转缩放以部件中心为轴",
-                                                   "Part accessory: Pos in body space (X side / Y up / Z forward), Rot/Scale about the part centre"));
+      const bool isDualBreast=partSrc&&catalog&&catalog->dualBreastParts.count(r.source)!=0;
+      if(isDualBreast)ImGui::TextColored({0.55f,0.85f,1.f,1.f},"%s",Localized(
+        u8"对称双胸模式：X=左右胸距(对称扩缩)，Y/Z=前后上下，缩放各绕自身乳头中心(不变形)",
+        "Symmetric Dual-Breast: X=symmetric spacing, Y/Z=depth/height, Scale pivots per nipple"));
+      else if(partSrc)ImGui::TextDisabled("%s",Localized(u8"部件配饰：位置为身体空间偏移(米)，旋转缩放以部件中心为轴",
+                                                   "Part accessory: Pos in body space (m), Rot/Scale about the part centre"));
       if(ImGui::DragFloat3(Localized(u8"位置 XYZ","Pos XYZ"),r.position.data(),partSrc?0.001f:0.005f,-5.f,5.f,"%.3f"))changed=true;
       if(ImGui::DragFloat3(Localized(u8"旋转 XYZ (°)","Rot XYZ (°)"),r.rotation.data(),0.5f,-180.f,180.f,"%.1f"))changed=true;
       if(ImGui::Checkbox(Localized(u8"等比缩放","Uniform"),&r.uniformScale))changed=true;

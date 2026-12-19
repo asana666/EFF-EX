@@ -106,6 +106,8 @@ void DisableClonedColliders(void* clone) noexcept {
 }
 
 std::string lastRuntimeError;
+std::string lastAlignMessage;
+uint64_t alignMessageSeq = 0;
 
 // Key = (ruleKey, ownerRootPtr, boneTransformPtr)
 using MountKey = std::tuple<std::string, uintptr_t, uintptr_t>;
@@ -220,7 +222,11 @@ std::shared_ptr<RuntimeStage::AccessoryPart> EnsurePartLoad(const std::string& s
   return e.load;
 }
 
-// Target-character bone for one Mesh bone path: full suffix, then leaf, then nearest ancestor.
+void* RigNode(const RuntimeBodySculpt::CachedRig& rig, size_t idx) {
+  return idx < rig.nodes.size() && Alive(rig.nodes[idx].transform.Get()) ? rig.nodes[idx].transform.Get() : nullptr;
+}
+
+// Target-character bone for one Mesh bone path: full suffix, leaf, semantic alias (bust_L/R, limbs, spine), then nearest ancestor.
 void* ResolveRigBone(const RuntimeBodySculpt::CachedRig& rig, const std::string& path, bool& exact) {
   exact = false;
   auto pick = [&](const std::string& selector) -> void* {
@@ -234,21 +240,62 @@ void* ResolveRigBone(const RuntimeBodySculpt::CachedRig& rig, const std::string&
   };
   if (path.empty()) return nullptr;
   if (void* t = pick("**/" + path)) { exact = true; return t; }
+  // Leaf exact match first
+  const auto leafSlash = path.find_last_of('/');
+  const auto leafName = leafSlash == path.npos ? path : path.substr(leafSlash + 1);
+  if (!leafName.empty()) {
+    if (void* t = pick("**/" + leafName)) { exact = true; return t; }
+    // Semantic cross-character bone aliases (e.g. breast_L_01_jnt <-> L_breast_01_jnt!)
+    const auto lo = EiemGlobalMaterials::LowerAscii(leafName);
+    auto pickSemantic = [&](size_t idx) -> void* {
+      if (void* t = RigNode(rig, idx)) { exact = true; return t; }
+      return nullptr;
+    };
+    if (lo.find("breast_l") != lo.npos || lo.find("l_breast") != lo.npos ||
+        lo.find("bust_l") != lo.npos || lo.find("l_bust") != lo.npos) {
+      if (!rig.bustL.empty()) { if (void* t = pickSemantic(rig.bustL.front())) return t; }
+    } else if (lo.find("breast_r") != lo.npos || lo.find("r_breast") != lo.npos ||
+               lo.find("bust_r") != lo.npos || lo.find("r_bust") != lo.npos) {
+      if (!rig.bustR.empty()) { if (void* t = pickSemantic(rig.bustR.front())) return t; }
+    } else if (lo.find("lthightwist") != lo.npos || lo.find("l_thightwist") != lo.npos) {
+      if (void* t = pickSemantic(rig.thighTwistL)) return t;
+      if (void* t = pickSemantic(rig.thighL)) return t;
+    } else if (lo.find("rthightwist") != lo.npos || lo.find("r_thightwist") != lo.npos) {
+      if (void* t = pickSemantic(rig.thighTwistR)) return t;
+      if (void* t = pickSemantic(rig.thighR)) return t;
+    } else if (lo.find("l_thigh") != lo.npos) {
+      if (void* t = pickSemantic(rig.thighL)) return t;
+    } else if (lo.find("r_thigh") != lo.npos) {
+      if (void* t = pickSemantic(rig.thighR)) return t;
+    } else if (lo.find("l_calf") != lo.npos) {
+      if (void* t = pickSemantic(rig.calfL)) return t;
+    } else if (lo.find("r_calf") != lo.npos) {
+      if (void* t = pickSemantic(rig.calfR)) return t;
+    } else if (lo.find("pelvis") != lo.npos) {
+      if (void* t = pickSemantic(rig.pelvisIdx)) return t;
+    } else if (lo.find("spine2") != lo.npos) {
+      if (void* t = pickSemantic(rig.spine2Idx)) return t;
+    } else if (lo.find("spine1") != lo.npos) {
+      if (void* t = pickSemantic(rig.spine1Idx)) return t;
+    } else if (lo.find("neck") != lo.npos) {
+      if (void* t = pickSemantic(rig.neckIdx)) return t;
+    } else if (lo.find("head") != lo.npos) {
+      if (void* t = pickSemantic(rig.headIdx)) return t;
+    }
+  }
+  // Fallback: walk up ancestor chain
   std::string cur = path;
   for (;;) {
     const auto slash = cur.find_last_of('/');
-    const auto leaf = slash == cur.npos ? cur : cur.substr(slash + 1);
-    if (!leaf.empty()) {
-      if (void* t = pick("**/" + leaf)) { exact = (cur == path); return t; }
-    }
     if (slash == cur.npos || slash == 0) break;
     cur.resize(slash);
+    const auto s2 = cur.find_last_of('/');
+    const auto anc = s2 == cur.npos ? cur : cur.substr(s2 + 1);
+    if (!anc.empty()) {
+      if (void* t = pick("**/" + anc)) { exact = false; return t; }
+    }
   }
   return nullptr;
-}
-
-void* RigNode(const RuntimeBodySculpt::CachedRig& rig, size_t idx) {
-  return idx < rig.nodes.size() && Alive(rig.nodes[idx].transform.Get()) ? rig.nodes[idx].transform.Get() : nullptr;
 }
 
 void MountPartSource(Mounted& m, const EffectiveRule& rule, void* rootPtr,
@@ -295,6 +342,10 @@ void MountPartSource(Mounted& m, const EffectiveRule& rule, void* rootPtr,
       if (!t) t = RigNode(rig, rig.pelvisIdx);
       if (!t) t = RigNode(rig, rig.bipRootIdx);
       mount.bones.push_back(t);
+    }
+    // Skip transient skill afterimages / VFX clones that lack a real character skeleton.
+    if (matched == 0 && !RigNode(rig, rig.pelvisIdx)) {
+      return;
     }
     mount.rootBone = RigNode(rig, rig.rootScaleIdx);
     if (!mount.rootBone) mount.rootBone = RigNode(rig, rig.bipRootIdx);
@@ -515,6 +566,14 @@ void ScanCatalog(bool manual = true) noexcept {
     cat->pendingCount = pending;
     cat->failedCount = failed;
     cat->lastError = lastRuntimeError;
+    cat->lastAlignMessage = lastAlignMessage;
+    cat->alignSeq = alignMessageSeq;
+    for (const auto& [k, m] : mounted) {
+      if (m.accessory && RuntimeStage::AccessoryAlive(*m.accessory) &&
+          RuntimeStage::AccessoryIsDualBreast(*m.accessory)) {
+        cat->dualBreastParts.insert(m.source);
+      }
+    }
     auto prev = RuntimeControls::panel.globalAttachments.ReadCatalog();
     if (manual || !prev || prev->availableParts.empty()) {
       RuntimeStage::ListAccessoryParts(cat->availableParts, &cat->availablePartLabels);
@@ -757,6 +816,93 @@ void Frame() noexcept {
         ++it;
       }
     }
+    // Phase 3: process on-demand full-body auto-align requests from the panel.
+    auto alignReqs = RuntimeControls::panel.globalAttachments.TakeAutoAlignRequests();
+    if (!alignReqs.empty()) {
+      auto cfg = RuntimeControls::panel.globalAttachments.ReadConfig();
+      bool anyUpdated = false;
+      int okCount = 0, failCount = 0;
+      std::string lastSummary;
+      for (const auto& req : alignReqs) {
+        auto* prof = req.character.empty() ? &cfg.global
+                                           : (cfg.perChar.count(req.character) ? &cfg.perChar[req.character] : nullptr);
+        if (!prof || prof->rules.empty()) {
+          lastSummary = u8"当前目标没有可对齐的部件规则";
+          continue;
+        }
+        const int iStart = (req.ruleIndex >= 0 && req.ruleIndex < int(prof->rules.size())) ? req.ruleIndex : 0;
+        const int iEnd   = (req.ruleIndex >= 0 && req.ruleIndex < int(prof->rules.size())) ? req.ruleIndex + 1 : int(prof->rules.size());
+        for (int idx = iStart; idx < iEnd; ++idx) {
+          auto& r = prof->rules[size_t(idx)];
+          if (!r.enabled || !IsPartSource(r.source)) continue;
+          const std::string keyPrefix = "studio:" + req.character + ":" + std::to_string(idx) + ":";
+          const Mounted* foundMount = nullptr;
+          const RuntimeBodySculpt::CachedRig* foundRig = nullptr;
+          for (const auto& [mk, m] : mounted) {
+            if (std::get<0>(mk).rfind(keyPrefix, 0) != 0) continue;
+            if (!m.accessory || !RuntimeStage::AccessoryAlive(*m.accessory)) continue;
+            void* ownerPtr = m.owner.Get();
+            auto rit = RuntimeBodySculpt::rigs.find(ownerPtr);
+            if (rit == RuntimeBodySculpt::rigs.end()) continue;
+            // Prefer non-preview world rig, or take whichever is live
+            if (!foundMount || (foundRig && foundRig->isPreview && !rit->second.isPreview)) {
+              foundMount = &m;
+              foundRig = &rit->second;
+            }
+          }
+          if (!foundMount || !foundRig) {
+            ++failCount;
+            lastSummary = u8"未找到已挂载的活体角色，请先让目标角色上场并等待部件加载完成";
+            continue;
+          }
+          RuntimeStage::AccessoryRigBones rb;
+          rb.pelvis = RigNode(*foundRig, foundRig->pelvisIdx);
+          rb.spine1 = RigNode(*foundRig, foundRig->spine1Idx);
+          rb.spine2 = RigNode(*foundRig, foundRig->spine2Idx);
+          rb.neck   = RigNode(*foundRig, foundRig->neckIdx);
+          rb.head   = RigNode(*foundRig, foundRig->headIdx);
+          rb.bustL  = !foundRig->bustL.empty() ? RigNode(*foundRig, foundRig->bustL.front()) : nullptr;
+          rb.bustR  = !foundRig->bustR.empty() ? RigNode(*foundRig, foundRig->bustR.front()) : nullptr;
+          rb.thighL = RigNode(*foundRig, foundRig->thighL);
+          rb.thighR = RigNode(*foundRig, foundRig->thighR);
+          rb.calfL  = RigNode(*foundRig, foundRig->calfL);
+          rb.calfR  = RigNode(*foundRig, foundRig->calfR);
+
+          auto res = RuntimeStage::AutoAlignAccessory(*foundMount->accessory, rb, req.zoneOverride);
+          if (res.ok) {
+            r.position = res.pos;
+            r.rotation = res.rot;
+            r.scale = res.scale;
+            r.uniformScale = (std::fabs(res.scale[0] - res.scale[1]) < 1e-4f && std::fabs(res.scale[1] - res.scale[2]) < 1e-4f);
+            anyUpdated = true;
+            ++okCount;
+            const std::string itemName = r.label.empty() ? r.source.substr(5) : r.label;
+            const char* modeZh = res.usedBodyMesh ? u8"身体网格" : u8"骨架比例";
+            lastSummary = std::string(u8"已自动对齐 ") + itemName + " (" + modeZh + "/" + res.zone + ")";
+            Log("[GLOBAL-ATTACH-AUTOALIGN] char=%s part=%s zone=%s mode=%s pos=(%.4f,%.4f,%.4f) scale=%.3f",
+                foundRig->character.c_str(), r.source.c_str(), res.zone.c_str(), res.note.c_str(),
+                res.pos[0], res.pos[1], res.pos[2], res.scale[0]);
+          } else {
+            ++failCount;
+            lastSummary = std::string(u8"自动对齐失败: ") + res.note;
+            Log("[GLOBAL-ATTACH-AUTOALIGN-GAP] char=%s part=%s reason=%s",
+                foundRig->character.c_str(), r.source.c_str(), res.note.c_str());
+          }
+        }
+      }
+      if (anyUpdated) {
+        RuntimeControls::panel.globalAttachments.WriteConfig(std::move(cfg));
+        RuntimeControls::panel.globalAttachments.SaveNow();
+        if (okCount > 1) {
+          lastSummary = std::string(u8"已批量自动对齐 ") + std::to_string(okCount) + u8" 个部件" +
+                        (failCount > 0 ? (std::string(u8" (") + std::to_string(failCount) + u8" 个跳过)") : "");
+        }
+      }
+      lastAlignMessage = lastSummary;
+      ++alignMessageSeq;
+      mountedStateChanged = true;
+    }
+
     if (mountedStateChanged && RuntimeControls::panel.open.load(std::memory_order_relaxed)) {
       ScanCatalog();
     }

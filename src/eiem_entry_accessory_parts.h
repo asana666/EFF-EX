@@ -46,7 +46,11 @@ struct AccessoryInstance {
   Ref go, smr, mesh;
   bool ownsMesh = false;
   std::vector<std::array<float, 16>> basePoses;
+  std::vector<Ref> boundBones;
+  int bustLSlot = -1, bustRSlot = -1;
   std::array<float, 3> pivot{0.f, 0.f, 0.f};
+  std::array<float, 3> pivotL{0.f, 0.f, 0.f};
+  std::array<float, 3> pivotR{0.f, 0.f, 0.f};
   std::array<float, 9> applied{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f};
   bool adjustApplied = false;
   struct ShapeSlot { int index = -1; std::string variable; float last = NAN; };
@@ -289,6 +293,7 @@ void DestroyAccessory(AccessoryInstance& inst) noexcept {
   inst.smr = {};
   inst.mesh = {};
   inst.ownerSkins.clear();
+  inst.boundBones.clear();
   inst.ownerRoot = {};
   inst.animationOwner.reset();
   if (inst.part && inst.part->bundle) inst.part->bundle->retireAfterFrame = RuntimeShapes::lastFrame + 4;
@@ -298,6 +303,10 @@ void DestroyAccessory(AccessoryInstance& inst) noexcept {
 bool AccessoryAlive(const AccessoryInstance& inst) noexcept {
   return Alive(inst.go.Get()) && Alive(inst.smr.Get()) && Alive(inst.mesh.Get());
 }
+
+namespace AccessoryAlign {
+inline void AnalyzeAccessoryMesh(AccessoryInstance& inst) noexcept;
+}  // namespace AccessoryAlign
 
 std::shared_ptr<AccessoryInstance> MountAccessory(const std::shared_ptr<AccessoryPart>& part,
                                                   const AccessoryMount& mount, std::string& error) noexcept {
@@ -357,8 +366,11 @@ std::shared_ptr<AccessoryInstance> MountAccessory(const std::shared_ptr<Accessor
     inst->smr = Ref::Make(smr, true);
     auto boneArr = Ref::Make(il2cpp_array_new(api.transformClass, mount.bones.size()), false);
     Require(boneArr.Get(), "accessory bone array allocation failed");
+    inst->boundBones.clear();
+    inst->boundBones.reserve(mount.bones.size());
     for (size_t i = 0; i < mount.bones.size(); ++i) {
       void* b = Alive(mount.bones[i]) ? mount.bones[i] : mount.rootBone;
+      inst->boundBones.push_back(Ref::Make(b, true));
       int idx = int(i);
       void* sa[] = {b, &idx};
       Call(api.setArrayItem, boneArr.Get(), sa);
@@ -426,11 +438,13 @@ std::shared_ptr<AccessoryInstance> MountAccessory(const std::shared_ptr<Accessor
       inst->animationOwner = part->disk->catalog->AcquireAnimationOwner();
     }
 
+    AccessoryAlign::AnalyzeAccessoryMesh(*inst);
     AccessoryDetail::ScanOwner(*inst);
     if (api.setActive) { unsigned char on = 1; void* a[] = {&on}; Call(api.setActive, inst->go.Get(), a); }
-    Log("[EFF-EX-ACCESSORY-MOUNT] part=%s/%s bones=%zu clone=%d poses=%zu shapes=%zu/%zu animOwner=%d layer=%d mask=0x%X",
+    Log("[EFF-EX-ACCESSORY-MOUNT] part=%s/%s bones=%zu clone=%d poses=%zu shapes=%zu/%zu animOwner=%d dualBreast=%d layer=%d mask=0x%X",
         part->package.c_str(), part->part.c_str(), mount.bones.size(), int(inst->ownsMesh), inst->basePoses.size(),
-        inst->shapes.size(), part->shapeControls.size(), int(bool(inst->animationOwner)), inst->layer, inst->renderMask);
+        inst->shapes.size(), part->shapeControls.size(), int(bool(inst->animationOwner)),
+        int(inst->bustLSlot >= 0 && inst->bustRSlot >= 0), inst->layer, inst->renderMask);
     return inst;
   } catch (const std::exception& e) {
     error = e.what();
@@ -449,10 +463,26 @@ void UpdateAccessory(AccessoryInstance& inst, const std::array<float, 3>& pos,
     if (inst.ownsMesh && !inst.basePoses.empty() && AccessoryDetail::Finite3(pos) && AccessoryDetail::Finite3(rotDeg)) {
       const std::array<float, 9> want{pos[0], pos[1], pos[2], rotDeg[0], rotDeg[1], rotDeg[2], scale[0], scale[1], scale[2]};
       if (!inst.adjustApplied || want != inst.applied) {
-        const auto adjust = AccessoryMath::Adjust(inst.pivot, pos, rotDeg, scale);
         std::vector<std::array<float, 16>> poses;
         poses.reserve(inst.basePoses.size());
-        for (const auto& bp : inst.basePoses) poses.push_back(AccessoryMath::Mul(bp, adjust));
+        if (inst.bustLSlot >= 0 && inst.bustRSlot >= 0) {
+          // Symmetric dual-breast mode (nipple piercings / rings / pasties):
+          // pos.x widens/narrows left & right symmetrically about each side's own pivot (zero piercing stretch!).
+          const float signL = (inst.pivotL[0] >= 0.f) ? 1.f : -1.f;
+          const auto adjL = AccessoryMath::Adjust(inst.pivotL, {signL * pos[0], pos[1], pos[2]},
+                                                  {rotDeg[0], signL * rotDeg[1], signL * rotDeg[2]}, scale);
+          const auto adjR = AccessoryMath::Adjust(inst.pivotR, {-signL * pos[0], pos[1], pos[2]},
+                                                  {rotDeg[0], -signL * rotDeg[1], -signL * rotDeg[2]}, scale);
+          const auto adjMid = AccessoryMath::Adjust(inst.pivot, {0.f, pos[1], pos[2]},
+                                                    {rotDeg[0], 0.f, 0.f}, scale);
+          for (size_t bi = 0; bi < inst.basePoses.size(); ++bi) {
+            const auto& adj = (int(bi) == inst.bustLSlot) ? adjL : (int(bi) == inst.bustRSlot) ? adjR : adjMid;
+            poses.push_back(AccessoryMath::Mul(inst.basePoses[bi], adj));
+          }
+        } else {
+          const auto adjust = AccessoryMath::Adjust(inst.pivot, pos, rotDeg, scale);
+          for (const auto& bp : inst.basePoses) poses.push_back(AccessoryMath::Mul(bp, adjust));
+        }
         auto arr = Ref::Make(il2cpp_array_new(api.matrixClass, poses.size()), false);
         Require(arr.Get(), "accessory bindpose array allocation failed");
         memcpy(reinterpret_cast<char*>(arr.Get()) + 32, poses.data(), poses.size() * sizeof(poses[0]));
@@ -531,3 +561,4 @@ void ListAccessoryParts(std::vector<std::string>& out, std::map<std::string, std
 
 }  // namespace RuntimeStage
 }  // namespace Entry
+#include "eiem_entry_accessory_autoalign.h"  // EFF-EX: full-body landmark auto-align (Phase 3)

@@ -151,6 +151,36 @@ void UpdateAccessory(AccessoryInstance& inst, const std::array<float, 3>& pos,
                      const std::array<float, 3>& rotDeg, const std::array<float, 3>& scale) noexcept;
 void DestroyAccessory(AccessoryInstance& inst) noexcept;
 bool AccessoryAlive(const AccessoryInstance& inst) noexcept;
+#ifndef EIEM_ACCESSORY_ALIGN_DEFINED
+#define EIEM_ACCESSORY_ALIGN_DEFINED 1
+struct AccessoryRigBones {
+  void* pelvis = nullptr;
+  void* spine1 = nullptr;
+  void* spine2 = nullptr;
+  void* neck = nullptr;
+  void* head = nullptr;
+  void* bustL = nullptr;
+  void* bustR = nullptr;
+  void* thighL = nullptr;
+  void* thighR = nullptr;
+  void* calfL = nullptr;
+  void* calfR = nullptr;
+};
+struct AccessoryAlignResult {
+  bool ok = false;
+  bool usedBodyMesh = false;
+  bool dualBreast = false;
+  std::string zone;
+  std::string note;
+  std::array<float, 3> pos{0.f, 0.f, 0.f};
+  std::array<float, 3> rot{0.f, 0.f, 0.f};
+  std::array<float, 3> scale{1.f, 1.f, 1.f};
+};
+#endif
 void ListAccessoryParts(std::vector<std::string>& out, std::map<std::string, std::string>* labels = nullptr) noexcept;
+AccessoryAlignResult AutoAlignAccessory(const AccessoryInstance& inst,
+                                        const AccessoryRigBones& rig,
+                                        int zoneOverride = 0) noexcept;
+bool AccessoryIsDualBreast(const AccessoryInstance& inst) noexcept;
 }  // namespace RuntimeStage
 }  // namespace Entry

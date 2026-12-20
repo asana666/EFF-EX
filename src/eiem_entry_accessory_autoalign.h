@@ -241,7 +241,8 @@ inline bool IsLikelyBodySmr(void* smr, void* mesh, size_t vCount, int& scoreOut,
 }
 
 inline bool FindBestBodySmr(const AccessoryInstance& inst, void*& bestSmr, void*& bestMesh,
-                            bool& bestIsBody, std::string& bestName) noexcept {
+                            bool& bestIsBody, std::string& bestName,
+                            const AccessoryRigBones* rig = nullptr) noexcept {
   bestSmr = nullptr;
   bestMesh = nullptr;
   bestIsBody = false;
@@ -265,12 +266,32 @@ inline bool FindBestBodySmr(const AccessoryInstance& inst, void*& bestSmr, void*
     int sc = 0;
     bool isBody = false;
     std::string nm;
-    if (vc > 0 && IsLikelyBodySmr(smr, mesh, size_t(vc), sc, isBody, nm) && sc > bestScore) {
-      bestScore = sc;
-      bestSmr = smr;
-      bestMesh = mesh;
-      bestIsBody = isBody;
-      bestName = std::move(nm);
+    if (vc > 0 && IsLikelyBodySmr(smr, mesh, size_t(vc), sc, isBody, nm)) {
+      try {
+        auto bObj = Ref::Make(Call(UnityApi::smrBonesGet, smr), false);
+        size_t bc = 0;
+        if (bObj.Get() && ArrayLength(bObj.Get(), &bc) && bc > 0) {
+          if (bc >= 15) sc += 6000;
+          if (rig) {
+            const auto bones = RuntimeShapes::Array<void*>(bObj.Get(), bc);
+            bool hasTorso = false, hasBust = false;
+            for (void* tr : bones) {
+              if (!tr) continue;
+              if ((rig->pelvis && tr == rig->pelvis) || (rig->spine1 && tr == rig->spine1)) hasTorso = true;
+              if ((rig->bustL && tr == rig->bustL) || (rig->bustR && tr == rig->bustR)) hasBust = true;
+            }
+            if (hasTorso) sc += 8000;
+            if (hasBust) sc += 4000;
+          }
+        }
+      } catch (...) {}
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestSmr = smr;
+        bestMesh = mesh;
+        bestIsBody = isBody;
+        bestName = std::move(nm);
+      }
     }
   };
 
@@ -428,13 +449,16 @@ struct BodyLandmarks {
   V3 crotchApex{};
   V3 crotchDpel{};
   bool hasNipples = false;
+  bool nipUsedDensity = false;
+  float nipDensRatioL = 0.f, nipDensRatioR = 0.f;
   V3 nippleL{}, nippleR{};
   V3 nipLdBL{}, nipRdBR{};
   bool hasBack = false;
   V3 backSpine1{};
   bool hasNeckSurface = false;
   V3 neckCenter{};
-  float neckRadius = 0.0261f;
+  float neckRx = 0.0281f, neckRy = 0.0293f;
+  float neckRadius = 0.0293f;
 
   // Retained rest-pose body vertices (with active BlendShapes applied) for limb centroid fallback.
   std::vector<V3> restVerts;
@@ -491,10 +515,10 @@ inline bool SynthesizeDualBreastBindposes(AccessoryInstance& inst,
         const V3 pL{invL[12], invL[13], invL[14]};
         const V3 pR{invR[12], invR[13], invR[14]};
         const M4 R = buildRot(lm->L, lm->F, lm->U);
-        // Yvonne baseline rest-pose nipple offset relative to breast_L/R_01_jnt:
-        // dBL_lfu = (+0.0238, +0.0689, +0.0337)
-        const V3 initL = Add(pL, Add(Scale3(lm->L, +0.0238f), Add(Scale3(lm->F, 0.0689f), Scale3(lm->U, 0.0337f))));
-        const V3 initR = Add(pR, Add(Scale3(lm->L, -0.0238f), Add(Scale3(lm->F, 0.0689f), Scale3(lm->U, 0.0337f))));
+        // Yvonne baseline sculpted-nipple pole offset relative to breast_L/R_01_jnt:
+        // dBL_lfu = (+0.0280, +0.0704, +0.0372)
+        const V3 initL = Add(pL, Add(Scale3(lm->L, +0.0280f), Add(Scale3(lm->F, 0.0704f), Scale3(lm->U, 0.0372f))));
+        const V3 initR = Add(pR, Add(Scale3(lm->L, -0.0280f), Add(Scale3(lm->F, 0.0704f), Scale3(lm->U, 0.0372f))));
         const V3 initMid = Scale3(Add(initL, initR), 0.5f);
         inst.basePoses[size_t(inst.bustLSlot)] = buildBp(lm->bodyBindPoses[size_t(bL)], initL, R, inst.pivotL);
         inst.basePoses[size_t(inst.bustRSlot)] = buildBp(lm->bodyBindPoses[size_t(bR)], initR, R, inst.pivotR);
@@ -532,8 +556,8 @@ inline bool SynthesizeDualBreastBindposes(AccessoryInstance& inst,
     const V3 L_W = Norm(lr, {-1.f, 0.f, 0.f});
     const V3 F_W = Norm(Cross(U_W, L_W), {0.f, 0.f, 1.f});
     const M4 R = buildRot(L_W, F_W, U_W);
-    const V3 initL = Add(pL, Add(Scale3(L_W, +0.0238f), Add(Scale3(F_W, 0.0689f), Scale3(U_W, 0.0337f))));
-    const V3 initR = Add(pR, Add(Scale3(L_W, -0.0238f), Add(Scale3(F_W, 0.0689f), Scale3(U_W, 0.0337f))));
+    const V3 initL = Add(pL, Add(Scale3(L_W, +0.0280f), Add(Scale3(F_W, 0.0704f), Scale3(U_W, 0.0372f))));
+    const V3 initR = Add(pR, Add(Scale3(L_W, -0.0280f), Add(Scale3(F_W, 0.0704f), Scale3(U_W, 0.0372f))));
     const V3 initMid = Scale3(Add(initL, initR), 0.5f);
     inst.basePoses[size_t(inst.bustLSlot)] = buildBp(w2lL, initL, R, inst.pivotL);
     inst.basePoses[size_t(inst.bustRSlot)] = buildBp(w2lR, initR, R, inst.pivotR);
@@ -557,7 +581,7 @@ inline BodyLandmarks ScanTargetBody(const AccessoryInstance& inst, const Accesso
   void* bestMesh = nullptr;
   bool bestIsBody = false;
   std::string bestName;
-  if (!FindBestBodySmr(inst, bestSmr, bestMesh, bestIsBody, bestName)) {
+  if (!FindBestBodySmr(inst, bestSmr, bestMesh, bestIsBody, bestName, &rig)) {
     // No readable body mesh: fall back to live skeleton positions for torso-ratio fallback.
     lm.hasPelvis = ReadWorldPos(rig.pelvis, lm.pPelvis);
     lm.hasNeck = ReadWorldPos(rig.neck, lm.pNeck);
@@ -765,22 +789,87 @@ inline BodyLandmarks ScanTargetBody(const AccessoryInstance& inst, const Accesso
       }
 
       if (maxFL > -1e8f && maxFR > -1e8f) {
-        V3 sumL{0.f, 0.f, 0.f}, sumR{0.f, 0.f, 0.f};
-        int cL = 0, cR = 0;
-        for (size_t k = 0; k < vc; ++k) {
-          const V3 q = proj(lm.restVerts[k]);
-          const bool okL = useWeights
-              ? (wBustL[k] > 0.20f && wBustL[k] >= wBustR[k] && q[0] > 0.015f && q[1] >= maxFL - 0.004f)
-              : (wArm[k] <= 0.20f && q[0] > 0.020f && q[0] < 0.16f && std::fabs(q[2] - bustLP[2]) < 0.085f && q[1] >= maxFL - 0.004f);
-          const bool okR = useWeights
-              ? (wBustR[k] > 0.20f && wBustR[k] > wBustL[k] && q[0] < -0.015f && q[1] >= maxFR - 0.004f)
-              : (wArm[k] <= 0.20f && q[0] < -0.020f && q[0] > -0.16f && std::fabs(q[2] - bustRP[2]) < 0.085f && q[1] >= maxFR - 0.004f);
-          if (okL) { sumL = Add(sumL, lm.restVerts[k]); ++cL; }
-          else if (okR) { sumR = Add(sumR, lm.restVerts[k]); ++cR; }
-        }
-        if (cL > 0 && cR > 0) {
-          lm.nippleL = Scale3(sumL, 1.f / float(cL));
-          lm.nippleR = Scale3(sumR, 1.f / float(cR));
+        auto findNipplePeak = [&](bool isLeft, float maxF, float& ratioOut, bool& usedDensOut) -> std::pair<bool, V3> {
+          ratioOut = 0.f;
+          usedDensOut = false;
+          std::vector<size_t> cap;
+          V3 fSum{0.f, 0.f, 0.f};
+          int fCnt = 0;
+          for (size_t k = 0; k < vc; ++k) {
+            const V3 q = proj(lm.restVerts[k]);
+            const bool inSide = useWeights
+                ? (isLeft ? (wBustL[k] > 0.20f && wBustL[k] >= wBustR[k] && q[0] > 0.015f)
+                          : (wBustR[k] > 0.20f && wBustR[k] > wBustL[k] && q[0] < -0.015f))
+                : (isLeft ? (wArm[k] <= 0.20f && q[0] > 0.020f && q[0] < 0.16f && std::fabs(q[2] - bustLP[2]) < 0.085f)
+                          : (wArm[k] <= 0.20f && q[0] < -0.020f && q[0] > -0.16f && std::fabs(q[2] - bustRP[2]) < 0.085f));
+            if (!inSide) continue;
+            if (q[1] >= maxF - 0.004f) { fSum = Add(fSum, lm.restVerts[k]); ++fCnt; }
+            if (q[1] >= maxF - 0.022f) cap.push_back(k);
+          }
+          if (fCnt == 0) return {false, {}};
+          const V3 maxFAvg = Scale3(fSum, 1.f / float(fCnt));
+          if (cap.size() >= 24) {
+            if (cap.size() > 1200) {
+              std::vector<size_t> sub;
+              sub.reserve(1200);
+              const size_t n = cap.size();
+              for (size_t i = 0; i < 1200; ++i) sub.push_back(cap[(i * n) / 1200]);
+              cap.swap(sub);
+            }
+            const size_t m = cap.size();
+            constexpr float kRad2 = 0.0035f * 0.0035f;
+            std::vector<int> dens(m, 0);
+            int maxDens = 0;
+            size_t bestIdx = 0;
+            for (size_t i = 0; i < m; ++i) {
+              const V3& pi = lm.restVerts[cap[i]];
+              int d = 0;
+              for (size_t j = 0; j < m; ++j) {
+                const V3& pj = lm.restVerts[cap[j]];
+                const float dx = pi[0] - pj[0], dy = pi[1] - pj[1], dz = pi[2] - pj[2];
+                if (dx * dx + dy * dy + dz * dz <= kRad2) ++d;
+              }
+              dens[i] = d;
+              if (d > maxDens) { maxDens = d; bestIdx = i; }
+            }
+            std::vector<int> tmp = dens;
+            std::nth_element(tmp.begin(), tmp.begin() + m / 2, tmp.end());
+            const int medianDens = tmp[m / 2];
+            ratioOut = float(maxDens) / float((std::max)(medianDens, 1));
+            if (maxDens >= 12 && ratioOut >= 2.2f) {
+              const int thresh = int(0.85f * float(maxDens));
+              const V3& peakPt = lm.restVerts[cap[bestIdx]];
+              constexpr float kGuard2 = 0.015f * 0.015f;
+              V3 dSum{0.f, 0.f, 0.f};
+              int dCnt = 0;
+              for (size_t i = 0; i < m; ++i) {
+                if (dens[i] < thresh) continue;
+                const V3& pi = lm.restVerts[cap[i]];
+                const float dx = pi[0] - peakPt[0], dy = pi[1] - peakPt[1], dz = pi[2] - peakPt[2];
+                if (dx * dx + dy * dy + dz * dz <= kGuard2) {
+                  dSum = Add(dSum, pi);
+                  ++dCnt;
+                }
+              }
+              if (dCnt > 0) {
+                usedDensOut = true;
+                return {true, Scale3(dSum, 1.f / float(dCnt))};
+              }
+            }
+          }
+          return {true, maxFAvg};
+        };
+
+        float rL = 0.f, rR = 0.f;
+        bool usedL = false, usedR = false;
+        const auto pL = findNipplePeak(true, maxFL, rL, usedL);
+        const auto pR = findNipplePeak(false, maxFR, rR, usedR);
+        lm.nipDensRatioL = rL;
+        lm.nipDensRatioR = rR;
+        lm.nipUsedDensity = usedL || usedR;
+        if (pL.first && pR.first) {
+          lm.nippleL = pL.second;
+          lm.nippleR = pR.second;
           if (lm.hasBustL) {
             const V3 d = Sub(lm.nippleL, lm.pBustL);
             lm.nipLdBL = {Dot(d, lm.L), Dot(d, lm.F), Dot(d, lm.U)};
@@ -822,40 +911,46 @@ inline BodyLandmarks ScanTargetBody(const AccessoryInstance& inst, const Accesso
     }
 
     // (d) Neck cross-section AT the exact choker wearing height (+4.0cm above Bip001_Neck) in REST POSE.
-    //     Verified: Yvonne at dz=+0.040m -> ctr=(0, +0.0131, +0.0400) in LFU, r=0.0261m.
+    //     Uses 5th-95th percentile bounding midpoint (immune to uneven front/back vertex density).
+    //     Verified: Yvonne at dz=+0.040m -> mid_y=+0.0083 vs neck_y=+0.0113 (d=-0.0030), rx=0.0281, ry=0.0293.
     if (lm.hasNeck && lm.isTrueBodyMesh) {
       const float targetU = neckP[2] + 0.040f * torsoScale;
-      V3 sum{0.f, 0.f, 0.f};
-      std::vector<V3> sPts;
+      std::vector<float> qLs, qFs;
       for (const auto& vp : lm.restVerts) {
         const V3 q = proj(vp);
-        if (std::fabs(q[0]) < 0.060f && std::fabs(q[1] - neckP[1]) < 0.060f &&
+        if (std::fabs(q[0]) < 0.048f && std::fabs(q[1] - neckP[1]) < 0.055f &&
             std::fabs(q[2] - targetU) < 0.006f) {
-          sum = Add(sum, vp);
-          sPts.push_back(vp);
+          qLs.push_back(q[0]);
+          qFs.push_back(q[1]);
         }
       }
-      if (sPts.size() >= 10) {
-        const V3 ctr = Scale3(sum, 1.f / float(sPts.size()));
-        float rSum = 0.f;
-        for (const auto& p : sPts) {
-          const V3 d = Sub(p, ctr);
-          const V3 radial = Sub(d, Scale3(lm.U, Dot(d, lm.U)));
-          rSum += Len(radial);
-        }
-        lm.neckCenter = ctr;
-        lm.neckRadius = std::clamp(rSum / float(sPts.size()), 0.018f, 0.055f);
+      if (qLs.size() >= 10) {
+        std::sort(qLs.begin(), qLs.end());
+        std::sort(qFs.begin(), qFs.end());
+        const size_t lo = qLs.size() * 5 / 100;
+        const size_t hi = qLs.size() - 1 - lo;
+        const float minL = qLs[lo], maxL = qLs[hi];
+        const float minF = qFs[lo], maxF = qFs[hi];
+        const float rx = 0.5f * (maxL - minL);
+        const float ry = 0.5f * (maxF - minF);
+        const float midL = 0.5f * (minL + maxL);
+        const float midF = 0.5f * (minF + maxF);
+        lm.neckCenter = Add(lm.origin, Add(Scale3(lm.L, midL), Add(Scale3(lm.F, midF), Scale3(lm.U, targetU))));
+        lm.neckRx = std::clamp(rx, 0.018f, 0.050f);
+        lm.neckRy = std::clamp(ry, 0.018f, 0.050f);
+        lm.neckRadius = (std::max)(lm.neckRx, lm.neckRy);
         lm.hasNeckSurface = true;
       }
     }
 
-    Log("[GLOBAL-ATTACH-AUTOALIGN-DIAG] mode=rest-bp body=%s trueBody=%d vc=%zu shapes=%d bustW=(%d,%d) nipL_dBL=(%.4f,%.4f,%.4f) nipR_dBR=(%.4f,%.4f,%.4f) crotch_dPel=(%.4f,%.4f,%.4f) neckR=%.4f",
+    Log("[GLOBAL-ATTACH-AUTOALIGN-DIAG] mode=rest-bp body=%s trueBody=%d vc=%zu shapes=%d bustW=(%d,%d) nipMode=%s(%.1f,%.1f) nipL_dBL=(%.4f,%.4f,%.4f) nipR_dBR=(%.4f,%.4f,%.4f) crotch_dPel=(%.4f,%.4f,%.4f) neckR=(%.4f,%.4f)",
         lm.bodyMeshName.c_str(), int(lm.isTrueBodyMesh), vc, lm.activeShapesApplied,
         lm.bustVertsL, lm.bustVertsR,
+        lm.nipUsedDensity ? "dens" : "maxF", lm.nipDensRatioL, lm.nipDensRatioR,
         lm.nipLdBL[0], lm.nipLdBL[1], lm.nipLdBL[2],
         lm.nipRdBR[0], lm.nipRdBR[1], lm.nipRdBR[2],
         lm.crotchDpel[0], lm.crotchDpel[1], lm.crotchDpel[2],
-        lm.hasNeckSurface ? lm.neckRadius : 0.f);
+        lm.hasNeckSurface ? lm.neckRx : 0.f, lm.hasNeckSurface ? lm.neckRy : 0.f);
   } catch (...) {}
 
   return lm;
@@ -939,8 +1034,8 @@ inline void AnalyzeAccessoryMesh(AccessoryInstance& inst) noexcept {
       if (Len(eLraw) > 0.02f) {
         const V3 eL = Norm(eLraw, {-1.f, 0.f, 0.f});
         const V3 eF = Norm(Cross(eU, eL), zUpMesh ? V3{0.f, -1.f, 0.f} : V3{0.f, 0.f, 1.f});
-        const V3 expNipL = Add(srcBL, Add(Scale3(eL, +0.0238f), Add(Scale3(eF, 0.0689f), Scale3(eU, 0.0337f))));
-        const V3 expNipR = Add(srcBR, Add(Scale3(eL, -0.0238f), Add(Scale3(eF, 0.0689f), Scale3(eU, 0.0337f))));
+        const V3 expNipL = Add(srcBL, Add(Scale3(eL, +0.0280f), Add(Scale3(eF, 0.0704f), Scale3(eU, 0.0372f))));
+        const V3 expNipR = Add(srcBR, Add(Scale3(eL, -0.0280f), Add(Scale3(eF, 0.0704f), Scale3(eU, 0.0372f))));
         if (!hasBoxL || Len(Sub(boxCtrL, expNipL)) < 0.048f) inst.pivotL = expNipL;
         if (!hasBoxR || Len(Sub(boxCtrR, expNipR)) < 0.048f) inst.pivotR = expNipR;
       }
@@ -1107,6 +1202,18 @@ AccessoryAlignResult AutoAlignAccessory(AccessoryInstance& inst,
         out.note = "skeleton torso-ratio";
         return out;
       }
+      {
+        AccessoryAlign::V3 livePel{}, liveNck{};
+        if (AccessoryAlign::ReadWorldPos(rig.pelvis, livePel) && AccessoryAlign::ReadWorldPos(rig.neck, liveNck)) {
+          const float ratio = std::clamp(AccessoryAlign::Len(AccessoryAlign::Sub(liveNck, livePel)) / 0.4313f, 0.75f, 1.20f);
+          const float dy = std::clamp((1.f - ratio) * 0.1504f, -0.025f, 0.025f);
+          out.pos = zUpMesh ? AccessoryAlign::V3{0.f, 0.f, dy} : AccessoryAlign::V3{0.f, dy, 0.f};
+          out.scale = {1.f, 1.f, 1.f};
+          out.ok = true;
+          out.note = "skeleton live-torso-ratio";
+          return out;
+        }
+      }
       out.note = "crotch landmark unavailable";
       return out;
     }
@@ -1156,10 +1263,10 @@ AccessoryAlignResult AutoAlignAccessory(AccessoryInstance& inst,
       if (lm.hasNeckSurface && AccessoryAlign::Invert4x4(inst.basePoses[size_t(slot)], invBp)) {
         const AccessoryAlign::V3 srcNeck{invBp[12], invBp[13], invBp[14]};
         const bool zUpMesh = std::fabs(srcNeck[2]) > std::fabs(srcNeck[1]);
-        // Yvonne rest-pose neck slice at dz=+0.040m above Bip001_Neck: ctr_y=-0.0018 vs neck_y=+0.0113 (d=-0.0131), r=0.0261m.
+        // Yvonne rest-pose neck bounding midpoint at dz=+0.040m above Bip001_Neck: mid_y=+0.0083 vs neck_y=+0.0113 (d=-0.0030).
         const AccessoryAlign::V3 srcNeckRef = zUpMesh
-            ? AccessoryAlign::V3{srcNeck[0], srcNeck[1] - 0.0131f, srcNeck[2] + 0.0400f}
-            : AccessoryAlign::V3{srcNeck[0], srcNeck[1] + 0.0400f, srcNeck[2] + 0.0131f};
+            ? AccessoryAlign::V3{srcNeck[0], srcNeck[1] - 0.0030f, srcNeck[2] + 0.0400f}
+            : AccessoryAlign::V3{srcNeck[0], srcNeck[1] + 0.0400f, srcNeck[2] + 0.0030f};
         AccessoryAlign::V3 targetNeckMesh{};
         if (AccessoryAlign::RestBodyToAccessoryMesh(inst, lm, slot, lm.idxNeck, lm.neckCenter, targetNeckMesh)) {
           out.pos = AccessoryAlign::Sub(targetNeckMesh, srcNeckRef);
@@ -1171,12 +1278,14 @@ AccessoryAlignResult AutoAlignAccessory(AccessoryInstance& inst,
             out.pos[1] = std::clamp(out.pos[1], -0.010f, 0.010f);
             out.pos[2] = std::clamp(out.pos[2], -0.016f, 0.016f);
           }
-          float s = std::clamp(lm.neckRadius / 0.0261f, 0.85f, 1.18f);
-          // C0_Choker already clears ~3.1-3.4cm radius: keep 1.0x unless girth differs substantially (>18%).
-          if (std::fabs(s - 1.f) < 0.18f) s = 1.f;
+          // Inner-ring envelope scaling against C0_Choker_W0 clearance (rx=0.0290, ry=0.0308) / Yvonne (0.0281, 0.0293).
+          const float sReq = (std::max)(lm.neckRx / 0.0285f, lm.neckRy / 0.0295f);
+          float s = 1.f;
+          if (sReq > 1.02f) s = std::clamp(sReq * 1.02f, 1.f, 1.28f);
+          else if (sReq < 0.92f) s = std::clamp(sReq * 1.02f, 0.80f, 1.f);
           out.scale = {s, s, s};
           out.ok = true;
-          out.note = "rest-bp neck-fixed40";
+          out.note = "rest-bp neck-envelope";
           return out;
         }
       }

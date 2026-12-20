@@ -252,10 +252,14 @@ void* ResolveRigBone(const RuntimeBodySculpt::CachedRig& rig, const std::string&
       return nullptr;
     };
     if (lo.find("breast_l") != lo.npos || lo.find("l_breast") != lo.npos ||
-        lo.find("bust_l") != lo.npos || lo.find("l_bust") != lo.npos) {
+        lo.find("breast_base_l") != lo.npos || lo.find("xiong_l") != lo.npos ||
+        lo.find("bust_l") != lo.npos || lo.find("l_bust") != lo.npos ||
+        lo.find("boob_l") != lo.npos || lo.find("l_boob") != lo.npos) {
       if (!rig.bustL.empty()) { if (void* t = pickSemantic(rig.bustL.front())) return t; }
     } else if (lo.find("breast_r") != lo.npos || lo.find("r_breast") != lo.npos ||
-               lo.find("bust_r") != lo.npos || lo.find("r_bust") != lo.npos) {
+               lo.find("breast_base_r") != lo.npos || lo.find("xiong_r") != lo.npos ||
+               lo.find("bust_r") != lo.npos || lo.find("r_bust") != lo.npos ||
+               lo.find("boob_r") != lo.npos || lo.find("r_boob") != lo.npos) {
       if (!rig.bustR.empty()) { if (void* t = pickSemantic(rig.bustR.front())) return t; }
     } else if (lo.find("lthightwist") != lo.npos || lo.find("l_thightwist") != lo.npos) {
       if (void* t = pickSemantic(rig.thighTwistL)) return t;

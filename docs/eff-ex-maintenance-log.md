@@ -42,6 +42,16 @@
 
 ## 時間軸（新的在上）
 
+### 2026-12-19 10:00 — 自動對齊架構重寫：純 Rest-Pose Bind-Space 對齊（消除待機姿勢誤差）
+
+- **問題診斷（來自 `eff_log.previous.txt` 與 Python Rest-Pose 網格比對）**：
+  - 舊版用 `l2w * bindPoses` 在**當前動畫姿勢**下掃描，導致同一角色 `lizhiyan` 數秒內 `nipL`/`nipR` 抖動 2–3cm、`crotchU` 在 `0.000` 與 `-0.195` 間跳變、頸部傾斜切出橢圓導致項圈 `scale=1.15–1.16`。
+  - `AnalyzeAccessoryMesh` 在掛載瞬間以世界軸 `U_W={0,1,0}` 重算雙胸綁定姿勢，把待機俯仰角永久鎖進 `basePoses`（造成 1–2cm 固定誤差）。
+  - `IsLeftBustBone` / `IsRightBustBone` 漏匹配賽希的 `breast_base_l_a_01_jnt_ctrl` / `breast_base_r_a_01_jnt_ctrl`。
+  - 伊馮與李芷妍的胯下在 `|x|<10mm` 均為 0 頂點；改 `|left|<16mm` 後精確命中伊馮基準 `dPel=(0, +0.0080, -0.1504)`。
+- **修正**：
+  - `src/eiem_entry_accessory_autoalign.h`、`src/entry_stage_api.h`、`src/eiem_entry_global_attachments.h`：全面改用純靜止綁定空間（`verts + 即時 BlendShape` + `inv(bodyBindPose)`）掃描與反算（`boneLocal = bodyBindPose * restLandmark; meshPt = inv(accBasePose) * boneLocal`），完全消除動畫姿勢干擾；雙胸點擊對齊時自動以最新啟用身體網格的 `bodyBindPose` 重建 `basePoses`；項圈固定取 `dz=+0.040m` 靜止圓柱並加 `±18%` 死區防膨脹；補齊 `breast_base_l/r`、`xiong_`、`boob_` 識別。
+
 ### 2026-12-18 20:40 — 階段 3 實作：全身解剖地標一鍵自動對齊＋雙胸對稱乳釘模式＋胸骨別名與殘影過濾
 
 - **新檔** `src/eiem_entry_accessory_autoalign.h`（TU8，由 `eiem_entry_accessory_parts.h` 引入）：

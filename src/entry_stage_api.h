@@ -178,7 +178,7 @@ struct AccessoryAlignResult {
 };
 #endif
 void ListAccessoryParts(std::vector<std::string>& out, std::map<std::string, std::string>* labels = nullptr) noexcept;
-AccessoryAlignResult AutoAlignAccessory(const AccessoryInstance& inst,
+AccessoryAlignResult AutoAlignAccessory(AccessoryInstance& inst,
                                         const AccessoryRigBones& rig,
                                         int zoneOverride = 0) noexcept;
 bool AccessoryIsDualBreast(const AccessoryInstance& inst) noexcept;

@@ -224,33 +224,42 @@ struct ClothColliderDef {
 };
 struct ClothProfile {
   float gravity=0,damping=.15f,animationPoseRatio=1;
+  std::optional<float> radius;
   std::optional<float> angleRestoration;
   std::optional<ClothAngleLimit> angleLimit;
   ClothInertia inertia;
   std::optional<float> maxDistance;
   bool operator==(const ClothProfile& other) const {
     return gravity==other.gravity&&damping==other.damping&&animationPoseRatio==other.animationPoseRatio&&
+           radius==other.radius&&
            angleRestoration==other.angleRestoration&&angleLimit==other.angleLimit&&inertia==other.inertia&&
            maxDistance==other.maxDistance;
   }
 };
 struct ClothProfileInputs {
-  Expr gravity,damping,animationPoseRatio,angleRestoration;
+  Expr gravity,damping,animationPoseRatio,radius,angleRestoration;
   Expr angleLimit,angleLimitStiffness;
   Expr worldInertia,localInertia,worldInertiaSmoothing,previewWorldInertia;
   Expr maxDistance,previewMaxDistance;
   std::vector<std::string> colliderRefs;
   int32_t colliderMode=1; // 1=Point, 2=Edge
+  bool chain=false;
+  int32_t chainDepth=0; // 0=unlimited when chain=true
   bool HasPreviewOverrides() const {return previewWorldInertia||previewMaxDistance;}
-  ClothProfile Evaluate(const EiemVariables& values,bool preview=false) const {
+  ClothProfile Evaluate(const EiemVariables& values,bool preview=false,bool clampRuntime=false) const {
     const auto read=[&](const Expr& expr,double maximum,const char* field){
       const auto value=expr->Evaluate(values);
+      if(clampRuntime){
+        Check(std::isfinite(value),std::string("ClothProfile field non-finite: ")+field);
+        return float(std::clamp(value,0.0,maximum));
+      }
       Check(std::isfinite(value)&&value>=0&&value<=maximum,
             std::string("ClothProfile field outside supported range: ")+field);
       return float(value);
     };
     ClothProfile result{read(gravity,10,"gravity"),read(damping,1,"damping"),
                         read(animationPoseRatio,1,"animation_pose_ratio")};
+    if(radius)result.radius=read(radius,1,"radius");
     if(angleRestoration)result.angleRestoration=read(angleRestoration,1,"angle_restoration");
     if(angleLimit)result.angleLimit=ClothAngleLimit{read(angleLimit,180,"angle_limit"),
                                                   read(angleLimitStiffness,1,"angle_limit_stiffness")};
@@ -273,6 +282,8 @@ struct GlobalCloth {
   bool requiresCustomAnimation=false;
   std::vector<ClothColliderDef> colliders;
   int32_t colliderMode=1;
+  bool chain=false;
+  int32_t chainDepth=0;
 };
 // EFF-EX: global bone sculpt / bone attach rules (target=game.character.bones, scope=global).
 struct GlobalBoneSculpt {
@@ -330,6 +341,22 @@ inline constexpr std::array<const char*,7> BoneInputs{
 inline constexpr std::array<const char*,7> BoneOutputs{
   "target.rotation_offset","target.position_offset.x","target.position_offset.y","target.position_offset.z",
   "target.scale_multiplier.x","target.scale_multiplier.y","target.scale_multiplier.z"};
+enum class BonePosePhase : uint8_t {
+  Auto = 0,       // default backward-compatible policy (pre-cloth for cloth bones, both/auto for non-cloth)
+  PreCloth = 1,   // strictly before game physics solving (feeds physics input, never overwrites post-cloth)
+  PostCloth = 2,  // strictly after game physics solving (waits for CompleteMasterJob, overrides solved pose)
+  Both = 3,       // runs both before physics (feeds input) and after physics (re-enforces solved pose)
+};
+inline BonePosePhase ParseBonePosePhase(const std::string& raw) {
+  std::string s = Trim(raw);
+  std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+  if (s.empty() || s == "auto") return BonePosePhase::Auto;
+  if (s == "pre_cloth" || s == "pre") return BonePosePhase::PreCloth;
+  if (s == "post_cloth" || s == "post") return BonePosePhase::PostCloth;
+  if (s == "both") return BonePosePhase::Both;
+  Check(false, "invalid bone pose phase (expected auto, pre_cloth, post_cloth, or both): " + raw);
+  return BonePosePhase::Auto;
+}
 struct BonePoseRule {
   using Values=std::array<double,BoneOutputs.size()>;
   using Limits=std::pair<double,double>;
@@ -339,6 +366,7 @@ struct BonePoseRule {
   std::array<Limits,3> limits{};
   unsigned reads=0,writes=0;
   bool conditionUsesSource=false;
+  BonePosePhase phase=BonePosePhase::Auto;
   std::optional<EiemAuthorBoneAnimation::PlaneTrack> planeTrack;
   Expr influence;
   bool ReadsRotation() const {return planeTrack.has_value()||(reads&1);}
@@ -452,6 +480,8 @@ struct GlobalBonePoseRule {
   bool conditionUsesSource=false;
   bool requiresCustomAnimation=false;
   bool exactTarget=false;
+  bool global=true;
+  BonePosePhase phase=BonePosePhase::Auto;
   std::optional<EiemAuthorBoneAnimation::PlaneTrack> planeTrack;
   std::optional<ChainPoseConfig> chainPose;
   std::optional<PullPoseConfig> pullPose;
@@ -827,9 +857,10 @@ template<class Section>std::shared_ptr<Program> Declare(const std::vector<Sectio
       Check(p->scriptVersion>=3&&section.id.size()>6,"Spring requires script_version=3 and a named section");
       const auto& v=section.values;
       for(const auto& [k,val]:v)
-        Check(k=="variable"||k=="input"||k=="stiffness"||k=="damping"||k=="default"||
+        Check(k=="variable"||k=="input"||k=="stiffness"||k=="damping"||k=="default"||k=="initial"||
               k=="min"||k=="max"||k=="public"||k=="label"||k=="description"||k=="group",
               "unknown Spring field: "+k);
+      Check(!(v.count("default")&&v.count("initial")),"Spring cannot set both default and initial");
       Check(v.count("variable")&&v.count("input"),"Spring requires variable and input");
       auto get=[&](const char* k,const std::string& fallback){auto f=v.find(k);return f==v.end()?fallback:f->second;};
       Parameter d;
@@ -847,7 +878,7 @@ template<class Section>std::shared_ptr<Program> Declare(const std::vector<Sectio
       if(v.count("min"))d.minimum=Number(v.at("min"));
       if(v.count("max"))d.maximum=Number(v.at("max"));
       Check(d.minimum<=d.maximum,"invalid Spring range");
-      d.initial=v.count("default")?Number(v.at("default")):0.0;
+      d.initial=v.count("default")?Number(v.at("default")):(v.count("initial")?Number(v.at("initial")):0.0);
       d.Validate(d.initial);
       d.softMin=v.count("min")?d.minimum:0.0;
       d.softMax=v.count("max")?d.maximum:(std::max)(1.0,d.initial);
@@ -878,14 +909,14 @@ inline void InjectPointerSymbols(EiemVariables& target,const std::string& text,u
     size_t end=pos+9;
     while(end<text.size()){
       const unsigned char c=static_cast<unsigned char>(text[end]);
-      if(std::isalnum(c)||c=='_'||c=='.'||c=='-')++end;
+      if(std::isalnum(c)||c=='_'||c=='.')++end;
       else break;
     }
     const auto tok=text.substr(pos,end-pos);
     std::string hName;
     EiemPointerInteract::InteractField field{};
     if(EiemPointerInteract::SplitInteractToken(tok,hName,field)&&
-       std::all_of(hName.begin(),hName.end(),[](unsigned char c){return std::isalnum(c)||c=='_'||c=='-';})){
+       std::all_of(hName.begin(),hName.end(),[](unsigned char c){return std::isalnum(c)||c=='_';})){
       target.emplace(tok,0.0);
       const std::string fullId="Interact"+hName;
       if(!p.interacts.count(fullId))p.externalInteracts.insert(fullId);
@@ -1341,11 +1372,13 @@ EIEM_CP_LINKAGE RuleFields TransitionProfile(const RuleFields& values){
 }
 EIEM_CP_LINKAGE ClothProfileInputs ReadClothProfile(const RuleFields& fields,const EiemVariables& declared,const std::string& id,unsigned scriptVersion=0){
   for(const auto& row:fields)
-    Check(row.first=="gravity"||row.first=="damping"||row.first=="animation_pose_ratio"||row.first=="angle_restoration"||
+    Check(row.first=="gravity"||row.first=="damping"||row.first=="animation_pose_ratio"||
+          row.first=="radius"||row.first=="angle_restoration"||
           row.first=="angle_limit"||row.first=="angle_limit_stiffness"||
           row.first=="world_inertia"||row.first=="local_inertia"||row.first=="world_inertia_smoothing"||
           row.first=="preview_world_inertia"||row.first=="max_distance"||row.first=="preview_max_distance"||
-          row.first=="colliders"||row.first=="collider_mode",
+          row.first=="colliders"||row.first=="collider_mode"||
+          row.first=="chain"||row.first=="chain_depth",
           "unknown ClothProfile field: "+row.first);
   const bool hasLimit=fields.count("angle_limit")!=0;
   Check(hasLimit||!fields.count("angle_limit_stiffness"),"angle_limit_stiffness requires angle_limit");
@@ -1365,12 +1398,27 @@ EIEM_CP_LINKAGE ClothProfileInputs ReadClothProfile(const RuleFields& fields,con
     else if(mode=="edge")colliderMode=2;
     else Check(false,"ClothProfile collider_mode must be point or edge: "+mode);
   }
+  bool chain=false;
+  const bool hasChainField=fields.count("chain")&&!Trim(fields.at("chain")).empty();
+  if(hasChainField){
+    std::string raw=Trim(fields.at("chain"));
+    std::transform(raw.begin(),raw.end(),raw.begin(),[](unsigned char c){return char(std::tolower(c));});
+    chain=Boolean(raw);
+  }
+  int32_t chainDepth=0;
+  if(fields.count("chain_depth")&&!Trim(fields.at("chain_depth")).empty()){
+    const double d=Number(Trim(fields.at("chain_depth")));
+    Check(std::isfinite(d)&&d==std::trunc(d)&&d>=0&&d<=32,"ClothProfile chain_depth must be an integer between 0 and 32");
+    chainDepth=int32_t(d);
+    Check(!(hasChainField&&!chain&&chainDepth>0),"ClothProfile cannot set chain=false with chain_depth > 0");
+    if(chainDepth>0)chain=true;
+  }
   return {read("gravity","0"),read("damping","0.15"),read("animation_pose_ratio","1"),
-          optional("angle_restoration"),optional("angle_limit"),
+          optional("radius"),optional("angle_restoration"),optional("angle_limit"),
           hasLimit?read("angle_limit_stiffness","0.5"):Expr{},
           optional("world_inertia"),optional("local_inertia"),optional("world_inertia_smoothing"),
           optional("preview_world_inertia"),optional("max_distance"),optional("preview_max_distance"),
-          std::move(colliderRefs),colliderMode};
+          std::move(colliderRefs),colliderMode,chain,chainDepth};
 }
 inline EiemAuthorBoneAnimation::Axis UnitBoneAxis(EiemAuthorBoneAnimation::Axis axis){
   const double length=std::hypot(double(axis[0]),double(axis[1]),double(axis[2]));
@@ -1418,6 +1466,7 @@ inline void AddBonePose(Program& p,const std::string& id,const RuleFields& field
   if(fields.count("plane.influence"))InjectPointerSymbols(inputs,fields.at("plane.influence"),p.scriptVersion,p);
   BonePoseRule rule;
   rule.id=id;rule.skeleton=source.skeleton;rule.source=source.path;rule.target=target.path;
+  if(fields.count("phase"))rule.phase=ParseBonePosePhase(fields.at("phase"));
   rule.sourceAxis=source.axis.value_or(EiemAuthorBoneAnimation::Axis{});
   rule.targetAxis=target.axis.value_or(EiemAuthorBoneAnimation::Axis{});
   rule.condition=Expression(condition,inputs,id,p.scriptVersion>=2);
@@ -1495,18 +1544,51 @@ inline void AddBonePose(Program& p,const std::string& id,const RuleFields& field
   RecordUsedPointerSymbols(rule.block,p);
   p.bonePoses.push_back(std::move(rule));
 }
-inline void AddGlobalBonePose(Program& p,const std::string& id,const RuleFields& fields,const EiemVariables& declared){
+inline std::vector<std::pair<std::string,std::string>> ParseInlineKeyValueOptions(const std::string& rawRest,const char* what){
+  std::vector<std::pair<std::string,std::string>> out;
+  const std::string s=Trim(rawRest);
+  if(s.empty())return out;
+  struct Header {size_t keyStart;size_t eqPos;std::string key;};
+  std::vector<Header> headers;
+  int parenDepth=0;
+  for(size_t i=0;i<s.size();++i){
+    const char ch=s[i];
+    if(ch=='('){++parenDepth;continue;}
+    if(ch==')'){Check(parenDepth>0,std::string("unmatched ')' in ")+what+" options: "+s);--parenDepth;continue;}
+    if(parenDepth!=0)continue;
+    if(i>0&&!std::isspace(static_cast<unsigned char>(s[i-1])))continue;
+    const unsigned char c0=static_cast<unsigned char>(ch);
+    if(!std::isalpha(c0)&&ch!='_')continue;
+    size_t k=i+1;
+    while(k<s.size()&&(std::isalnum(static_cast<unsigned char>(s[k]))||s[k]=='_'))++k;
+    if(k<s.size()&&s[k]=='='&&(k+1>=s.size()||s[k+1]!='=')){
+      headers.push_back({i,k,s.substr(i,k-i)});
+      i=k;
+    }
+  }
+  Check(parenDepth==0,std::string("unclosed '(' in ")+what+" options: "+s);
+  Check(!headers.empty()&&headers.front().keyStart==0,std::string("invalid ")+what+" option: "+s);
+  for(size_t hi=0;hi<headers.size();++hi){
+    const size_t valStart=headers[hi].eqPos+1;
+    const size_t valEnd=(hi+1<headers.size())?headers[hi+1].keyStart:s.size();
+    const std::string val=Trim(s.substr(valStart,valEnd-valStart));
+    Check(!val.empty(),std::string("invalid ")+what+" option: "+headers[hi].key+"=");
+    out.emplace_back(headers[hi].key,val);
+  }
+  return out;
+}
+inline void AddGlobalBonePose(Program& p,const std::string& id,const RuleFields& fields,const EiemVariables& declared,bool isGlobal=true){
   Check(p.scriptVersion>=3,"global bone pose requires script_version=3");
   Check(p.globalBonePoses.size()<256,"too many global bone pose rules");
   for(const auto& [name,value]:fields)
-    Check(name=="scope"||name=="target"||name=="priority"||name=="match.source"||name=="match.source2"||
+    Check(name=="scope"||name=="target"||name=="priority"||name=="phase"||name=="match.source"||name=="match.source2"||
           name=="match.target"||name=="exclude.target"||name=="match.character"||
           name=="source.axis"||name=="source2.axis"||
           name=="target.axis"||name=="when"||name=="limits"||name=="limits.position"||name=="limits.scale"||
           name=="do"||name=="plane.direction"||name=="plane.point"||name=="plane.offset"||
           name=="plane.influence"||name=="plane.rotation_limits"||
-          name=="pull.chain_root"||name=="pull.mode"||name=="pull.scale"||name=="pull.max_angle"||name=="pull.max_translate"||
-          name=="look.smoothing"||name=="look.distance"||name=="look.forward"||
+          name=="pull.chain_root"||name=="pull.mode"||name=="pull.weight"||name=="pull.scale"||name=="pull.max_angle"||name=="pull.max_translate"||
+          name=="look.weight"||name=="look.max_angle"||name=="look.smoothing"||name=="look.distance"||name=="look.forward"||
           name=="chain.max_depth"||name=="chain.min_links"||name=="chain.min_length"||
           name=="chain.cloth_only"||name=="chain.anchor_bones"||name=="chain.stop_ancestors"||
           name=="chain.allow_unanchored"||name=="chain.scale_ref"||name=="chain.scale_ref_fallback"||
@@ -1539,7 +1621,9 @@ inline void AddGlobalBonePose(Program& p,const std::string& id,const RuleFields&
   };
   GlobalBonePoseRule rule;
   rule.id=id;
+  rule.global=isGlobal;
   rule.priority=EiemControlRenderRules::Priority(Field(fields,"priority","0"));
+  if(fields.count("phase"))rule.phase=ParseBonePosePhase(fields.at("phase"));
   if(fields.count("match.source")&&!Trim(fields.at("match.source")).empty())
     rule.sourcePattern=normBonePat(fields.at("match.source"));
   if(fields.count("match.source2")&&!Trim(fields.at("match.source2")).empty())
@@ -1593,12 +1677,14 @@ inline void AddGlobalBonePose(Program& p,const std::string& id,const RuleFields&
   std::replace(condition.begin(),condition.end(),'\n',' ');
   InjectPointerSymbols(inputs,condition,p.scriptVersion,p);
   InjectPointerSymbols(inputs,command,p.scriptVersion,p);
-  for(const auto& [fk,fv]:fields)if(Starts(fk,"chain.")||Starts(fk,"pull.")||Starts(fk,"plane."))
+  for(const auto& [fk,fv]:fields)if(Starts(fk,"chain.")||Starts(fk,"pull.")||Starts(fk,"look.")||Starts(fk,"plane."))
     InjectPointerSymbols(inputs,fv,p.scriptVersion,p);
   rule.condition=Expression(condition,inputs,id,true);
   if(isChainPose){
-    Check(std::none_of(fields.begin(),fields.end(),[](const auto& entry){return Starts(entry.first,"plane.");}),
-          "plane fields cannot be used with do=solve chain_pose");
+    Check(std::none_of(fields.begin(),fields.end(),[](const auto& entry){
+            return Starts(entry.first,"plane.")||Starts(entry.first,"pull.")||Starts(entry.first,"look.");
+          }),
+          "plane/pull/look fields cannot be used with do=solve chain_pose");
     Check(!fields.count("limits")&&!fields.count("limits.position")&&!fields.count("limits.scale"),
           "chain_pose uses chain.max_angle instead of limits");
     GlobalBonePoseRule::ChainPoseConfig cfg;
@@ -1738,21 +1824,24 @@ inline void AddGlobalBonePose(Program& p,const std::string& id,const RuleFields&
       cfg.colliderDepth=int(cd);
     }
     if(fields.count("chain.post_cloth_clamp"))cfg.postClothClamp=Boolean(fields.at("chain.post_cloth_clamp"));
+    Check(!(rule.phase==BonePosePhase::PreCloth&&cfg.postClothClamp),
+          "phase=pre_cloth conflicts with chain.post_cloth_clamp=true (use phase=auto or phase=both)");
     if(fields.count("chain.interact")&&!Trim(fields.at("chain.interact")).empty()){
       std::set<std::string> uniqH;
       for(const auto& raw:EiemControlRenderRules::List(fields.at("chain.interact"))){
         std::string tok=Trim(raw);
         if(Starts(tok,"interact."))tok=tok.substr(9);
         else if(Starts(tok,"Interact")&&tok.size()>8)tok=tok.substr(8);
-        Check(!tok.empty()&&std::all_of(tok.begin(),tok.end(),[](unsigned char c){return std::isalnum(c)||c=='_'||c=='-';}),
+        Check(!tok.empty()&&std::all_of(tok.begin(),tok.end(),[](unsigned char c){return std::isalnum(c)||c=='_';}),
               "invalid chain.interact handle name: "+raw);
         if(uniqH.insert(tok).second){
+          Check(cfg.interactHandles.size()<8,"chain.interact supports at most 8 Interact handles");
           cfg.interactHandles.push_back(tok);
           const std::string fullId="Interact"+tok;
           if(!p.interacts.count(fullId))p.externalInteracts.insert(fullId);
         }
       }
-      if(!cfg.interactHandles.empty())p.usesPointer=true;
+      if(!cfg.interactHandles.empty()){p.usesPointer=true;p.usesInteractTokens=true;}
     }
     if(fields.count("chain.interact_radius")){
       const double ir=Number(fields.at("chain.interact_radius"));
@@ -1770,33 +1859,15 @@ inline void AddGlobalBonePose(Program& p,const std::string& id,const RuleFields&
     Check(bool(ss>>handleTok),"pull requires interact.<Name> or Interact<Name>");
     if(Starts(handleTok,"interact."))handleTok=handleTok.substr(9);
     else if(Starts(handleTok,"Interact")&&handleTok.size()>8)handleTok=handleTok.substr(8);
-    Check(!handleTok.empty()&&std::all_of(handleTok.begin(),handleTok.end(),[](unsigned char c){return std::isalnum(c)||c=='_'||c=='-';}),
+    Check(!handleTok.empty()&&std::all_of(handleTok.begin(),handleTok.end(),[](unsigned char c){return std::isalnum(c)||c=='_';}),
           "invalid pull interact target: "+handleTok);
     cfg.interactName=handleTok;
     if(!p.interacts.count("Interact"+handleTok))p.externalInteracts.insert("Interact"+handleTok);
-    std::string weightText="1", scaleText=Field(fields,"pull.scale","1");
-    std::string opt;
-    while(ss>>opt){
-      auto eq=opt.find('=');
-      Check(eq!=opt.npos&&eq>0&&eq+1<opt.size(),"invalid pull option: "+opt);
-      auto ak=opt.substr(0,eq), av=opt.substr(eq+1);
-      if(ak=="weight")weightText=av;
-      else if(ak=="max_angle"){
-        const double ma=Number(av);
-        Check(ma>0.0&&ma<=180.0,"pull max_angle must be in (0, 180]");
-        cfg.maxAngleDeg=float(ma);
-      }else if(ak=="scale")scaleText=av;
-      else if(ak=="mode"){
-        if(av=="rotate")cfg.mode=GlobalBonePoseRule::PullPoseConfig::Mode::Rotate;
-        else if(av=="translate")cfg.mode=GlobalBonePoseRule::PullPoseConfig::Mode::Translate;
-        else if(av=="both")cfg.mode=GlobalBonePoseRule::PullPoseConfig::Mode::Both;
-        else Check(false,"pull mode must be rotate, translate, or both: "+av);
-      }else Check(false,"unknown pull option: "+ak);
-    }
+    std::string weightText=Field(fields,"pull.weight","1"), scaleText=Field(fields,"pull.scale","1");
     if(fields.count("pull.chain_root")&&!Trim(fields.at("pull.chain_root")).empty())
       cfg.chainRootPattern=normBonePat(fields.at("pull.chain_root"));
     if(fields.count("pull.mode")){
-      const auto& av=fields.at("pull.mode");
+      const auto av=Trim(fields.at("pull.mode"));
       if(av=="rotate")cfg.mode=GlobalBonePoseRule::PullPoseConfig::Mode::Rotate;
       else if(av=="translate")cfg.mode=GlobalBonePoseRule::PullPoseConfig::Mode::Translate;
       else if(av=="both")cfg.mode=GlobalBonePoseRule::PullPoseConfig::Mode::Both;
@@ -1812,12 +1883,33 @@ inline void AddGlobalBonePose(Program& p,const std::string& id,const RuleFields&
       Check(mt>=0.0&&mt<=2.0,"pull.max_translate must be in [0, 2]");
       cfg.maxTranslate=float(mt);
     }
+    std::string restPullOpts;
+    std::getline(ss,restPullOpts,'\0');
+    for(const auto& [ak,av]:ParseInlineKeyValueOptions(restPullOpts,"pull")){
+      if(ak=="weight")weightText=av;
+      else if(ak=="max_angle"){
+        const double ma=Number(av);
+        Check(ma>0.0&&ma<=180.0,"pull max_angle must be in (0, 180]");
+        cfg.maxAngleDeg=float(ma);
+      }else if(ak=="max_translate"){
+        const double mt=Number(av);
+        Check(mt>=0.0&&mt<=2.0,"pull max_translate must be in [0, 2]");
+        cfg.maxTranslate=float(mt);
+      }else if(ak=="scale")scaleText=av;
+      else if(ak=="mode"){
+        if(av=="rotate")cfg.mode=GlobalBonePoseRule::PullPoseConfig::Mode::Rotate;
+        else if(av=="translate")cfg.mode=GlobalBonePoseRule::PullPoseConfig::Mode::Translate;
+        else if(av=="both")cfg.mode=GlobalBonePoseRule::PullPoseConfig::Mode::Both;
+        else Check(false,"pull mode must be rotate, translate, or both: "+av);
+      }else Check(false,"unknown pull option: "+ak);
+    }
     InjectPointerSymbols(inputs,weightText,p.scriptVersion,p);
     InjectPointerSymbols(inputs,scaleText,p.scriptVersion,p);
     cfg.weight=Expression(weightText,inputs,id+".pull.weight",true);
     cfg.scale=Expression(scaleText,inputs,id+".pull.scale",true);
     rule.pullPose=std::move(cfg);
     p.usesPointer=true;
+    p.usesInteractTokens=true;
   }else if(isLookAtPose){
     Check(std::none_of(fields.begin(),fields.end(),[](const auto& entry){return Starts(entry.first,"plane.")||Starts(entry.first,"chain.")||Starts(entry.first,"pull.");}),
           "look_at rule cannot mix plane/chain/pull fields");
@@ -1831,31 +1923,16 @@ inline void AddGlobalBonePose(Program& p,const std::string& id,const RuleFields&
       cfg.targetMouse=false;
       if(Starts(targetTok,"interact."))targetTok=targetTok.substr(9);
       else if(Starts(targetTok,"Interact")&&targetTok.size()>8)targetTok=targetTok.substr(8);
-      Check(!targetTok.empty()&&std::all_of(targetTok.begin(),targetTok.end(),[](unsigned char c){return std::isalnum(c)||c=='_'||c=='-';}),
+      Check(!targetTok.empty()&&std::all_of(targetTok.begin(),targetTok.end(),[](unsigned char c){return std::isalnum(c)||c=='_';}),
             "invalid look_at target (expected mouse or interact.<Name>): "+targetTok);
       cfg.interactName=targetTok;
       if(!p.interacts.count("Interact"+targetTok))p.externalInteracts.insert("Interact"+targetTok);
     }
-    std::string weightText="1";
-    std::string opt;
-    while(ss>>opt){
-      auto eq=opt.find('=');
-      Check(eq!=opt.npos&&eq>0&&eq+1<opt.size(),"invalid look_at option: "+opt);
-      auto ak=opt.substr(0,eq), av=opt.substr(eq+1);
-      if(ak=="weight")weightText=av;
-      else if(ak=="max_angle"){
-        const double ma=Number(av);
-        Check(ma>0.0&&ma<=120.0,"look_at max_angle must be in (0, 120]");
-        cfg.maxAngleDeg=float(ma);
-      }else if(ak=="distance"){
-        const double dist=Number(av);
-        Check(dist>=0.2&&dist<=20.0,"look_at distance must be in [0.2, 20]");
-        cfg.refDistance=float(dist);
-      }else if(ak=="smoothing"){
-        const double sm=Number(av);
-        Check(sm>=0.0&&sm<=0.95,"look_at smoothing must be in [0, 0.95]");
-        cfg.smoothing=float(sm);
-      }else Check(false,"unknown look_at option: "+ak);
+    std::string weightText=Field(fields,"look.weight","1");
+    if(fields.count("look.max_angle")){
+      const double ma=Number(fields.at("look.max_angle"));
+      Check(ma>0.0&&ma<=120.0,"look.max_angle must be in (0, 120]");
+      cfg.maxAngleDeg=float(ma);
     }
     if(fields.count("look.smoothing")){
       const double sm=Number(fields.at("look.smoothing"));
@@ -1871,14 +1948,35 @@ inline void AddGlobalBonePose(Program& p,const std::string& id,const RuleFields&
       cfg.forwardAxis=UnitBoneAxis(EiemControlRenderRules::Vector<3>(fields.at("look.forward")));
       cfg.hasForwardAxis=true;
     }
+    std::string restLookOpts;
+    std::getline(ss,restLookOpts,'\0');
+    for(const auto& [ak,av]:ParseInlineKeyValueOptions(restLookOpts,"look_at")){
+      if(ak=="weight")weightText=av;
+      else if(ak=="max_angle"){
+        const double ma=Number(av);
+        Check(ma>0.0&&ma<=120.0,"look_at max_angle must be in (0, 120]");
+        cfg.maxAngleDeg=float(ma);
+      }else if(ak=="distance"){
+        const double dist=Number(av);
+        Check(dist>=0.2&&dist<=20.0,"look_at distance must be in [0.2, 20]");
+        cfg.refDistance=float(dist);
+      }else if(ak=="smoothing"){
+        const double sm=Number(av);
+        Check(sm>=0.0&&sm<=0.95,"look_at smoothing must be in [0, 0.95]");
+        cfg.smoothing=float(sm);
+      }else Check(false,"unknown look_at option: "+ak);
+    }
     InjectPointerSymbols(inputs,weightText,p.scriptVersion,p);
     cfg.weight=Expression(weightText,inputs,id+".look_at.weight",true);
     rule.lookAtPose=std::move(cfg);
     p.usesPointer=true;
-    if(rule.lookAtPose->targetMouse)p.usesLookAtMouse=true;
+    if(rule.lookAtPose->targetMouse){p.usesLookAtMouse=true;p.usesMouseTokens=true;}
+    else p.usesInteractTokens=true;
   }else if(IsTrackPlane(command)){
-    Check(std::none_of(fields.begin(),fields.end(),[](const auto& entry){return Starts(entry.first,"chain.");}),
-          "chain fields require do=solve chain_pose");
+    Check(std::none_of(fields.begin(),fields.end(),[](const auto& entry){
+            return Starts(entry.first,"chain.")||Starts(entry.first,"pull.")||Starts(entry.first,"look.");
+          }),
+          "chain/pull/look fields cannot be used with do=track plane");
     Check(fields.count("plane.direction")&&fields.count("plane.point")&&fields.count("plane.offset"),
           "track plane requires plane.direction, plane.point and plane.offset");
     Check(!fields.count("limits")&&!fields.count("limits.position")&&!fields.count("limits.scale"),
@@ -1903,6 +2001,8 @@ inline void AddGlobalBonePose(Program& p,const std::string& id,const RuleFields&
           "plane fields require do=track plane");
     Check(std::none_of(fields.begin(),fields.end(),[](const auto& entry){return Starts(entry.first,"chain.");}),
           "chain fields require do=solve chain_pose");
+    Check(std::none_of(fields.begin(),fields.end(),[](const auto& entry){return Starts(entry.first,"pull.")||Starts(entry.first,"look.");}),
+          "pull/look fields require do=pull or do=look_at");
     auto action=ReadAction({id,id},command,inputs,{},p.scriptVersion,BlockKind::Bone);
     rule.block={std::move(action.code),action.locals};
     for(const auto& step:rule.block.code)if(step.op==Instruction::Assign)rule.writes|=1u<<step.jump;
@@ -1957,8 +2057,8 @@ inline void AddGlobalBonePose(Program& p,const std::string& id,const RuleFields&
     slots.emplace(GlobalBoneInputs[i],slot);
   }
   Check(!rule.ReadsSource2()||!rule.source2Pattern.empty(),"source2.angle requires match.source2");
-  if(rule.chainPose){
-    Check(!(rule.reads&0xffu),"chain_pose cannot read source.* or source2.angle");
+  if(rule.chainPose||rule.pullPose||rule.lookAtPose){
+    Check(!(rule.reads&0xffu),"chain_pose/pull/look_at cannot read source.* or source2.angle");
   }
   rule.parameters.assign(names.begin(),names.end());
   for(const auto& parameter:rule.parameters){
@@ -1967,6 +2067,8 @@ inline void AddGlobalBonePose(Program& p,const std::string& id,const RuleFields&
     if(EiemPointerInteract::IsPointerOrInteractToken(parameter)){
       p.pointerInputs.insert(parameter);
       p.usesPointer=true;
+      if(Starts(parameter,"mouse."))p.usesMouseTokens=true;
+      else if(Starts(parameter,"interact."))p.usesInteractTokens=true;
     }
   }
   rule.condition->CompileSlots([&](const EiemExpression& node){return slots.at(node.variable);});
@@ -2414,15 +2516,19 @@ EIEM_CP_LINKAGE void AddRule(Program& p,const std::string& id,const RuleFields& 
                     const std::map<std::string,ClothProfileInputs>& clothProfiles,
                     const std::map<std::string,BoneAlias>& bones,
                     EiemVariables& defaults,const EiemVariables& declared,const std::set<std::string>& clips){
-  if(Field(fields,"scope","mod")=="global"&&Field(fields,"target")=="game.character.bone_pose"){
-    auto mod=index.find("Mod");
-    Check(mod!=index.end()&&Field(*mod->second,"type")=="logic","global Rules require a Mod with type=logic");
-    AddGlobalBonePose(p,id,fields,defaults);
+  if(Field(fields,"target")=="game.character.bone_pose"){
+    const auto sc=Field(fields,"scope","mod");
+    Check(sc=="mod"||sc=="global","Rule scope must be mod or global");
+    if(sc=="global"){
+      auto mod=index.find("Mod");
+      Check(mod!=index.end()&&Field(*mod->second,"type")=="logic","global Rules require a Mod with type=logic");
+    }
+    AddGlobalBonePose(p,id,fields,defaults,sc=="global");
     return;
   }
   if(fields.count("source")||fields.count("limits")||Starts(Field(fields,"target"),"Bone")){
     for(const auto& [name,value]:fields)
-      Check(name=="scope"||name=="source"||name=="target"||name=="when"||name=="limits"||
+      Check(name=="scope"||name=="source"||name=="target"||name=="when"||name=="phase"||name=="limits"||
             name=="limits.position"||name=="limits.scale"||name=="do"||name=="plane.direction"||
             name=="plane.point"||name=="plane.offset"||name=="plane.influence"||name=="plane.rotation_limits",
             "unknown bone pose Rule field: "+name);
@@ -2659,7 +2765,8 @@ EIEM_CP_LINKAGE void AddRule(Program& p,const std::string& id,const RuleFields& 
       p.globalCloths.push_back({profile->second,
         std::move(condExpr),Expression(blend,defaults,id,p.scriptVersion>=2),
         {paths.begin(),paths.end()},EiemControlRenderRules::Priority(Field(fields,"priority","0")),id,
-        usesRuntimeVars,reqCustom,std::move(resolvedColliders),profile->second.colliderMode});
+        usesRuntimeVars,reqCustom,std::move(resolvedColliders),profile->second.colliderMode,
+        profile->second.chain,profile->second.chainDepth});
       return;
     }
     if(on=="part.visibility.changed"){
@@ -2765,7 +2872,7 @@ EIEM_CP_LINKAGE void AddRule(Program& p,const std::string& id,const RuleFields& 
       std::string hName=argument;
       if(Starts(hName,"interact."))hName=hName.substr(9);
       else if(Starts(hName,"Interact")&&hName.size()>8)hName=hName.substr(8);
-      Check(!hName.empty()&&std::all_of(hName.begin(),hName.end(),[](unsigned char c){return std::isalnum(c)||c=='_'||c=='-';}),
+      Check(!hName.empty()&&std::all_of(hName.begin(),hName.end(),[](unsigned char c){return std::isalnum(c)||c=='_';}),
             "invalid interact event handle: "+argument);
       const std::string fullId="Interact"+hName;
       if(!p.interacts.count(fullId))p.externalInteracts.insert(fullId);
@@ -3215,7 +3322,7 @@ template<class Section>void Compile(Program& p,const std::vector<Section>& secti
     EiemPointerInteract::InteractDef def;
     def.id=section.id;
     def.name=section.id.substr(8);
-    Check(std::all_of(def.name.begin(),def.name.end(),[](unsigned char c){return std::isalnum(c)||c=='_'||c=='-';}),
+    Check(std::all_of(def.name.begin(),def.name.end(),[](unsigned char c){return std::isalnum(c)||c=='_';}),
           "invalid Interact name: "+def.name);
     def.global=readGlobalScope(fields,"Interact");
     if(fields.count("match.character")){
@@ -3354,6 +3461,8 @@ template<class Section>void Compile(Program& p,const std::vector<Section>& secti
       if(EiemPointerInteract::IsPointerOrInteractToken(dep)){
         sp.usesPointer=true;
         p.pointerInputs.insert(dep);
+        if(Starts(dep,"mouse."))p.usesMouseTokens=true;
+        else if(Starts(dep,"interact."))p.usesInteractTokens=true;
       }
     }
     sp.input->CompileSlots([&](const EiemExpression& node){

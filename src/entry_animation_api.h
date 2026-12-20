@@ -149,17 +149,20 @@ extern bool (*needSpawnWriteSample)() noexcept;
 extern void (*onSpawnWriteSample)() noexcept;
 std::vector<Chain> Collect(void* owner, void* ownerTransform, const FindAnimator& findAnimator, bool nativeMagica = false);
 bool MayMove(const Chain& chain, void* bone);
-bool IsClothRoot(const Chain& chain, void* bone);
+bool IsClothRoot(const Chain& chain, void* bone, bool includeMagica = false);
 bool ReadsPose(const Chain& chain, void* bone);
 bool IsGlobalClothComponent(void* component) noexcept;
-void ApplyStageOverride(Chain& chain, bool isSpawned);
+void ApplyStageOverride(Chain& chain, bool isSpawned, int32_t targetUpdateMode = 0);
 void Restore(const UnityApi::Ref& reference, Weights previous, Backend backend = Backend::Beyond);
 void Restore(Chain& chain);
 bool Running(const Chain& chain);
 ChainDiag InspectChain(const Chain& chain) noexcept;
 void RestoreStageOverride(Chain& chain) noexcept;
-StandInConfigResult ConfigureStandInCloth(void* owner, bool enableCloth = true) noexcept;
+StandInConfigResult ConfigureStandInCloth(void* owner, bool enableCloth = true, int32_t targetUpdateMode = 0) noexcept;
+int32_t UnscaledUpdateMode() noexcept;
 bool CanProject();
+void RecordMagicaManager(void* mgr) noexcept;
+void CompleteMagicaMasterJob() noexcept;
 }  // namespace GameAnimationCloth
 
 namespace GameFaceAnimation {
@@ -429,6 +432,9 @@ void Frame() noexcept;
 void CompleteMasterJob() noexcept;
 void SetTimelineActors(std::map<void*, UnityApi::Ref> next);
 extern std::map<void*, UnityApi::Ref> timelineActors;  // EFF-EX body sculpt reads Timeline actors (TU5)
+bool IsDrivenBone(void* bone) noexcept;
+bool StripFixedRootWriteFlagsForComponent(void* component, const char* tag, int32_t* ioLastStrippedTeam = nullptr) noexcept;
+void RunMagicaWithPreviewGuard(void* manager, void* info, void (*update)(void*, void*)) noexcept;
 }
 
 namespace RuntimeGlobalBonePoses {

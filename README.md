@@ -5,7 +5,7 @@
 
 [English](README_EN.md) · 基於 [ssice-a/EFF](https://github.com/ssice-a/EFF)（GNU AGPL-3.0）深度擴充的《明日方舟：終末地》資源替換、即時材質、身材調整、表情工坊、骨骼掛件與 EFMI 橋接疊圖框架。
 
-上游 Mod 製作教學：[中文](Mod%20Tutorial.md) · [English](Mod%20Tutorial_EN.md)；MMD VMD 舞蹈動作 Mod 請參考上游的 [VMD 舞蹈動作轉換實戰教程與避坑手冊](docs/vmd-dance-conversion-guide.md)。
+上游 Mod 製作教學：[中文](Mod%20Tutorial.md) · [English](Mod%20Tutorial_EN.md)；角色表情系統與 Blender 面部操控見 [表情系統與 Blender 面部操控文件](docs/facial-expression-rig-and-control.md)；MMD VMD 舞蹈動作 Mod 請參考上游的 [VMD 舞蹈動作轉換實戰教程與避坑手冊](docs/vmd-dance-conversion-guide.md)。
 
 EFF-EX 同步上游與修正的維護紀錄（目前狀態、待辦、接點）：[docs/eff-ex-maintenance-log.md](docs/eff-ex-maintenance-log.md)。
 

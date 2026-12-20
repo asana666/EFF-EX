@@ -1,3 +1,44 @@
+# EFF v2.0.36
+
+- **Custom `BeyondBoneCloth` (`type=physics`) World & `UIModels` Follow-Up Fix ([#29](https://github.com/ssice-a/EFF/issues/29))**:
+  - Stops stripping `FIXED` root bone writeback flags (`Flag_WorldRotWrite | Flag_Restore`) on standalone `type=physics` authored `BeyondBoneCloth` chains inside `MaintainAuthoredPhysics`, fixing world-space stuttering, stiffness, and twitching on weighted custom chains with `rootRotation > 0` while preserving selective `SyncDownstreamFixedRoots` strictly for chains rooted under EFF `GlobalCloth`.
+  - Switches already-running `BeyondBoneCloth` teams (`UIModels` `preview-to-unscaled`, Stage stand-ins) in-place via `SetParameterChange()` without calling `Disable`/`EndUse`/`BuildAndRun()` (which always returns `false` once `State_Build` is set), and inspects both raw `SerializeData.updateMode` and effective `ClothProcess.GetClothUpdateMode()` so `AnimatorLinkage (10)` is never masked as `Normal (0)`.
+  - Raises conservative teleport reset floor thresholds (`teleportDistance >= 3.0m`, `teleportRotation >= 180°`) when upgrading `teleportMode=0` donor templates so sprints, dashes, and fast turns never trigger false cloth resets.
+- **NPC Overlay Per-SMR Native Coverage & Exact Logical-Path Matching ([#30](https://github.com/ssice-a/EFF/issues/30))**:
+  - Adds `ParseEffNativeMarker` and `ClassifyNpcNativeCoverage` so `NpcModOverlay` recognizes and skips all `DemandNativeAssembly`-assembled SMRs (static `__EFF_PART_`, dynamic `__EFF_SHAPE_`, `MaterialSwitch` `__EFF_SWITCH`/`__EFF_OUTGOING`, `LazyMaterial` `__EFF_LAZY`, primary in-place SMRs via direct `AddPartAnchor` child, and detached sibling fallback) and scopes retire/restore strictly to overlay-owned SMRs (`onlySmrs` / `skipSmrs`), fixing duplicate mesh replacement and opaque hair/clothing alpha masks in story scenes.
+  - Matches `CreateNpcComponent` (`Common`/`VIP`) NPCs strictly by exact logical asset path: extracts `SubMeshInfo.meshPathHash` directly from `NPCAvatarMeshAssetsSO.GetAllAvatarSlotMeshAssets()` (`partSubMeshsLOD0..3`) and matches against `RuntimeManifestBinary` `AssetData.pathHashHead` (`ResolveTargetsForLogicalPathHashes`, with cached lookup fallback for bundle-hinted targets) while calling `NPCAvatarManager.ShouldCreateByPostModel(templateType)` to keep PostModel prefab NPCs on load-time native assembly.
+- **Configurable Bone-Pose Execution Phase (`phase=`) & Dual-Backend Cloth Synchronization**:
+  - Exposes `phase=auto | pre_cloth (pre) | post_cloth (post) | both` on `[Rule*]` bone-pose, `chain_pose`, and interactive `pull`/`look_at` rules across `RuntimeBones`, `RuntimeGlobalBonePoses`, and `DisplayPose` ([INI rule syntax](https://github.com/ssice-a/EFF/blob/v2.0.36/docs/ini-rule-syntax.md)).
+  - Extends `RuntimeGlobalCloth::CompleteMasterJob()` to synchronize both `BeyondDynamicBone.ClothManager.CompleteMasterJob()` and `MagicaCloth.PhysicsManagerCompute.CompleteJob()`, ensuring explicit `post_cloth`/`both` rules cleanly override solved cloth on both solver backends without worker races, dual-backend PreCloth replay leaks, non-cloth interactive skips, distant-cull drops, or `DisplayPose` `dt` double-stepping.
+
+Download `EFF_v2.0.36_dll.zip` for Windows x64. Keep your existing `plugin/eff.ini` and Mods when upgrading.
+
+# EFF v2.0.35
+
+- **UIModels & Custom `BeyondBoneCloth` Physics Fix ([#29](https://github.com/ssice-a/EFF/issues/29))**:
+  - Protects EFF-authored `type=physics` (`__EFF_*`) components from game `SetClothSimulateWeight*(0)` / `UIModels` `-1` zeroing curves (`gameSetter=skipped`, preserving `serializeData.clothSimulateWeight` and authored `blendWeight`), while leaving unmanaged vanilla `MagicaBoneCloth` and vanilla `BeyondBoneCloth` strictly under game control on `UIModels`.
+  - Runs Preview (`UIModels`) EFF `BeyondBoneCloth` and `[ClothProfile]` chains in `ClothUpdateMode::Unscaled (2)` so custom physics keep simulating smoothly even when `Time.timeScale == 0` in UI previews, and properly disables `CheckSliderSerializeData` distance culling (`CullingSettings.distanceCullingLength.use = false`) alongside camera/LOD culling across world, preview, and stage stand-ins.
+  - Adds full multi-link bone chain support to `[ClothProfile]` (`chain=true`, `chain_depth=0..32`, plus automatic merging of explicit parent-child matches such as two-segment breasts), splits nested direct parent-child external roots across team partitions, strips fixed-root writeback flags on downstream native cloth chains (fixing breast jiggle on characters like Zhiyan whose chest bones host downstream ribbons), and guards downstream `MagicaCloth` teams across all owners.
+  - Preserves three-state `FIXED` / `MOVE` / `IGNORE` physics nodes cleanly across `postmodel` and `uimodel` prefabs (`ignoreFromRootBones` merge-without-overwrite, optional native `IGNORE` nodes on `uimodel`, duplicate bone path & zero-`MOVE` group validation).
+- **Bone Pose, Pointer Interaction & INI Control Hardening**:
+  - Fixes a potential UAF in `RuntimeGlobalBonePoses` (`overflowBones` moved to `std::deque`), coordinates dual-solver Beyond/Magica replay per node, validates `InvertAffineMat4` before caching `smrInRoot`, eliminates idle 60 Hz `Reconcile` churn (`globalBonePoseNonCustomRevision`), and enforces `scope=mod` boundaries even when `match.character` is present.
+  - Hardens `[Interact*]` / `[Spring*]` pointer interaction with `NaN`-safe `StepSpring1D`, `Camera.targetTexture` offscreen filtering + `allCameras` fallback, 3D vs. screen-space drag scaling (`activeScale`), overlay capture/foreground guards, and clean F10/F11/scene-transition resets.
+  - Tightens INI control validation (rejecting mismatched `chain=false` + `chain_depth>0` and cross-mode `pull`/`look_at`/`chain_pose` fields).
+- **Renderer Compositor, Material Surface & Blender Exporter Fixes**:
+  - Hardens dash/VFX material replacement and vanish (`sharedMaterials=[]`) handling in `RendererCompositor` (inheritance-walking `ReadListBackingArray`, RAII `FreshCloneGuard` before slot-0 assignment, non-switch stale `sourceMaterials[0]` self-healing, `hasTextureOverrides` propagation, and `try/catch` guards on shared proxy loads).
+  - Prioritizes `liveUIModels` / `liveStoryAnimators` identity in `RuntimeCharacterSurface`, updates `Material-Control/mod.ini` to exclude `performance` cutscenes and disable `_STYLIZED_FRESNEL` on wet skin, and fixes Blender multi-material slot resolution for nested `source/manifest.json` (`pointer.identity` + `slot`) and automatic render queue inference on surface/alpha-test flips.
+
+Download `EFF_v2.0.35_dll.zip` for Windows x64. Keep your existing `plugin/eff.ini` and Mods when upgrading.
+
+# EFF v2.0.34
+
+- Restores material properties and texture overrides when the game returns a renderer to its original material after a temporary effect. Reselecting a color also refreshes the source materials used by subsequent views.
+- Keeps authored bone chains active during low positive animation weights. Separates Beyond and Magica pose updates and restores temporary Magica weights after UI display sampling. The old experimental MeshCloth path is not included.
+- Fixes an early result check during F10 reloads with large file sets. Adds a diagnostic for large single-mip DDS textures.
+- Adds optional `mount_bone` attachment paths for independent skeletons and updates facial expression authoring. The source exporter preserves empty effect bone slots and reports material properties driven by animation.
+
+Download `EFF_v2.0.34_dll.zip` for Windows x64. Keep your existing `plugin/eff.ini` and Mods when upgrading.
+
 # EFF v2.0.33
 
 - Dramatically accelerates multi-operator scene loading (such as Dijiang with many 4K DDS Mods) via zero-copy direct DDS range leasing (`LeaseDirectRange`), persistent cross-restart NTFS-USN-validated DDS SHA-256 caching (`dds_digest_v1.cache`), parallel multi-core texture digest prewarming before shared preparation (`PrewarmDigestsParallel`), persistent verified-on-use CAB-to-bundle hint caching (`cab_hints_v1.cache`), expanded native source handle pooling (`192`), and lock-free read-side shared-input index lookups. In real-world 35-Mod Dijiang tests, multi-operator load bursts drop from `5.14 s` to `1.56 s` (`3.3x` faster even on cold first run) and average shared bundle completion drops from `1591 ms` to `467 ms` (`3.4x` faster).

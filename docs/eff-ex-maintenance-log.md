@@ -8,7 +8,7 @@
 
 | 項目 | 狀態 |
 | --- | --- |
-| 版本 | **EFF-EX v1.0**（`VERSION` 第一行 1.0），上游基準 ssice-a/EFF **v2.0.33** |
+| 版本 | **EFF-EX v1.0**（`VERSION` 第一行 1.0），上游基準 ssice-a/EFF **v2.0.36** |
 | GitHub `asana666/EFF-EX` main | `e6dcc70`（2026-12-17 20:02）。tag `v1.0` 在 `1655383`（19:07，asana666 發佈）。內容：v2.0.33 合併（`3801588`）＋4096 塗鴉烘焙與濾波合成（`4022b25`） |
 | 本機原始碼 | `C:\Users\admin\Desktop\EFF-EX-main`。2026-12-18 11:29 使用者把資料夾重設為 GitHub `e6dcc70`（v1.0），**衣服疊圖功能已移除**，只畫素體 |
 | 換行 | 使用者資料夾由 Windows git checkout，檔案是 **CRLF**。之後寫入檔案請維持 CRLF，避免整檔 diff |
@@ -41,6 +41,18 @@
   - 合成後釋放快取，省 RAM。
 
 ## 時間軸（新的在上）
+
+### 2026-12-20 — 併入上游 v2.0.34 ~ v2.0.36 (`65f2a31`)
+
+- **方式**：以 `v2.0.33` (`16d3cc6`) 為基準產生 `16d3cc6..65f2a31` 差異補丁（排除 `tools/AnimeStudio`、`tools/Blender`、`README.md`、`README_EN.md`）執行 `git apply --3way`。74 檔乾淨自動合併，僅 2 處 C++ 介面／鉤子衝突。
+- **核心上游更新**：
+  - `v2.0.34` (`415aed8`)：暫時特效退回原材後還原材質屬性／貼圖、低正向動畫權重下維持自訂骨鏈、分離 Beyond / Magica 姿勢更新、F10 大量檔案熱重載修正。
+  - `v2.0.35` (`6379f48`)：`UIModels` 預覽保護 EFF 自訂 `type=physics` 並跑 `Unscaled (2)`、`[ClothProfile]` 支援多節骨鏈與李芷妍胸骨帶飄帶晃動修復、`RuntimeGlobalBonePoses` UAF 防護與 `RendererCompositor` 加固。
+  - `v2.0.36` (`65f2a31`)：停止剝離獨立 `type=physics` `FIXED` 根骨寫回旗標、預覽／替身改用 `SetParameterChange()` 原地切換更新模式、提高傳送重置門檻、NPC 覆蓋層逐 SMR 原生識別與 `meshPathHash` 精確路徑匹配（#30）、新增 `phase=auto|pre_cloth|post_cloth|both` 與雙物理後端同步。
+- **衝突解決與 EFF-EX 接點保留**：
+  - `src/entry_animation_api.h`：同時保留 `extern std::map<void*, UnityApi::Ref> timelineActors;` 與上游新增的 `IsDrivenBone` / `StripFixedRootWriteFlagsForComponent` / `RunMagicaWithPreviewGuard`。
+  - `src/eiem_entry_game_bone_animation.h`：保留頂部 `RuntimeBodySculpt` / `RuntimeFaceStudio` 宣告、`FaceUpdated` 鉤子，並以 `RuntimeBodySculpt::BeforeCloth()` / `AfterCloth()` 包住 `UpdateMagicaCloth` 內全部 3 處 `RuntimeGlobalCloth::RunMagicaWithPreviewGuard` 與 `UpdateCloth` 內兩處 `UpdateNative`。
+  - 配飾掛載與自動對齊系統（`eiem_entry_accessory_parts.h`、`eiem_entry_accessory_autoalign.h`、`eiem_entry_global_attachments.h`）零衝突完整保留。
 
 ### 2026-12-20 15:15 — 自動對齊精修：項圈內圈外包貼合＋乳頭密度極值＋缺骨備援
 

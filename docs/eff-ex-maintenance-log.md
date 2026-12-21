@@ -483,3 +483,15 @@ EFF-EX 模組與所在編譯單元（分割建置）：
    - 串接 `CreateProceduralGlowTattooTexture`、`CompositeHeartOnBaseMap`、`CompositeFaceOverlayOnBaseMap`（含臉／髮／身體疊圖與身體刺青，鍵值含貼圖名、原圖尺寸、完整 `spec` 與外部 PNG/模板/3D 貼圖 `size:mtime`）；命中時直接上傳原始 BC7 略過 ReadPixels／繪圖／編碼。
 2. **戰鬥 `_VFXInstance` / `_vfx` 材質略過未快取同步合成**（`eiem_entry_material_overrides.h`）：
    - 在 `procedural:heart_basemap` 與 `face/hair/body/body_wetmap` 分支中，未命中快取且材質名含 `vfxinstance` 或 `_vfx` 時直接略過（已與主身體共用快取者仍 0ms 正常套用），避免戰鬥出特效同步重算 BC7 頓卡半秒。
+
+## 2026-12-21 修復配飾在角色隱身衝刺（如訣蝴蝶衝刺）時殘留顯示
+
+1. **問題根因**（`eiem_entry_accessory_parts.h`）：
+   - `ScanOwner` 把 `ownerRoot` 底下所有 `SkinnedMeshRenderer`（包含其他 `EFF_Accessory_*` 配飾、VFX 蝴蝶特效、武器）都塞進 `ownerSkins`，導致多個配飾互鎖，`anyBody` 永遠為 `true`。
+   - `UpdateAccessory` 每 10 幀（`tick % 10`）才檢查一次可見度，跟不上短暫衝刺隱身窗口。
+   - 未檢查 `forceRenderingOff`、`renderingLayerMask == 0`、`shadowCastingMode == 3 (ShadowsOnly)` 與身體動態 `layer` 變化。
+2. **修復內容**：
+   - 新增 `activeAccessorySmrs`（搭配 `smrRawKey` 於 `DestroyAccessory` 清除）、`IsExcludedOwnerSkinName`（排除 `eff_accessory_`／VFX／蝴蝶／武器／陰影等）、`IsPrimaryBodySkinName`（優先只追蹤 `body`/`face`/`head`/`hair`/`s_actor_`/`cloth`）。
+   - `ownerSkins` 改存 `{ren, rgo}` 避免每幀呼叫 `componentGo`。
+   - `IsOwnerSkinRendered` 補齊 `ActualEnabled`、`ActiveInHierarchy`、`forceRenderingOff`、`renderingLayerMask != 0`、`shadowCastingMode != 3`。
+   - `UpdateAccessory` 改為**每幀即時**檢查並同步 `layer`／`renderMask`／`SetRendered`，每 120 幀或 `ownerLayer` 改變時重掃。

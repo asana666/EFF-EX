@@ -57,7 +57,8 @@ struct AccessoryInstance {
   std::vector<ShapeSlot> shapes;
   std::shared_ptr<EiemAnimationSamples::Owner> animationOwner;  // keeps source Mod's .effanim active even when source character is off-field
   Ref ownerRoot;
-  std::vector<Ref> ownerSkins;
+  std::vector<std::pair<Ref, Ref>> ownerSkins;  // (SkinnedMeshRenderer, GameObject)
+  void* smrRawKey = nullptr;
   int layer = -1;
   int ownerLayerSeen = -1;
   uint32_t renderMask = 0;
@@ -127,27 +128,85 @@ inline int ReadLayer(void* go) noexcept {
   } catch (...) {}
   return -1;
 }
-// Owner render context: first rendered SkinnedMeshRenderer of the character decides layer + mask.
+inline std::unordered_set<void*> activeAccessorySmrs;
+inline int ReadShadowCastingMode(void* ren) noexcept {
+  if (!Alive(ren)) return -1;
+  try {
+    if (UnityApi::rendererShadowModeIcall) return UnityApi::rendererShadowModeIcall(ren);
+    if (UnityApi::rendererShadowMode) return Scalar<int>(UnityApi::rendererShadowMode, ren);
+  } catch (...) {}
+  return -1;
+}
+inline bool IsOwnerSkinRendered(void* ren, void* rgo) noexcept {
+  if (!Alive(ren) || !RuntimeShapes::ActualEnabled(ren)) return false;
+  if (rgo && (!Alive(rgo) || !RuntimeShapes::ActiveInHierarchy(rgo))) return false;
+  if (RuntimeShapes::api.forceRenderingOff) {
+    try { if (Scalar<unsigned char>(RuntimeShapes::api.forceRenderingOff, ren) != 0) return false; } catch (...) {}
+  }
+  if (api.getRenderingLayerMask) {
+    try { if (Scalar<uint32_t>(api.getRenderingLayerMask, ren) == 0) return false; } catch (...) {}
+  }
+  if (ReadShadowCastingMode(ren) == 3) return false;  // ShadowCastingMode.ShadowsOnly
+  return true;
+}
+inline bool IsExcludedOwnerSkinName(const std::string& low) noexcept {
+  if (low.empty()) return false;
+  if (low.rfind("eff_accessory_", 0) == 0) return true;
+  static const char* const kSkip[] = {
+    "vfx", "_fx", "fx_", "effect", "butterfly", "wpn", "weapon",
+    "shadow", "outline", "collider", "dummy", "trail", "particle"
+  };
+  for (const char* tok : kSkip) {
+    if (low.find(tok) != std::string::npos) return true;
+  }
+  return false;
+}
+inline bool IsPrimaryBodySkinName(const std::string& low) noexcept {
+  if (low.empty()) return false;
+  static const char* const kBody[] = { "body", "face", "head", "hair", "s_actor_", "cloth" };
+  for (const char* tok : kBody) {
+    if (low.find(tok) != std::string::npos) return true;
+  }
+  return false;
+}
+inline std::string ReadObjectNameLower(void* obj) noexcept {
+  if (!Alive(obj) || !RuntimeShapes::api.name) return {};
+  try { return LowerAscii(String(Call(RuntimeShapes::api.name, obj))); } catch (...) { return {}; }
+}
+// Owner render context: track only real body SMRs (never other accessories or VFX/weapon SMRs).
 inline void ScanOwner(AccessoryInstance& inst) noexcept {
   inst.ownerSkins.clear();
   void* root = inst.ownerRoot.Get();
   if (!Alive(root)) return;
-  int layer = -1;
-  uint32_t mask = 0;
+  std::vector<std::pair<Ref, Ref>> bodySkins;
+  std::vector<std::pair<Ref, Ref>> fallbackSkins;
   try {
     FullResourceReload::ForEachRenderer(root, [&](void* ren) {
-      if (ren == inst.smr.Get() || RuntimeShapes::RendererKind(ren) != 137) return;
-      inst.ownerSkins.push_back(Ref::Make(ren, true));
-      if (layer >= 0 && mask != 0) return;
-      if (!RuntimeShapes::ActualEnabled(ren)) return;
+      if (ren == inst.smr.Get() || activeAccessorySmrs.count(ren) != 0 ||
+          RuntimeShapes::RendererKind(ren) != 137) return;
       void* rgo = FullResourceReload::api.componentGo ? Call(FullResourceReload::api.componentGo, ren) : nullptr;
-      if (rgo && !RuntimeShapes::ActiveInHierarchy(rgo)) return;
-      if (layer < 0) layer = ReadLayer(rgo);
-      if (mask == 0 && api.getRenderingLayerMask) {
-        try { mask = Scalar<uint32_t>(api.getRenderingLayerMask, ren); } catch (...) {}
-      }
+      const std::string goLow = ReadObjectNameLower(rgo);
+      const std::string meshLow = ReadObjectNameLower(RuntimeShapes::SourceMesh(ren));
+      if (IsExcludedOwnerSkinName(goLow) || IsExcludedOwnerSkinName(meshLow)) return;
+      auto pair = std::make_pair(Ref::Make(ren, true), Alive(rgo) ? Ref::Make(rgo, true) : Ref{});
+      if (IsPrimaryBodySkinName(goLow) || IsPrimaryBodySkinName(meshLow)) bodySkins.push_back(std::move(pair));
+      else fallbackSkins.push_back(std::move(pair));
     });
   } catch (...) {}
+  inst.ownerSkins = !bodySkins.empty() ? std::move(bodySkins) : std::move(fallbackSkins);
+
+  int layer = -1;
+  uint32_t mask = 0;
+  for (const auto& [sRef, gRef] : inst.ownerSkins) {
+    void* ren = sRef.Get();
+    void* rgo = gRef.Get();
+    if (!IsOwnerSkinRendered(ren, rgo)) continue;
+    if (layer < 0) layer = ReadLayer(rgo);
+    if (mask == 0 && api.getRenderingLayerMask) {
+      try { mask = Scalar<uint32_t>(api.getRenderingLayerMask, ren); } catch (...) {}
+    }
+    if (layer >= 0 && mask != 0) break;
+  }
   if (layer < 0) layer = ReadLayer(root);
   if (layer >= 0 && layer < 32 && layer != inst.layer && api.setLayer && Alive(inst.go.Get())) {
     try { int lv = layer; void* a[] = {&lv}; Call(api.setLayer, inst.go.Get(), a); inst.layer = layer; } catch (...) {}
@@ -289,6 +348,11 @@ void DestroyAccessory(AccessoryInstance& inst) noexcept {
       }
     }
   } catch (...) {}
+  if (inst.smrRawKey) {
+    AccessoryDetail::activeAccessorySmrs.erase(inst.smrRawKey);
+    inst.smrRawKey = nullptr;
+  }
+  if (void* s = inst.smr.Get()) AccessoryDetail::activeAccessorySmrs.erase(s);
   inst.go = {};
   inst.smr = {};
   inst.mesh = {};
@@ -364,6 +428,8 @@ std::shared_ptr<AccessoryInstance> MountAccessory(const std::shared_ptr<Accessor
     void* smr = Call(RuntimeAuthorTransforms::api.add, inst->go.Get(), smrArgs);
     Require(Alive(smr), "accessory SkinnedMeshRenderer creation failed");
     inst->smr = Ref::Make(smr, true);
+    inst->smrRawKey = smr;
+    AccessoryDetail::activeAccessorySmrs.insert(smr);
     auto boneArr = Ref::Make(il2cpp_array_new(api.transformClass, mount.bones.size()), false);
     Require(boneArr.Get(), "accessory bone array allocation failed");
     inst->boundBones.clear();
@@ -505,22 +571,45 @@ void UpdateAccessory(AccessoryInstance& inst, const std::array<float, 3>& pos,
         slot.last = target;
       }
     } catch (...) {}  // source Mod variables unavailable this frame (e.g. controls reloading)
-    // Render context: follow the owner's layer (UI preview / world) and hide with the body.
+    // Render context: follow the owner's layer/mask and hide IMMEDIATELY when the body disappears
+    // (e.g. lizhiyan butterfly dash). Checked every frame; full rescan every 120 frames or layer change.
     ++inst.tick;
-    if (inst.tick % 10 == 0) {
-      const int ownerLayer = AccessoryDetail::ReadLayer(inst.ownerRoot.Get());
-      if (ownerLayer != inst.ownerLayerSeen || inst.tick % 240 == 0) AccessoryDetail::ScanOwner(inst);
-      bool anyBody = inst.ownerSkins.empty();
-      for (const auto& s : inst.ownerSkins) {
-        void* ren = s.Get();
-        if (!Alive(ren) || !RuntimeShapes::ActualEnabled(ren)) continue;
-        void* rgo = FullResourceReload::api.componentGo ? Call(FullResourceReload::api.componentGo, ren) : nullptr;
-        if (rgo && !RuntimeShapes::ActiveInHierarchy(rgo)) continue;
-        anyBody = true;
-        break;
-      }
-      AccessoryDetail::SetRendered(inst, anyBody);
+    const int ownerLayer = AccessoryDetail::ReadLayer(inst.ownerRoot.Get());
+    if (inst.ownerSkins.empty() || ownerLayer != inst.ownerLayerSeen || inst.tick % 120 == 0) {
+      AccessoryDetail::ScanOwner(inst);
     }
+    bool anyBody = inst.ownerSkins.empty();
+    bool anyAliveSkin = false;
+    for (const auto& [sRef, gRef] : inst.ownerSkins) {
+      void* ren = sRef.Get();
+      if (!Alive(ren)) continue;
+      anyAliveSkin = true;
+      void* rgo = gRef.Get();
+      if (!AccessoryDetail::IsOwnerSkinRendered(ren, rgo)) continue;
+      anyBody = true;
+      const int bodyLayer = AccessoryDetail::ReadLayer(rgo);
+      if (bodyLayer >= 0 && bodyLayer < 32 && bodyLayer != inst.layer &&
+          api.setLayer && Alive(inst.go.Get())) {
+        try { int lv = bodyLayer; void* a[] = {&lv}; Call(api.setLayer, inst.go.Get(), a); inst.layer = bodyLayer; } catch (...) {}
+      }
+      if (api.getRenderingLayerMask && api.setRenderingLayerMask && Alive(inst.smr.Get())) {
+        try {
+          const uint32_t bodyMask = Scalar<uint32_t>(api.getRenderingLayerMask, ren);
+          if (bodyMask != 0 && bodyMask != inst.renderMask) {
+            uint32_t mv = bodyMask;
+            void* a[] = {&mv};
+            Call(api.setRenderingLayerMask, inst.smr.Get(), a);
+            inst.renderMask = bodyMask;
+          }
+        } catch (...) {}
+      }
+      break;
+    }
+    if (!anyAliveSkin && !inst.ownerSkins.empty()) {
+      AccessoryDetail::ScanOwner(inst);
+      anyBody = inst.ownerSkins.empty();
+    }
+    AccessoryDetail::SetRendered(inst, anyBody);
   } catch (const std::exception& e) {
     static unsigned failures = 0;
     if (failures++ < 8) Log("[EFF-EX-ACCESSORY-GAP] update=%s", e.what());

@@ -947,7 +947,7 @@ void Frame() {
       if (b.definitionRevision != revision) { ClearDefinition(b); continue; }
       if ((b.dissolve && !b.dissolve->WaitingForMask()) || b.properties.empty() || b.suspended) continue;
       const uint64_t curStateRev = (uint64_t(active.load(std::memory_order_relaxed)) << 63) ^
-                                   RuntimeControls::StateRevision(b.package);
+                                   RuntimeControls::MaterialStateRevision(b.package);
       const bool hasTween = !RuntimeControls::materialTweens.empty() &&
                             RuntimeControls::materialTweens.count(b.package) != 0;
       bool extOverride = RendererCompositor::HasExternalMaterialOverride(renderer);

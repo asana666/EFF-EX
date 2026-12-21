@@ -637,8 +637,34 @@ void Frame() noexcept {
       return;
     }
 
-    // Ensure live character rigs are fresh
-    RuntimeBodySculpt::RefreshLiveRigs();
+    // Ensure live character rigs are fresh (revision-gated with 500ms fallback poll)
+    static uint64_t lastAttachOwnerRev = ~uint64_t(0);
+    static uint64_t lastAttachCloneRev = ~uint64_t(0);
+    static uint64_t lastAttachSceneRev = ~uint64_t(0);
+    static size_t lastAttachPerfCount = ~size_t(0);
+    static size_t lastAttachTimelineCount = ~size_t(0);
+    static ULONGLONG nextAttachRigPollTick = 0;
+    const ULONGLONG curTick = GetTickCount64();
+    const uint64_t curOwnerRev = RuntimeCharacterScanner::CharOwnerRevision();
+    const uint64_t curCloneRev = FullResourceReload::materialCloneRevision;
+    const uint64_t curSceneRev = RuntimeCharacterScanner::sceneOwnerRevision;
+    const size_t curPerfCount = RuntimeGlobalCloth::performance.size();
+    const size_t curTimelineCount = RuntimeGlobalCloth::timelineActors.size();
+    if (RuntimeBodySculpt::rigs.empty() ||
+        curOwnerRev != lastAttachOwnerRev ||
+        curCloneRev != lastAttachCloneRev ||
+        curSceneRev != lastAttachSceneRev ||
+        curPerfCount != lastAttachPerfCount ||
+        curTimelineCount != lastAttachTimelineCount ||
+        curTick >= nextAttachRigPollTick) {
+      lastAttachOwnerRev = curOwnerRev;
+      lastAttachCloneRev = curCloneRev;
+      lastAttachSceneRev = curSceneRev;
+      lastAttachPerfCount = curPerfCount;
+      lastAttachTimelineCount = curTimelineCount;
+      nextAttachRigPollTick = curTick + 500;
+      RuntimeBodySculpt::RefreshLiveRigs();
+    }
     for (auto& [k, m] : mounted) m.activeThisPass = false;
 
     const auto clock = NativeBundle::Clock();

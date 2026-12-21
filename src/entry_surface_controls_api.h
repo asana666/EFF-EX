@@ -147,8 +147,10 @@ struct State {
   std::map<std::string, std::set<std::string>> continuousChannels;
   std::map<std::string, EiemVariables> effective;
   std::map<std::string, std::string> effectiveErrors;
-  std::map<std::string, uint64_t> stateRevisions, effectiveRevisions, shapeStateRevisions;
+  std::map<std::string, uint64_t> stateRevisions, effectiveRevisions, shapeStateRevisions, animShapeStateRevisions, materialStateRevisions;
   std::unordered_set<std::string> materialOnlyAnimPackages;
+  std::unordered_set<std::string> shapeOnlyAnimPackages;
+  std::unordered_set<std::string> shapeOnlyNoMatAnimPackages;
   std::map<std::string, const Package*> owners;
   std::map<std::string, EiemEntryPreferences::FileData> prefSeeds;
 };
@@ -160,7 +162,9 @@ extern EiemAnim::AnimTimelineEngine stageEngine;
 extern uint64_t revision;
 extern uint64_t valueRevision;
 extern uint64_t shapeValueRevision;
+extern uint64_t animShapeValueRevision;
 extern std::map<std::string, uint64_t> shapeStateRevisions;
+extern std::map<std::string, uint64_t> animShapeStateRevisions;
 extern std::shared_ptr<const std::vector<Package>> controlGraph;
 extern std::map<std::string, const Package*> controlOwners;
 extern std::map<std::string, EiemVariables> variables;
@@ -203,6 +207,7 @@ void RefreshBoneRules();
 const EiemVariables& EffectiveValues(const std::string& package);
 const Spec* FindPartSpec(const std::string& marker);
 uint64_t StateRevision(const std::string& package);
+uint64_t MaterialStateRevision(const std::string& package);
 void Changed(const std::string& package);
 void PublishPanel(bool immediate = true);
 State PrepareInstalled(const std::shared_ptr<const std::vector<Package>>& models,
@@ -333,6 +338,8 @@ struct Bound {
   bool bonesRegistered = false;
   int rendererKind = 0;
   Ref filter;
+  Ref rendererGo;
+  int nextInactiveShapeProbeFrame = -1;
   uint64_t visibilityRevision = ~uint64_t(0);
   uint64_t visibilityCheckedRevision = ~uint64_t(0);
   uint64_t cachedSpecRevision = ~uint64_t(0);

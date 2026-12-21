@@ -956,6 +956,83 @@ inline BodyLandmarks ScanTargetBody(const AccessoryInstance& inst, const Accesso
   return lm;
 }
 
+// Lightweight bind-pose-only frame extraction for mount-time dual-breast bindpose synthesis.
+// Reads ONLY meshBindPoses + smrBonesGet (zero vertex/normal/boneWeight copies, zero BlendShapes, zero O(N^2) scan).
+inline BodyLandmarks ScanTargetBindFrameOnly(const AccessoryInstance& inst) noexcept {
+  BodyLandmarks lm;
+  void* bestSmr = nullptr;
+  void* bestMesh = nullptr;
+  bool bestIsBody = false;
+  std::string bestName;
+  if (!FindBestBodySmr(inst, bestSmr, bestMesh, bestIsBody, bestName, nullptr)) return lm;
+  lm.isTrueBodyMesh = bestIsBody;
+  lm.bodyMeshName = bestName;
+  try {
+    auto bpObj = Ref::Make(Call(UnityApi::meshBindPoses, bestMesh), false);
+    auto bObj = Ref::Make(Call(UnityApi::smrBonesGet, bestSmr), false);
+    size_t bpc = 0, bc = 0;
+    if (!bpObj.Get() || !bObj.Get() ||
+        !ArrayLength(bpObj.Get(), &bpc) || !ArrayLength(bObj.Get(), &bc) ||
+        bpc == 0 || bc == 0)
+      return lm;
+    const auto bps = RuntimeShapes::Array<M4>(bpObj.Get(), bpc);
+    const auto bones = RuntimeShapes::Array<void*>(bObj.Get(), bc);
+    const size_t nBones = (std::min)(bpc, bc);
+    lm.bodyBones.assign(bones.begin(), bones.begin() + nBones);
+    lm.bodyBindPoses.assign(bps.begin(), bps.begin() + nBones);
+
+    auto boneRestPos = [&](size_t bi, V3& out) -> bool {
+      M4 inv{};
+      if (!Invert4x4(bps[bi], inv)) return false;
+      out = {inv[12], inv[13], inv[14]};
+      return Finite3(out);
+    };
+    for (size_t b = 0; b < nBones; ++b) {
+      const std::string bn = ObjectNameLower(bones[b]);
+      if (lm.idxPelvis < 0 && bn == "bip001_pelvis") lm.idxPelvis = int(b);
+      else if (lm.idxSpine1 < 0 && bn == "bip001_spine1") lm.idxSpine1 = int(b);
+      else if (lm.idxSpine2 < 0 && bn == "bip001_spine2") lm.idxSpine2 = int(b);
+      else if (lm.idxNeck < 0 && bn == "bip001_neck") lm.idxNeck = int(b);
+      else if (lm.idxHead < 0 && bn == "bip001_head") lm.idxHead = int(b);
+      if (lm.idxBustL < 0 && IsLeftBustBone(bn)) lm.idxBustL = int(b);
+      else if (lm.idxBustR < 0 && IsRightBustBone(bn)) lm.idxBustR = int(b);
+      if (!lm.hasThighL && bn == "bip001_l_thigh") lm.hasThighL = boneRestPos(b, lm.pThighL);
+      else if (!lm.hasThighR && bn == "bip001_r_thigh") lm.hasThighR = boneRestPos(b, lm.pThighR);
+    }
+    if (lm.idxPelvis >= 0) lm.hasPelvis = boneRestPos(size_t(lm.idxPelvis), lm.pPelvis);
+    if (lm.idxSpine1 >= 0) lm.hasSpine1 = boneRestPos(size_t(lm.idxSpine1), lm.pSpine1);
+    if (lm.idxSpine2 >= 0) lm.hasSpine2 = boneRestPos(size_t(lm.idxSpine2), lm.pSpine2);
+    if (lm.idxNeck >= 0)   lm.hasNeck   = boneRestPos(size_t(lm.idxNeck),   lm.pNeck);
+    if (lm.idxHead >= 0)   lm.hasHead   = boneRestPos(size_t(lm.idxHead),   lm.pHead);
+    if (lm.idxBustL >= 0)  lm.hasBustL  = boneRestPos(size_t(lm.idxBustL),  lm.pBustL);
+    if (lm.idxBustR >= 0)  lm.hasBustR  = boneRestPos(size_t(lm.idxBustR),  lm.pBustR);
+
+    const V3 refBase = lm.hasPelvis ? lm.pPelvis : (lm.hasSpine1 ? lm.pSpine1 : V3{0.f, 0.f, 0.f});
+    lm.origin = refBase;
+    if (lm.hasNeck && lm.hasPelvis) lm.U = Norm(Sub(lm.pNeck, lm.pPelvis), {0.f, 0.f, 1.f});
+    else if (lm.hasNeck && lm.hasSpine1) lm.U = Norm(Sub(lm.pNeck, lm.pSpine1), {0.f, 0.f, 1.f});
+    else if (lm.hasSpine2 && lm.hasSpine1) lm.U = Norm(Sub(lm.pSpine2, lm.pSpine1), {0.f, 0.f, 1.f});
+    else {
+      const bool zUp = std::fabs(refBase[2]) > std::fabs(refBase[1]);
+      lm.U = zUp ? V3{0.f, 0.f, 1.f} : V3{0.f, 1.f, 0.f};
+    }
+    V3 leftRaw{-1.f, 0.f, 0.f};
+    if (lm.hasBustL && lm.hasBustR) leftRaw = Sub(lm.pBustL, lm.pBustR);
+    else if (lm.hasThighL && lm.hasThighR) leftRaw = Sub(lm.pThighL, lm.pThighR);
+    leftRaw = Sub(leftRaw, Scale3(lm.U, Dot(leftRaw, lm.U)));
+    lm.L = Norm(leftRaw, {-1.f, 0.f, 0.f});
+    lm.F = Norm(Cross(lm.U, lm.L), {0.f, -1.f, 0.f});
+    if (lm.hasBustL && lm.hasBustR && (lm.hasSpine1 || lm.hasSpine2)) {
+      const V3 bustMid = Scale3(Add(lm.pBustL, lm.pBustR), 0.5f);
+      const V3 spRef = lm.hasSpine2 ? lm.pSpine2 : lm.pSpine1;
+      if (Dot(Sub(bustMid, spRef), lm.F) < 0.f) lm.F = Scale3(lm.F, -1.f);
+    }
+    lm.hasFrame = true;
+    lm.hasMesh = true;
+  } catch (...) {}
+  return lm;
+}
+
 // Inspect accessory Mesh once during MountAccessory to detect dual-breast parts, compute exact
 // per-side nipple anchor pivots, and synthesize rest-pose bindposes from the active body SMR.
 inline void AnalyzeAccessoryMesh(AccessoryInstance& inst) noexcept {
@@ -1044,8 +1121,7 @@ inline void AnalyzeAccessoryMesh(AccessoryInstance& inst) noexcept {
   inst.pivot = Scale3(Add(inst.pivotL, inst.pivotR), 0.5f);
 
   // 3. Synthesize target-character bindposes from the active body SMR's rest-pose bindposes (fallback to live only if unavailable).
-  AccessoryRigBones emptyRig;
-  const auto lm = ScanTargetBody(inst, emptyRig);
+  const auto lm = ScanTargetBindFrameOnly(inst);
   SynthesizeDualBreastBindposes(inst, lm.hasMesh ? &lm : nullptr, nullptr);
 }
 

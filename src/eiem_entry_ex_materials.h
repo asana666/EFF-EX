@@ -1024,6 +1024,129 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
   }
 }
 
+struct CompositeCacheHeader {
+  uint32_t magic = 0x43424645u; // 'EFBC'
+  uint32_t version = 1u;
+  int32_t w = 0, h = 0, mips = 0;
+  uint32_t linear = 0;
+};
+
+inline std::filesystem::path CompositeCacheDir() {
+  static std::filesystem::path dir;
+  static std::once_flag once;
+  std::call_once(once, []() {
+    dir = EiemDdsMipBuilder::Detail::CacheDirectory().parent_path() / L".eff_composite_cache";
+  });
+  return dir;
+}
+
+inline std::string CompositeCacheKeyHex(const std::string& s) {
+  uint64_t h1 = 14695981039346656037ULL;
+  uint64_t h2 = 0x9E3779B97F4A7C15ULL;
+  for (unsigned char c : s) {
+    h1 ^= c;
+    h1 *= 1099511628211ULL;
+    h2 ^= uint64_t(c) + (h2 << 6) + (h2 >> 2);
+    h2 *= 0xBF58476D1CE4E5B9ULL;
+  }
+  h1 ^= h1 >> 30; h1 *= 0xBF58476D1CE4E5B9ULL; h1 ^= h1 >> 27; h1 *= 0x94D049BB133111EBULL; h1 ^= h1 >> 31;
+  h2 ^= h2 >> 30; h2 *= 0x94D049BB133111EBULL; h2 ^= h2 >> 27; h2 *= 0xBF58476D1CE4E5B9ULL; h2 ^= h2 >> 31;
+  char buf[40] = {};
+  std::snprintf(buf, sizeof(buf), "%016llx%016llx",
+                static_cast<unsigned long long>(h1),
+                static_cast<unsigned long long>(h2));
+  return buf;
+}
+
+inline std::string CompositeFileStampPath(const std::filesystem::path& p) noexcept {
+  if (p.empty()) return {};
+  try {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(p, ec) || ec) return {};
+    const auto sz = std::filesystem::file_size(p, ec);
+    if (ec) return {};
+    const auto mt = std::filesystem::last_write_time(p, ec);
+    const int64_t ticks = ec ? 0 : int64_t(mt.time_since_epoch().count());
+    return std::to_string(uint64_t(sz)) + ":" + std::to_string(ticks);
+  } catch (...) { return {}; }
+}
+
+inline std::string CompositeFileStampUtf8(const std::string& utf8Path) noexcept {
+  if (utf8Path.empty()) return {};
+  try {
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), int(utf8Path.size()), nullptr, 0);
+    if (wlen <= 0) return {};
+    std::wstring ws(size_t(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), int(utf8Path.size()), ws.data(), wlen);
+    return CompositeFileStampPath(std::filesystem::path(ws));
+  } catch (...) { return {}; }
+}
+
+inline bool LoadCompositeDiskCache(const std::string& keyStr, int& outW, int& outH, int& outMips,
+                                   bool& outLinear, std::vector<unsigned char>& outBc7) noexcept {
+  try {
+    const auto path = CompositeCacheDir() / (CompositeCacheKeyHex(keyStr) + ".bc7");
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec) return false;
+    const auto fsize = std::filesystem::file_size(path, ec);
+    if (ec || fsize < sizeof(CompositeCacheHeader)) return false;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    CompositeCacheHeader hdr{};
+    if (!in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) return false;
+    if (hdr.magic != 0x43424645u || hdr.version != 1u ||
+        hdr.w < 64 || hdr.w > 8192 || hdr.h < 64 || hdr.h > 8192 ||
+        hdr.mips < 1 || hdr.mips > 12) return false;
+    const size_t expected = EiemDdsTexture::MipBytes(unsigned(hdr.w), unsigned(hdr.h), unsigned(hdr.mips), 25u);
+    if (expected == 0 || uint64_t(fsize) != uint64_t(sizeof(hdr)) + uint64_t(expected)) return false;
+    outBc7.resize(expected);
+    if (!in.read(reinterpret_cast<char*>(outBc7.data()), std::streamsize(expected))) {
+      outBc7.clear();
+      return false;
+    }
+    outW = hdr.w;
+    outH = hdr.h;
+    outMips = hdr.mips;
+    outLinear = (hdr.linear != 0);
+    return true;
+  } catch (...) {
+    outBc7.clear();
+    return false;
+  }
+}
+
+inline void SaveCompositeDiskCache(const std::string& keyStr, int w, int h, int mips,
+                                   bool linear, const std::vector<unsigned char>& bc7) noexcept {
+  try {
+    if (w < 64 || w > 8192 || h < 64 || h > 8192 || mips < 1 || mips > 12) return;
+    const size_t expected = EiemDdsTexture::MipBytes(unsigned(w), unsigned(h), unsigned(mips), 25u);
+    if (expected == 0 || bc7.size() != expected) return;
+    const auto dir = CompositeCacheDir();
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return;
+    const auto hex = CompositeCacheKeyHex(keyStr);
+    const auto finalPath = dir / (hex + ".bc7");
+    const auto tmpPath = dir / (hex + ".tmp." + std::to_string(GetCurrentProcessId()));
+    CompositeCacheHeader hdr{0x43424645u, 1u, int32_t(w), int32_t(h), int32_t(mips), linear ? 1u : 0u};
+    {
+      std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+      if (!out) return;
+      out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+      out.write(reinterpret_cast<const char*>(bc7.data()), std::streamsize(bc7.size()));
+      out.flush();
+      if (!out.good()) {
+        out.close();
+        std::filesystem::remove(tmpPath, ec);
+        return;
+      }
+    }
+    if (!MoveFileExW(tmpPath.c_str(), finalPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+      std::filesystem::remove(tmpPath, ec);
+    }
+  } catch (...) {}
+}
+
 inline Ref UploadRawBc7Texture(const std::vector<unsigned char>& bc7Data, int cw, int ch,
                                int activeMips, bool linear, const char* debugName,
                                int filterMode, int wrapMode) {
@@ -1139,7 +1262,8 @@ inline bool PatchBc7SubRect(std::vector<unsigned char>& bc7Data, int cw, int ch,
 // Automatically falls back to RGBA32 (fmt=4) for non-block-aligned sizes or if BC7 upload fails.
 inline Ref CreateBc7OrRgbaTexture(const unsigned char* baseRgba, int cw, int ch,
                                   int reqMips, bool linear, const char* debugName,
-                                  int filterMode, int wrapMode, bool* usedBc7Out = nullptr) {
+                                  int filterMode, int wrapMode, bool* usedBc7Out = nullptr,
+                                  std::vector<unsigned char>* bc7Out = nullptr) {
   if (usedBc7Out) *usedBc7Out = false;
   if (!baseRgba || cw <= 0 || ch <= 0 || !api.textureClass || !(api.textureCtor6 || api.textureCtor) ||
       !api.textureRaw || !api.textureApply) return {};
@@ -1196,6 +1320,7 @@ inline Ref CreateBc7OrRgbaTexture(const unsigned char* baseRgba, int cw, int ch,
           void* applyArgs[] = { &recalc, &discardCpu };
           Call(api.textureApply, tex.Get(), applyArgs);
           if (usedBc7Out) *usedBc7Out = true;
+          if (bc7Out) *bc7Out = std::move(bc7Data);
           return tex;
         }
       }
@@ -1295,7 +1420,7 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
     const bool flipY=(parseParam("f",0.f)>0.5f);
     const bool neonCore=(parseParam("nc",1.f)>0.5f);
     const std::string customTex=parseStrParam("tex");
-    const Cached3DBellyMap* map3d=Load3DBellyMap(parseStrParam("m3d"));
+    const std::string m3dParam=parseStrParam("m3d");
 
     std::filesystem::path srcPath;
     if(pat>0){
@@ -1308,10 +1433,23 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
         srcPath=ws;
       }
     }
+    const std::string glowDiskKey="glow_v1|"+spec+"|src="+CompositeFileStampPath(srcPath)+"|m3d="+CompositeFileStampUtf8(m3dParam);
+    {
+      int dcW=0,dcH=0,dcMips=0;bool dcLin=false;std::vector<unsigned char> dcBc7;
+      if(LoadCompositeDiskCache(glowDiskKey,dcW,dcH,dcMips,dcLin,dcBc7)){
+        auto cachedTex=UploadRawBc7Texture(dcBc7,dcW,dcH,dcMips,dcLin,"EFF_GlowTattoo",2,1);
+        if(cachedTex.Get()){
+          if(api.objectHideFlags){try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,cachedTex.Get(),ha);}catch(...){}}
+          Log("[GLOW-TATTOO-TEX] pat=%d %dx%d cache=disk bc7=1",pat,dcW,dcH);
+          return cachedTex;
+        }
+      }
+    }
+    const Cached3DBellyMap* map3d=Load3DBellyMap(m3dParam);
     const CachedGlowSource* src=LoadGlowTattooSource(srcPath,neonCore);
     if(!src)return {};
 
-    int kCanvas=8192;
+    int kCanvas=4096;
     constexpr int kMips=4;
     const float rad=rotDeg*(3.14159265358979323846f/180.f);
     const float cosR=std::cos(-rad),sinR=std::sin(-rad);
@@ -1397,7 +1535,10 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
       bool patched=(rw==0||rh==0)||PatchBc7SubRect(bc7Data,kCanvas,kCanvas,kMips,neonCore,localRgba.data(),bx0,by0,rw,rh);
       if(patched){
         tex=UploadRawBc7Texture(bc7Data,kCanvas,kCanvas,kMips,neonCore,"EFF_GlowTattoo",2,1);
-        if(tex.Get())usedBc7=true;
+        if(tex.Get()){
+          usedBc7=true;
+          SaveCompositeDiskCache(glowDiskKey,kCanvas,kCanvas,kMips,neonCore,bc7Data);
+        }
       }
     }catch(const std::exception& e){
       Log("[GLOW-TATTOO-BC7-GAP] %dx%d reason=%s",kCanvas,kCanvas,e.what());
@@ -1514,6 +1655,15 @@ bool EnsureCompositeApi() noexcept {
   return compositeApi.ready;
 }
 
+inline bool IsHeartOverlayCached(void* origTex,const std::string& spec) noexcept {
+  origTex=UnwrapOriginalBaseMap(origTex);
+  if(!RuntimeShapes::Alive(origTex))return false;
+  auto found=heartComposites.find(origTex);
+  return (found!=heartComposites.end()&&found->second.params==spec&&
+          found->second.origWeak.Get()==origTex&&
+          RuntimeShapes::Alive(found->second.composited.Get()));
+}
+
 // GPU-blits any character's native eye _BaseMap into a temporary RenderTexture, reads back RGBA8 pixels,
 // alpha-blends a plump 3D-shaded anime heart right into the universal (0.50, 0.50) iris UV, and caches the result!
 __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::string& spec) noexcept {
@@ -1582,6 +1732,44 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
     if(R::api.width&&R::api.height){
       origW=Scalar<int>(R::api.width,origTex);
       origH=Scalar<int>(R::api.height,origTex);
+    }
+    std::string origTexName;
+    try{origTexName=String(Call(RuntimeShapes::api.name,origTex));}catch(...){}
+    const bool exportEyeBridgeEarly=EiemEfmiBridge::ShouldExportEye(spec);
+    const std::string heartDiskKey="heart_v1|"+origTexName+"|"+std::to_string(origW)+"x"+std::to_string(origH)+"|"+spec+"|tex="+CompositeFileStampUtf8(customTexPath);
+    if(!origTexName.empty()&&!exportEyeBridgeEarly){
+      int dcW=0,dcH=0,dcMips=0;bool dcLin=false;std::vector<unsigned char> dcBc7;
+      if(LoadCompositeDiskCache(heartDiskKey,dcW,dcH,dcMips,dcLin,dcBc7)){
+        auto cachedTex=UploadRawBc7Texture(dcBc7,dcW,dcH,dcMips,dcLin,"EFF_HeartEyeBaseMap",(dcMips>1)?2:1,1);
+        if(cachedTex.Get()){
+          if(api.objectHideFlags){
+            try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,cachedTex.Get(),ha);}catch(...){}
+            if(RuntimeShapes::Alive(origTex)){
+              try{
+                int ohf=api.objectGetHideFlags?Scalar<int>(api.objectGetHideFlags,origTex):0;
+                if((ohf&32)==0){int nhf=ohf|32;void* ha[]={&nhf};Call(api.objectHideFlags,origTex,ha);}
+              }catch(...){}
+            }
+          }
+          if(found!=heartComposites.end()){
+            if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectHideFlags){
+              try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,found->second.composited.Get(),ha);}catch(...){}
+            }
+          }else if(heartComposites.size()>=128){
+            auto oldest=std::min_element(heartComposites.begin(),heartComposites.end(),
+              [](const auto& a,const auto& b){return a.second.lastUsed<b.second.lastUsed;});
+            if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectHideFlags){
+              try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,oldest->second.composited.Get(),ha);}catch(...){}
+            }
+            heartComposites.erase(oldest);
+          }
+          void* outPtr=cachedTex.Get();
+          compositeToTrueOrig.insert_or_assign(outPtr,Ref::Make(origTex,true));
+          heartComposites.insert_or_assign(origTex,HeartCompositeEntry{Ref::Make(origTex,true),std::move(cachedTex),spec,++compositeLruTick});
+          Log("[HEART-BASEMAP-COMPOSITE] orig=%p out=%p %dx%d cache=disk bc7=1",origTex,outPtr,dcW,dcH);
+          return outPtr;
+        }
+      }
     }
     int cw=std::clamp(origW,128,1024);
     int ch=std::clamp(origH,128,1024);
@@ -1848,9 +2036,16 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
       const float v=(float(py)+0.5f)/float(ch)*2.f-1.f;
       const float vy=v-oy*2.f;
       const float y=(flipY?-vy:(vy-0.02f))/heartScale;
+      if(pat<=4&&std::fabs(y)>1.35f)continue;
+      if(pat==5||pat==6){
+        const float uvScale=(pat==6)?0.32f:0.5f;
+        const float sv=0.5f-y*uvScale;
+        if(!customRgba||customW<=0||customH<=0||sv<0.f||sv>1.f)continue;
+      }
       for(int px=0;px<cw;++px){
         const float u=(float(px)+0.5f)/float(cw)*2.f-1.f;
         const float x=(u-ox*2.f)/heartScale;
+        if(pat<=4&&std::fabs(x)>1.35f)continue;
         float blend=0.f,hr=cr,hg=cg,hb=cb;
         if(pat==5||pat==6){
           if(customRgba&&customW>0&&customH>0){
@@ -1965,7 +2160,11 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
     if(exportEyeBridge)EiemEfmiBridge::ExportEyeOverlay(spec,cw,ch,eyeBridgeCanvas.data(),true);
 
     bool usedBc7=false;
-    auto outTex=CreateBc7OrRgbaTexture(rgba.data(),cw,ch,kBaseMips,false,"EFF_HeartEyeBaseMap",(kBaseMips>1)?2:1,1,&usedBc7);
+    std::vector<unsigned char> encodedBc7;
+    auto outTex=CreateBc7OrRgbaTexture(rgba.data(),cw,ch,kBaseMips,false,"EFF_HeartEyeBaseMap",(kBaseMips>1)?2:1,1,&usedBc7,&encodedBc7);
+    if(usedBc7&&!encodedBc7.empty()&&!origTexName.empty()){
+      SaveCompositeDiskCache(heartDiskKey,cw,ch,kBaseMips,false,encodedBc7);
+    }
     if(outTex.Get()){
       if(tex.Get()&&api.objectDestroy){try{void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}}
       tex=std::move(outTex);
@@ -1986,12 +2185,22 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
       Call(api.textureApply,tex.Get(),applyArgs);
     }
 
+    if(api.objectHideFlags){
+      try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,tex.Get(),ha);}catch(...){}
+      if(RuntimeShapes::Alive(origTex)){
+        try{
+          int ohf=api.objectGetHideFlags?Scalar<int>(api.objectGetHideFlags,origTex):0;
+          if((ohf&32)==0){int nhf=ohf|32;void* ha[]={&nhf};Call(api.objectHideFlags,origTex,ha);}
+        }catch(...){}
+      }
+    }
+
     // Replace previous cached composite for this origTex if parameters changed
     if(found!=heartComposites.end()){
       if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectHideFlags){
         try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,found->second.composited.Get(),ha);}catch(...){}
       }
-    }else if(heartComposites.size()>=16){
+    }else if(heartComposites.size()>=128){
       auto oldest=std::min_element(heartComposites.begin(),heartComposites.end(),
         [](const auto& a,const auto& b){return a.second.lastUsed<b.second.lastUsed;});
       if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectHideFlags){
@@ -2405,6 +2614,63 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
   const int milkDensity=std::clamp(int(parseParam("bm_den",1.f)+0.5f),0,2);
   const int grafStyle=std::clamp(int(parseParam("bg_sty",0.f)+0.5f),0,2);
   const bool useBodyTattoo=(spec.find("btat=1")!=std::string::npos); if(!useGraf&&!useMilk&&!useHairMilk&&!useBodyMilk&&!useBodyGraf&&!useBodyTattoo&&customTexPath.empty())return nullptr;
+
+  int origWEarly=1024,origHEarly=1024;
+  std::string origTexName;
+  try{
+    namespace R=FullResourceReload;
+    if(R::api.width&&R::api.height){
+      origWEarly=Scalar<int>(R::api.width,origTex);
+      origHEarly=Scalar<int>(R::api.height,origTex);
+    }
+    origTexName=String(Call(RuntimeShapes::api.name,origTex));
+  }catch(...){}
+  std::string faceDiskKey="face_v1|"+origTexName+"|"+std::to_string(origWEarly)+"x"+std::to_string(origHEarly)+"|"+spec+
+                          "|tex="+CompositeFileStampUtf8(customTexPath)+
+                          "|bg="+CompositeFileStampUtf8(bgTexPath)+
+                          "|bm="+CompositeFileStampUtf8(bmTexPath)+
+                          "|bc="+CompositeFileStampUtf8(bcTexPath)+
+                          "|m3d="+CompositeFileStampUtf8(parseStrParam("m3d"))+
+                          "|btat_tex="+CompositeFileStampUtf8(parseStrParam("btat_tex"));
+  if(useBodyTattoo){
+    const int btatPat=std::clamp(int(std::lround(parseParam("btat_pat",1.f))),0,11);
+    faceDiskKey+="|btat_tpl="+CompositeFileStampPath(ResolveGlowTemplatePath(btatPat));
+  }
+  if(!origTexName.empty()){
+    int dcW=0,dcH=0,dcMips=0;bool dcLin=false;std::vector<unsigned char> dcBc7;
+    if(LoadCompositeDiskCache(faceDiskKey,dcW,dcH,dcMips,dcLin,dcBc7)){
+      auto cachedTex=UploadRawBc7Texture(dcBc7,dcW,dcH,dcMips,dcLin,"EFF_FaceOverlayBaseMap",(dcMips>1)?2:1,1);
+      if(cachedTex.Get()){
+        if(api.objectHideFlags){
+          try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,cachedTex.Get(),ha);}catch(...){}
+          if(RuntimeShapes::Alive(origTex)){
+            try{
+              int ohf=api.objectGetHideFlags?Scalar<int>(api.objectGetHideFlags,origTex):0;
+              if((ohf&32)==0){int nhf=ohf|32;void* ha[]={&nhf};Call(api.objectHideFlags,origTex,ha);}
+            }catch(...){}
+          }
+        }
+        if(found!=faceComposites.end()){
+          if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectHideFlags){
+            try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,found->second.composited.Get(),ha);}catch(...){}
+          }
+        }else if(faceComposites.size()>=64){
+          auto oldest=std::min_element(faceComposites.begin(),faceComposites.end(),
+            [](const auto& a,const auto& b){return a.second.lastUsed<b.second.lastUsed;});
+          if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectHideFlags){
+            try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,oldest->second.composited.Get(),ha);}catch(...){}
+          }
+          faceComposites.erase(oldest);
+        }
+        void* outPtr=cachedTex.Get();
+        compositeToTrueOrig.insert_or_assign(outPtr,Ref::Make(origTex,true));
+        faceComposites.insert_or_assign(fkey,HeartCompositeEntry{Ref::Make(origTex,true),std::move(cachedTex),spec,++compositeLruTick});
+        Log("[FACE-BASEMAP-COMPOSITE] orig=%p(%dx%d) out=%p %dx%d cache=disk bc7=1",
+            origTex,origWEarly,origHEarly,outPtr,dcW,dcH);
+        return outPtr;
+      }
+    }
+  }
 
   auto decodePngMem=[](const unsigned char* bytes,size_t len,int& outW,int& outH,std::vector<unsigned char>& outRgba)->bool{
     outW=0;outH=0;outRgba.clear();
@@ -3155,6 +3421,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     const int kBaseMips=(cw>=256&&ch>=256)?4:1;
     bool usedBc7=false;
     Ref outTex;
+    std::vector<unsigned char> savedBc7;
     const int kAlign=4<<(kBaseMips-1);
     if(layers.empty()&&hasBodyTattoo&&cw>=64&&ch>=64&&(cw%kAlign)==0&&(ch%kAlign)==0){
       auto bIt=origBaseCache.find(origTex);
@@ -3187,7 +3454,10 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
             if(ok){
               outTex=UploadRawBc7Texture(bc7Data,cw,ch,kBaseMips,isBodyWetSpec,
                                          "EFF_FaceOverlayBaseMap",(kBaseMips>1)?2:1,1);
-              if(outTex.Get())usedBc7=true;
+              if(outTex.Get()){
+                usedBc7=true;
+                savedBc7=std::move(bc7Data);
+              }
             }
           }
         }catch(...){}
@@ -3195,7 +3465,10 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     }
     if(!outTex.Get()){
       outTex=CreateBc7OrRgbaTexture(rgba.data(),cw,ch,kBaseMips,isBodyWetSpec,
-                                    "EFF_FaceOverlayBaseMap",(kBaseMips>1)?2:1,1,&usedBc7);
+                                    "EFF_FaceOverlayBaseMap",(kBaseMips>1)?2:1,1,&usedBc7,&savedBc7);
+    }
+    if(usedBc7&&!savedBc7.empty()&&!origTexName.empty()){
+      SaveCompositeDiskCache(faceDiskKey,cw,ch,kBaseMips,isBodyWetSpec,savedBc7);
     }
     if(outTex.Get()){
       if(tex.Get()&&api.objectDestroy){try{void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}}
@@ -3231,7 +3504,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
       if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectHideFlags){
         try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,found->second.composited.Get(),ha);}catch(...){}
       }
-    }else if(faceComposites.size()>=24){
+    }else if(faceComposites.size()>=64){
       auto oldest=std::min_element(faceComposites.begin(),faceComposites.end(),
         [](const auto& a,const auto& b){return a.second.lastUsed<b.second.lastUsed;});
       if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectHideFlags){

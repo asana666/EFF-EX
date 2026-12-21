@@ -2526,7 +2526,7 @@ void Frame() noexcept {
   static ULONGLONG nextVisPollAt=0;
   static uint64_t lastVisHash=0;
   if(!roots.empty()&&!materialOverrides.empty()&&now>=nextVisPollAt){
-    nextVisPollAt=now+1000;
+    nextVisPollAt=now+2500;
     uint64_t vh=1469598103934665603ULL;
     for(const auto& [rp,rt]:roots){
       for(const auto& comp:rt.renderers){
@@ -2539,7 +2539,7 @@ void Frame() noexcept {
         vh*=1099511628211ULL;
       }
     }
-    if(lastVisHash!=0&&vh!=lastVisHash){dirty=true;nextDirtyScan=std::min(nextDirtyScan,now+500);}
+    if(lastVisHash!=0&&vh!=lastVisHash){dirty=true;nextDirtyScan=std::min(nextDirtyScan,now+1000);}
     lastVisHash=vh;
   }
   const bool dirtyReady=dirty&&now>=nextDirtyScan;
@@ -2685,26 +2685,46 @@ void Frame() noexcept {
       }
     }
 
-    // Resolve property IDs once per frame (negative synthetic IDs for Rule::Keyword)
-    std::vector<int> rulePropIds(appliedRules.size(),0);
-    int baseMapPropId=0,emMapPropId=0;
-    {
+    // Cache property IDs and keyword strings across scans (zero per-scan managed string allocs).
+    static int baseMapPropId=0,emMapPropId=0;
+    if(baseMapPropId==0){
       auto bmKey=Ref::Make(il2cpp_string_new("_BaseMap"),false);
       void* ba[]={bmKey.Get()};
       baseMapPropId=Scalar<int>(api.propertyId,nullptr,ba);
+    }
+    if(emMapPropId==0){
       auto emKey=Ref::Make(il2cpp_string_new("_EmissionMap"),false);
       void* ea[]={emKey.Get()};
       emMapPropId=Scalar<int>(api.propertyId,nullptr,ea);
     }
-    for(size_t ri=0;ri<appliedRules.size();++ri){
-      if(appliedRules[ri].kind==Rule::Keyword){
-        rulePropIds[ri]=-1-int(std::hash<std::string>{}(appliedRules[ri].property)&0x3FFFFFFF);
-      }else{
-        auto key=Ref::Make(il2cpp_string_new(appliedRules[ri].property.c_str()),false);
-        void* a[]={key.Get()};
-        rulePropIds[ri]=Scalar<int>(api.propertyId,nullptr,a);
+    static std::vector<int> cachedRulePropIds;
+    static uint64_t cachedRulePropRev=~uint64_t(0);
+    static std::unordered_map<std::string,Ref> cachedKwStrings;
+    if(cachedRulePropRev!=materialOverrideRevision||cachedRulePropIds.size()!=appliedRules.size()){
+      cachedRulePropRev=materialOverrideRevision;
+      cachedRulePropIds.assign(appliedRules.size(),0);
+      for(size_t ri=0;ri<appliedRules.size();++ri){
+        if(appliedRules[ri].kind==Rule::Keyword){
+          cachedRulePropIds[ri]=-1-int(std::hash<std::string>{}(appliedRules[ri].property)&0x3FFFFFFF);
+        }else{
+          auto key=Ref::Make(il2cpp_string_new(appliedRules[ri].property.c_str()),false);
+          void* a[]={key.Get()};
+          cachedRulePropIds[ri]=Scalar<int>(api.propertyId,nullptr,a);
+        }
       }
     }
+    const auto& rulePropIds=cachedRulePropIds;
+    auto getKwStr=[&](const std::string& s)->void*{
+      auto it=cachedKwStrings.find(s);
+      if(it!=cachedKwStrings.end()&&it->second.Get())return it->second.Get();
+      if(auto* raw=il2cpp_string_new(s.c_str())){
+        auto r=Ref::Make(raw,false);
+        void* p=r.Get();
+        cachedKwStrings.insert_or_assign(s,std::move(r));
+        return p;
+      }
+      return nullptr;
+    };
 
     size_t appliedMaterials=0,appliedProps=0;
     std::unordered_set<void*> activeBaseMapMats;
@@ -2820,9 +2840,10 @@ void Frame() noexcept {
                                    firstRule.property=="_EMISSION_ON"||firstRule.property=="_USEEMISSION_ON")){
                 sp.origKeywordEnabled=false;
               }else if(api.keywordEnabled){
-                auto kw=Ref::Make(il2cpp_string_new(firstRule.property.c_str()),false);
-                void* ka[]={kw.Get()};
-                sp.origKeywordEnabled=Scalar<unsigned char>(api.keywordEnabled,matPtr,ka)!=0;
+                if(void* kwPtr=getKwStr(firstRule.property)){
+                  void* ka[]={kwPtr};
+                  sp.origKeywordEnabled=Scalar<unsigned char>(api.keywordEnabled,matPtr,ka)!=0;
+                }
               }
             }else{
               if(matHasGlowClone&&(firstRule.property=="_UseEmission"||firstRule.property=="_EmissionBrightness"||firstRule.property=="_EmissionColor")){
@@ -2847,18 +2868,30 @@ void Frame() noexcept {
         if(firstRule.kind==Rule::Keyword){
           const auto& kwRule=appliedRules[ruleIndices.back()];
           const bool enable=(kwRule.values[0]>0.5f);
-          auto kw=Ref::Make(il2cpp_string_new(kwRule.property.c_str()),false);
-          void* ka[]={kw.Get()};
-          Call(enable?api.keywordOn:api.keywordOff,matPtr,ka);
+          if(void* kwPtr=getKwStr(kwRule.property)){
+            void* ka[]={kwPtr};
+            Call(enable?api.keywordOn:api.keywordOff,matPtr,ka);
+          }
           continue;
         }
 
         if(firstRule.kind==Rule::Texture){
           const auto& texRule=appliedRules[ruleIndices.back()];
           if(!texRule.texturePath.empty()){
+            const bool isVfxMat=(matNameLow.find("vfxinstance")!=std::string::npos||matNameLow.find("_vfx")!=std::string::npos);
             if(texRule.texturePath.rfind("procedural:heart_basemap",0)==0){
+              if(!RuntimeShapes::Alive(sp.origTexture.Get()))continue;
+              const bool wasHeartCached=RuntimeMaterials::IsHeartOverlayCached(sp.origTexture.Get(),texRule.texturePath);
+              if(!wasHeartCached){
+                if(isVfxMat)continue;
+                if(newCompositesThisFrame>=1){
+                  deferredComposites=true;
+                  continue;
+                }
+              }
               void* compTex=RuntimeMaterials::CompositeHeartOnBaseMap(sp.origTexture.Get(),texRule.texturePath);
               if(compTex&&RuntimeShapes::Alive(compTex)){
+                if(!wasHeartCached)++newCompositesThisFrame;
                 int pid=propId;
                 void* ta[]={&pid,compTex};
                 Call(api.texture,matPtr,ta);
@@ -2885,6 +2918,7 @@ void Frame() noexcept {
               if(!RuntimeShapes::Alive(sp.origTexture.Get()))continue;
               const bool wasCached=RuntimeMaterials::IsFaceOverlayCached(sp.origTexture.Get(),compSpec);
               if(!wasCached){
+                if(isVfxMat)continue;
                 auto rit=compNullRetries.find(matPtr);
                 if(rit!=compNullRetries.end()&&rit->second>=26)continue;
                 if(newCompositesThisFrame>=1){

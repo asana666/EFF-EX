@@ -179,6 +179,8 @@ struct Bound {
   bool bonesRegistered = false;
   int rendererKind = 0;
   Ref filter;
+  Ref rendererGo;
+  int nextInactiveShapeProbeFrame = -1;
   uint64_t visibilityRevision=~uint64_t(0);
   uint64_t visibilityCheckedRevision=~uint64_t(0);
   uint64_t cachedSpecRevision=~uint64_t(0);
@@ -280,6 +282,7 @@ std::unordered_set<void*> deferredInactiveRenderers;
 size_t lazyBoundCount = 0;
 uint64_t lastApplyControlRev = ~uint64_t(0);
 uint64_t lastApplyValueRev = ~uint64_t(0);
+uint64_t lastApplyAnimValueRev = ~uint64_t(0);
 uint64_t lastApplyBoundRev = ~uint64_t(0);
 uint64_t lastApplyCompanionRev = ~uint64_t(0);
 bool anyLazyInFlight = false;
@@ -1550,6 +1553,7 @@ void OnNativeEnabledChanged(void* renderer,bool nativeRequest) noexcept {
       anySwitchInFlight=true;
     }
     if(nativeRequest)deferredInactiveRenderers.erase(renderer);
+    if(nativeRequest)binding.nextInactiveShapeProbeFrame=-1;
     const auto* spec=SpecFor(binding);
     if(spec&&spec->visible&&nativeRequest&&binding.modelReady&&
        !binding.materialSwitch&&!binding.lazyMaterial){
@@ -2135,10 +2139,32 @@ void ApplyOutputs(int frame) {
       trackActiveSet(key, itemLazyActive || lazyRetryPending, itemSwitchActive || switchRetryPending);
       return;
     }
+    if (!checkVis) {
+      auto& b = it->second;
+      if (!b.authorVisible || !b.nativeEnabled) return;
+      if (frame >= 0 && frame < b.nextInactiveShapeProbeFrame) return;
+    }
     auto renderer = it->second.renderer.Get(), mesh = it->second.mesh.Get();
     if (renderer != key || !Alive(renderer)) {
       RetireRenderer(key);
       return;
+    }
+    if (!checkVis) {
+      auto& b = it->second;
+      void* rgo = b.rendererGo.Get();
+      if (!rgo && (api.rendererGameObject || FullResourceReload::api.componentGo)) {
+        void* rawGo = api.rendererGameObject ? Call(api.rendererGameObject, renderer)
+                                             : Call(FullResourceReload::api.componentGo, renderer);
+        if (Alive(rawGo)) {
+          b.rendererGo = Ref::Make(rawGo, true);
+          rgo = rawGo;
+        }
+      }
+      if (rgo && Alive(rgo) && !ActiveInHierarchy(rgo)) {
+        b.nextInactiveShapeProbeFrame = frame >= 0 ? frame + 16 : 16;
+        return;
+      }
+      b.nextInactiveShapeProbeFrame = -1;
     }
     auto current = SourceMeshFor(renderer, it->second);
     if (!Alive(mesh) || !OwnsMesh(renderer, current, mesh)) {
@@ -2222,6 +2248,7 @@ void ApplyOutputs(int frame) {
     anySwitchInFlight = !switchActiveRenderers.empty() || nextSwitch;
     lastApplyControlRev = curCtrlRev;
     lastApplyValueRev = curValRev;
+    lastApplyAnimValueRev = RuntimeControls::animShapeValueRevision;
     lastApplyBoundRev = boundRevision.load(std::memory_order_acquire);
     lastApplyCompanionRev = companionVisibilityRevision;
   } else if (valChanged) {
@@ -2251,16 +2278,29 @@ void ApplyOutputs(int frame) {
     for (void* key : pkgSnap) {
       processOne(key, true, nextLazy, nextSwitch);
     }
+    if (!shapeControlKeys.empty() && RuntimeControls::animShapeValueRevision != lastApplyAnimValueRev) {
+      static thread_local std::vector<void*> shapeExtra;
+      shapeExtra.clear();
+      shapeExtra.reserve(shapeControlKeys.size());
+      for (void* key : shapeControlKeys) {
+        if (!std::binary_search(pkgSnap.begin(), pkgSnap.end(), key)) shapeExtra.push_back(key);
+      }
+      for (void* key : shapeExtra) processOne(key, false, nextLazy, nextSwitch);
+    }
     anyLazyInFlight = !lazyActiveRenderers.empty() || nextLazy;
     anySwitchInFlight = !switchActiveRenderers.empty() || nextSwitch;
     lastApplyValueRev = curValRev;
+    lastApplyAnimValueRev = RuntimeControls::animShapeValueRevision;
   } else {
     // Steady-state O(deferredInactive + inFlightLazySwitch + shapedRenderers) fast path:
     // ZERO full scan of bound renderers!
     bool dummyL = false, dummyS = false;
     // Wake deferred LazyMaterial / MaterialSwitch renderers if Unity C++ (LODGroup or native
     // prefab activation) enabled them without calling managed Renderer.set_enabled(true).
-    if (!deferredInactiveRenderers.empty()) {
+    static int lastDeferredPollFrame = -100;
+    if (!deferredInactiveRenderers.empty() &&
+        (frame - lastDeferredPollFrame >= 8 || frame < lastDeferredPollFrame)) {
+      lastDeferredPollFrame = frame;
       static thread_local std::vector<void*> defSnap;
       defSnap.clear();
       defSnap.reserve(deferredInactiveRenderers.size());
@@ -2322,6 +2362,7 @@ void ApplyOutputs(int frame) {
       for (void* key : shapeControlKeys) shapeSnap.push_back(key);
       for (void* key : shapeSnap) processOne(key, false, dummyL, dummyS);
     }
+    lastApplyAnimValueRev = RuntimeControls::animShapeValueRevision;
   }
 #if defined(EIEM_SHAPE_DRAW_PROBE)
   ShapeDrawProbe::Frame(frame);

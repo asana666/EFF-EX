@@ -51,6 +51,9 @@ struct ObservedCore {
   std::vector<int> compiledShrinkIds;
   float compiledHlShrinkScale = 1.f;
   bool appliedLastFrame = false;
+  bool isNpcExcluded = false;
+  uint8_t resolveAttempts = 0;
+  ULONGLONG nextResolveRetryTick = 0;
 };
 
 struct SavedBlendShape {
@@ -68,7 +71,8 @@ bool lastHidden = false;
 bool anyMorphConfigured = false;
 bool anyShapeConfigured = false;
 
-std::string ResolveCharacterForCore(void* core) {
+std::string ResolveCharacterForCore(void* core, bool* outExcludedNpc = nullptr) {
+  if (outExcludedNpc) *outExcludedNpc = false;
   namespace R = FullResourceReload;
   try {
     void* anim = GameFaceAnimation::ReadReference(core, GameFaceAnimation::api.baseAnimator);
@@ -76,9 +80,19 @@ std::string ResolveCharacterForCore(void* core) {
     if (!Alive(anim)) return {};
     void* go = Call(R::api.componentGo, anim);
     if (!Alive(go)) return {};
+    if (RuntimeCharacterScanner::IsExcludedNpc(go, {}, {})) {
+      if (outExcludedNpc) *outExcludedNpc = true;
+      return {};
+    }
     // 1. Direct name check (strict chr_<digits>_<code>, skip NPCs)
     auto ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, go)));
-    if (!ch.empty() && !RuntimeCharacterScanner::IsExcludedNpc(go, {}, ch)) return ch;
+    if (!ch.empty()) {
+      if (RuntimeCharacterScanner::IsExcludedNpc(go, {}, ch)) {
+        if (outExcludedNpc) *outExcludedNpc = true;
+        return {};
+      }
+      return ch;
+    }
     // 2. Walk up parents looking for a tracked playable root or character-named ancestor
     void* t = Call(R::api.goTransform, go);
     for (int depth = 0; depth < 8 && Alive(t); ++depth) {
@@ -86,24 +100,51 @@ std::string ResolveCharacterForCore(void* core) {
       if (Alive(pgo)) {
         for (const auto& [k, part] : R::liveParts) {
           if (part.part.Get() && part.root.Get() == pgo) {
-            if (RuntimeCharacterScanner::IsNpcPath(part.path)) return {};
+            if (RuntimeCharacterScanner::IsNpcPath(part.path)) {
+              if (outExcludedNpc) *outExcludedNpc = true;
+              return {};
+            }
             ch = EiemCharacterMods::Character(R::NormalizeAssetPath(part.path));
-            if (!ch.empty() && !RuntimeCharacterScanner::IsExcludedNpc(pgo, part.path, ch)) return ch;
+            if (!ch.empty()) {
+              if (RuntimeCharacterScanner::IsExcludedNpc(pgo, part.path, ch)) {
+                if (outExcludedNpc) *outExcludedNpc = true;
+                return {};
+              }
+              return ch;
+            }
           }
         }
         for (const auto& [k, model] : R::liveUIModels) {
           if (model.loader.Get() && model.root.Get() == pgo) {
             ch = EiemCharacterMods::Character(R::NormalizeAssetPath(model.path));
-            if (!ch.empty() && !RuntimeCharacterScanner::IsExcludedNpc(pgo, model.path, ch)) return ch;
+            if (!ch.empty()) {
+              if (RuntimeCharacterScanner::IsExcludedNpc(pgo, model.path, ch)) {
+                if (outExcludedNpc) *outExcludedNpc = true;
+                return {};
+              }
+              return ch;
+            }
           }
         }
         ch = EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name, pgo)));
-        if (!ch.empty() && !RuntimeCharacterScanner::IsExcludedNpc(pgo, {}, ch)) return ch;
+        if (!ch.empty()) {
+          if (RuntimeCharacterScanner::IsExcludedNpc(pgo, {}, ch)) {
+            if (outExcludedNpc) *outExcludedNpc = true;
+            return {};
+          }
+          return ch;
+        }
       }
       t = Call(R::api.parent, t);
     }
     ch = RuntimeCharacterScanner::ResolveCharacterCodeDeep(go, {}, false);
-    if (!ch.empty() && !RuntimeCharacterScanner::IsExcludedNpc(go, {}, ch)) return ch;
+    if (!ch.empty()) {
+      if (RuntimeCharacterScanner::IsExcludedNpc(go, {}, ch)) {
+        if (outExcludedNpc) *outExcludedNpc = true;
+        return {};
+      }
+      return ch;
+    }
   } catch (...) {}
   return {};
 }
@@ -307,7 +348,10 @@ void OnFaceUpdated(void* core) noexcept {
       entry = ObservedCore{};
       entry.core = Ref::Make(core, true);
       entry.avatar = Ref::Make(avatar, true);
-      entry.character = ResolveCharacterForCore(core);
+      entry.character = ResolveCharacterForCore(core, &entry.isNpcExcluded);
+      entry.resolveAttempts = 1;
+      entry.nextResolveRetryTick = GetTickCount64() + 2000;
+      if (entry.isNpcExcluded) return;
       // Read control names once for scanner & presets
       auto namesObj = GameFaceAnimation::ReadReference(avatar, GameFaceAnimation::api.controlNames);
       if (namesObj) {
@@ -318,8 +362,20 @@ void OnFaceUpdated(void* core) noexcept {
           }
         }
       }
-    } else if (entry.character.empty()) {
-      entry.character = ResolveCharacterForCore(core);
+    } else if (entry.isNpcExcluded) {
+      if (entry.appliedLastFrame) RestoreCoreBones(entry, core);
+      return;
+    } else if (entry.character.empty() && entry.resolveAttempts < 3) {
+      const ULONGLONG nowTick = GetTickCount64();
+      if (nowTick >= entry.nextResolveRetryTick) {
+        ++entry.resolveAttempts;
+        entry.nextResolveRetryTick = nowTick + 2000;
+        entry.character = ResolveCharacterForCore(core, &entry.isNpcExcluded);
+        if (entry.isNpcExcluded) {
+          if (entry.appliedLastFrame) RestoreCoreBones(entry, core);
+          return;
+        }
+      }
     }
 
     SyncConfigIfNeeded();
@@ -342,7 +398,9 @@ void OnFaceUpdated(void* core) noexcept {
     if (entry.bones.empty() || entry.controlOffsets.empty()) return;
 
     // Rebuild blended bone offsets ONLY when Face Studio config or character changes (zero per-frame heap allocs!)
+    bool recompiled = false;
     if (entry.compiledStudioRev != lastStudioRev || entry.compiledCharacter != entry.character) {
+      recompiled = true;
       entry.compiledStudioRev = lastStudioRev;
       entry.compiledCharacter = entry.character;
       entry.compiledOffsets.clear();
@@ -412,29 +470,39 @@ void OnFaceUpdated(void* core) noexcept {
     }
     RuntimeBones::BindMethods();
 
-    // Write active morphed bones AND restore any bone that was touched by a previous preset but not this one!
-    size_t offIdx = 0;
-    const size_t offCount = entry.compiledOffsets.size();
-    for (auto& [boneId, bone] : entry.bones) {
+    // Restore stale bones only when the compiled offset set changed.
+    if (recompiled) {
+      size_t offIdx = 0;
+      const size_t offCount = entry.compiledOffsets.size();
+      for (auto& [boneId, bone] : entry.bones) {
+        while (offIdx < offCount && entry.compiledOffsets[offIdx].first < boneId) ++offIdx;
+        if (offIdx < offCount && entry.compiledOffsets[offIdx].first == boneId) continue;
+        if (bone.before && bone.applied) {
+          void* t = bone.transform.Get();
+          if (Alive(t)) RuntimeBones::Write(t, *bone.before);
+          bone.before.reset();
+          bone.applied.reset();
+        }
+      }
+    }
+
+    // Write only active morphed bones (O(compiledOffsets), not all facial bones).
+    for (const auto& [boneId, offset] : entry.compiledOffsets) {
+      auto bit = entry.bones.find(boneId);
+      if (bit == entry.bones.end()) continue;
+      auto& bone = bit->second;
       void* t = bone.transform.Get();
       if (!Alive(t)) continue;
-      while (offIdx < offCount && entry.compiledOffsets[offIdx].first < boneId) ++offIdx;
-      if (offIdx < offCount && entry.compiledOffsets[offIdx].first == boneId) {
-        if (!bone.before) bone.before = DirectFacePose::Current(t);
-        auto target = GameFaceAnimation::ComposeFaceBone(bone.rest, entry.compiledOffsets[offIdx].second);
-        if (!entry.compiledShrinkIds.empty() &&
-            std::binary_search(entry.compiledShrinkIds.begin(), entry.compiledShrinkIds.end(), boneId)) {
-          target[7] = bone.rest.scale[0] * entry.compiledHlShrinkScale;
-          target[8] = bone.rest.scale[1] * entry.compiledHlShrinkScale;
-          target[9] = bone.rest.scale[2] * entry.compiledHlShrinkScale;
-        }
-        bone.applied = target;
-        RuntimeBones::Write(t, target);
-      } else if (bone.before && bone.applied) {
-        RuntimeBones::Write(t, *bone.before);
-        bone.before.reset();
-        bone.applied.reset();
+      if (!bone.before) bone.before = DirectFacePose::Current(t);
+      auto target = GameFaceAnimation::ComposeFaceBone(bone.rest, offset);
+      if (!entry.compiledShrinkIds.empty() &&
+          std::binary_search(entry.compiledShrinkIds.begin(), entry.compiledShrinkIds.end(), boneId)) {
+        target[7] = bone.rest.scale[0] * entry.compiledHlShrinkScale;
+        target[8] = bone.rest.scale[1] * entry.compiledHlShrinkScale;
+        target[9] = bone.rest.scale[2] * entry.compiledHlShrinkScale;
       }
+      bone.applied = target;
+      RuntimeBones::Write(t, target);
     }
     // Drive native TongueMd01..04Joint via Lip-Anchored + Inverse-Quaternion Universal Projection:
     // Works identically for flat siblings (pelica/aglina) and chained rigs with any bind-pose rotation (liino/zhuangfy).

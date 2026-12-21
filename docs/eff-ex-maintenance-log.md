@@ -440,3 +440,46 @@ EFF-EX 模組與所在編譯單元（分割建置）：
 4. 寫回本機資料夾前，先確認既有檔與上次寫入時相同（大小／修改時間），避免蓋掉使用者的修改。
 5. 使用者跑 `build.bat`，再做遊戲內實測，最後推送 GitHub。
 6. 更新本檔的「目前狀態」「待辦」「時間軸」。
+
+## 2026-12-20 效能優化（選角介面卡頓與掉禎修復）
+
+依 `eff_log.txt` `[EFF-FRAME-PERF]` 實測（選角 `surface=30.2–38.3 ms/frame`、`maxMs=2040–2915ms`、`avgFps=10.2–13.2`；大世界 `shapes=3.15–6.92 ms/frame`、`post=1.07–2.01 ms/frame`）完成 4 項無回歸優化：
+
+1. **愛心眼／臉部疊圖 LRU 抖動與單幀預算限流**（`eiem_entry_ex_materials.h`、`eiem_entry_material_overrides.h`）：
+   - 新增 `IsHeartOverlayCached`，`procedural:heart_basemap` 套用與臉／身體疊圖相同的 `newCompositesThisFrame >= 1` 單幀上限。
+   - `CompositeHeartOnBaseMap` 加入圖案邊界框 early-out 略過無效 SDF／`sqrt`／`atan2`／`pow` 像素運算，並對合成結果與原圖補上 `hideFlags = 32` 防卸載。
+   - `heartComposites` 快取上限 `16 -> 128`、`faceComposites` 快取上限 `24 -> 64`。
+2. **`autoplay=1` 形態鍵動畫與可見度掃描分離**（`entry_surface_controls_api.h`、`eiem_entry_controls.h`、`eiem_entry_runtime_shapes.h`）：
+   - 新增 `shapeOnlyAnimPackages`、`animShapeValueRevision`、`animShapeStateRevisions`、`ChangedShapeAnimation`；純形態鍵動畫（不碰 `visible`／規則／特效等）不再觸發整包 `boundByPackage` 可見度與網格重掃，亦略過 `ObservePartVisibility`。
+   - `ApplyOutputs` 對 `deferredInactiveRenderers` 硬體輪詢降頻為每 8 幀一次（託管 `Renderer.set_enabled(true)` 仍即時喚醒），並在 `valChanged` 分支補齊 `animShapeValueRevision` 變動時的 `shapeControlKeys` 更新。
+3. **全域掛件 `RefreshLiveRigs` 改為版本閘門**（`eiem_entry_global_attachments.h`）：
+   - 由每幀無條件掃描改為依 `CharOwnerRevision` / `materialCloneRevision` / `sceneOwnerRevision` / `performance.size()` / `timelineActors.size()` 變化或 500ms fallback 才執行。
+4. **雙乳配飾掛載輕量化**（`eiem_entry_accessory_autoalign.h`）：
+   - 新增 `ScanTargetBindFrameOnly`，`AnalyzeAccessoryMesh` 僅讀取 `meshBindPoses` 與 `smrBonesGet`（零頂點／法線／權重複製、零 BlendShape 計算、零 O(N²) 密度掃描）；按需「自動對齊」仍呼叫完整 `ScanTargetBody`。
+
+### 第二波優化（大世界移動卡頓與 VRAM 壓力）
+
+依第二輪 `eff_log.txt`（RTX 3060 Laptop 6GB；`bound=2548` 大世界 `anim=0.55–0.63ms`、`shapes=1.57–1.69ms`、`post=0.10–0.70ms`、`DEMAND-LIFETIME-RECLAIM` 頻繁卸載）再補 5 項無回歸優化：
+
+1. **修復 `RuntimeFaceStudio::OnFaceUpdated` 對大世界 NPC 每幀重掃與 GC 風暴**（`eiem_entry_face_studio.h`）：
+   - `ObservedCore` 新增 `isNpcExcluded`、`resolveAttempts`、`nextResolveRetryTick`；`ResolveCharacterForCore` 回傳 `outExcludedNpc`，被排除 NPC 直接略過 `controlNames` 配置與後續每幀解析，未解析目標最多重試 3 次（間隔 2 秒）。
+   - 骨骼寫入迴圈改為僅走訪 `entry.compiledOffsets`，僅在 `recompiled` 時還原失效骨骼。
+2. **略過隱藏／離場 Renderer 的每幀形態鍵檢查**（`eiem_entry_runtime_shapes.h`）：
+   - `Bound` 新增 `rendererGo` 快取與 `nextInactiveShapeProbeFrame`；`!checkVis` 分支略過 `!authorVisible || !nativeEnabled` 以及 `ActiveInHierarchy == false`（每 16 幀復查，`OnNativeEnabledChanged` 即時重置）。
+3. **材質動畫 revision 與純形態鍵動畫解耦**（`entry_surface_controls_api.h`、`eiem_entry_controls.h`、`eiem_entry_material_animation.h`）：
+   - 新增 `materialStateRevisions`、`shapeOnlyNoMatAnimPackages`、`MaterialStateRevision()`；不影響材質綁定的純形態鍵動畫不再讓 `RuntimeMaterials::Frame()` 每幀重查。
+4. **快取 `RuntimeMaterialOverrides::Frame()` 屬性 ID 與關鍵字字串並降頻可見度輪詢**（`eiem_entry_material_overrides.h`）：
+   - `baseMapPropId`／`emMapPropId` 單次初始化，`cachedRulePropIds` 隨 `materialOverrideRevision` 更新，`cachedKwStrings` 重用 `Il2CppString*` 句柄；可見度雜湊輪詢由 `1000ms` 放寬為 `2500ms`、`nextDirtyScan` 由 `500ms` 放寬為 `1000ms`。
+5. **發光刺青畫布上限 `8192 → 4096`**（`eiem_entry_ex_materials.h`）：
+   - 單張由 85.3 MiB 降至 21.3 MiB（與 4K 素體 1:1，5 名啟用角色共省約 320 MiB VRAM，合成快 4×）。
+
+### 第三波優化（疊圖／刺青 BC7 磁碟快取與 `_VFXInstance` 防頓卡）
+
+依 `F11` 對照實測（`modsHidden=1` `38.9 FPS` vs 進場／`F11` 切回 `12.4–16.2 FPS`、`surface=16.7–27.1ms/frame`、`maxMs=1637–2016ms`；戰鬥 `_VFXInstance` `maxMs=498.5ms`）套用 #1 優化（未更動 `eff.ini` 與 `tickGlowAnim`）：
+
+1. **BC7 磁碟快取（`.eff_composite_cache`）**（`eiem_entry_ex_materials.h`）：
+   - 新增 `CompositeCacheHeader`（`'EFBC'` v1）、雙 64-bit FNV-1a 雜湊鍵、原子寫入（`.tmp.<pid>` + `MoveFileExW`）、尺寸與 `MipBytes` 完整性校驗。
+   - `CreateBc7OrRgbaTexture` 新增選用 `bc7Out` 參數回傳編碼結果。
+   - 串接 `CreateProceduralGlowTattooTexture`、`CompositeHeartOnBaseMap`、`CompositeFaceOverlayOnBaseMap`（含臉／髮／身體疊圖與身體刺青，鍵值含貼圖名、原圖尺寸、完整 `spec` 與外部 PNG/模板/3D 貼圖 `size:mtime`）；命中時直接上傳原始 BC7 略過 ReadPixels／繪圖／編碼。
+2. **戰鬥 `_VFXInstance` / `_vfx` 材質略過未快取同步合成**（`eiem_entry_material_overrides.h`）：
+   - 在 `procedural:heart_basemap` 與 `face/hair/body/body_wetmap` 分支中，未命中快取且材質名含 `vfxinstance` 或 `_vfx` 時直接略過（已與主身體共用快取者仍 0ms 正常套用），避免戰鬥出特效同步重算 BC7 頓卡半秒。

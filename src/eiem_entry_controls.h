@@ -175,14 +175,17 @@ double AudioVolume(const std::string& package) noexcept { return stageEngine.Aud
 uint64_t revision=0, scopeRevision=0;
 uint64_t valueRevision=0;
 uint64_t shapeValueRevision=0;
+uint64_t animShapeValueRevision=0;
 std::map<std::string,EiemVariables> effectiveValues;
 std::map<std::string,std::set<std::string>> continuousChannels;
 std::map<std::string,std::string> programErrors;
 std::map<std::string,std::string> effectiveErrors;
 std::map<std::string,std::string> animationErrors;
 std::map<std::string,std::string> faceRuleErrors;
-std::map<std::string,uint64_t> stateRevisions,effectiveRevisions,shapeStateRevisions;
+std::map<std::string,uint64_t> stateRevisions,effectiveRevisions,shapeStateRevisions,animShapeStateRevisions,materialStateRevisions;
 std::unordered_set<std::string> materialOnlyAnimPackages;
+std::unordered_set<std::string> shapeOnlyAnimPackages;
+std::unordered_set<std::string> shapeOnlyNoMatAnimPackages;
 std::map<std::string,const Package*> controlOwners;
 bool panelSnapshotDirty=false;
 ULONGLONG lastPanelPublish=0;
@@ -265,6 +268,10 @@ void RebuildFastPollIndex() {
 uint64_t StateRevision(const std::string& package) {
   const auto found=stateRevisions.find(package);
   return found==stateRevisions.end()?valueRevision:found->second;
+}
+uint64_t MaterialStateRevision(const std::string& package) {
+  const auto found=materialStateRevisions.find(package);
+  return found==materialStateRevisions.end()?valueRevision:found->second;
 }
 #ifndef EIEM_RUNTIME_CONTROLS_TYPES_DEFINED
 using EiemControlRenderRules::DissolveProfiles;
@@ -627,8 +634,10 @@ struct State {
   std::map<std::string,std::set<std::string>> continuousChannels;
   std::map<std::string,EiemVariables> effective;
   std::map<std::string,std::string> effectiveErrors;
-  std::map<std::string,uint64_t> stateRevisions,effectiveRevisions,shapeStateRevisions;
+  std::map<std::string,uint64_t> stateRevisions,effectiveRevisions,shapeStateRevisions,animShapeStateRevisions,materialStateRevisions;
   std::unordered_set<std::string> materialOnlyAnimPackages;
+  std::unordered_set<std::string> shapeOnlyAnimPackages;
+  std::unordered_set<std::string> shapeOnlyNoMatAnimPackages;
   std::map<std::string,const Package*> owners;
   std::map<std::string,EiemEntryPreferences::FileData> prefSeeds;
 };
@@ -1090,65 +1099,78 @@ void PrepareAnimations(State& state,const Package& package) {
       return false;
     };
     bool touchesNonMaterial=false;
+    bool touchesNonShape=false;
+    bool animTouchesMaterial=false;
     for(const auto& [pid,part]:package.parts){
-      if(exprTouchesTrack(part.visible.get())){touchesNonMaterial=true;break;}
-      for(const auto& [ch,var]:part.shapes)if(player.trackOwners.count(var)){touchesNonMaterial=true;break;}
-      if(touchesNonMaterial)break;
-      for(const auto& [ch,var]:part.sourceShapes)if(player.trackOwners.count(var)){touchesNonMaterial=true;break;}
-      if(touchesNonMaterial)break;
+      if(exprTouchesTrack(part.visible.get())){touchesNonMaterial=true;touchesNonShape=true;break;}
     }
     if(!touchesNonMaterial){
-      for(const auto& [eid,eff]:package.effects){
-        if(!eff.variable.empty()&&player.trackOwners.count(eff.variable)){touchesNonMaterial=true;break;}
+      for(const auto& [pid,part]:package.parts){
+        for(const auto& [ch,var]:part.shapes)if(player.trackOwners.count(var)){touchesNonMaterial=true;break;}
+        if(touchesNonMaterial)break;
+        for(const auto& [ch,var]:part.sourceShapes)if(player.trackOwners.count(var)){touchesNonMaterial=true;break;}
+        if(touchesNonMaterial)break;
       }
     }
-    if(!touchesNonMaterial&&package.program){
+    if(!touchesNonMaterial||!touchesNonShape){
+      for(const auto& [eid,eff]:package.effects){
+        if(!eff.variable.empty()&&player.trackOwners.count(eff.variable)){touchesNonMaterial=true;touchesNonShape=true;break;}
+      }
+    }
+    if((!touchesNonMaterial||!touchesNonShape||!animTouchesMaterial)&&package.program){
       const auto& prog=*package.program;
       for(const auto& [var,param]:prog.parameters){
-        if(param.computed&&formulaTouchesTrack(param.computed)){touchesNonMaterial=true;break;}
+        if(param.computed&&formulaTouchesTrack(param.computed)){touchesNonMaterial=true;touchesNonShape=true;break;}
       }
-      if(!touchesNonMaterial)for(const auto& [var,evs]:prog.parameterEvents){
-        if(player.trackOwners.count(var)&&!evs.empty()){touchesNonMaterial=true;break;}
+      if(!touchesNonMaterial||!touchesNonShape)for(const auto& [var,evs]:prog.parameterEvents){
+        if(player.trackOwners.count(var)&&!evs.empty()){touchesNonMaterial=true;touchesNonShape=true;break;}
       }
-      if(!touchesNonMaterial)for(const auto& [pid,vis]:prog.partVisible){
-        if(exprTouchesTrack(vis.get())){touchesNonMaterial=true;break;}
+      if(!touchesNonMaterial||!touchesNonShape)for(const auto& [pid,vis]:prog.partVisible){
+        if(exprTouchesTrack(vis.get())){touchesNonMaterial=true;touchesNonShape=true;break;}
       }
-      if(!touchesNonMaterial)for(const auto& b:prog.bindings){
-        if(b.property.empty()&&formulaTouchesTrack(b.value)){touchesNonMaterial=true;break;}
+      if(!touchesNonMaterial||!touchesNonShape||!animTouchesMaterial)for(const auto& b:prog.bindings){
+        if(formulaTouchesTrack(b.value)){
+          if(b.property.empty()){touchesNonMaterial=true;touchesNonShape=true;}
+          else{animTouchesMaterial=true;}
+        }
       }
-      if(!touchesNonMaterial)for(const auto& rr:prog.rendererRules){
-        if(queryTouchesTrack(rr.whereExpr)||queryTouchesTrack(rr.whenExpr)||queryTouchesTrack(rr.valueExpr)){touchesNonMaterial=true;break;}
-        for(const auto& act:rr.actions)if(queryTouchesTrack(act.valueExpr)){touchesNonMaterial=true;break;}
-        if(touchesNonMaterial)break;
+      if(!touchesNonMaterial||!touchesNonShape)for(const auto& rr:prog.rendererRules){
+        if(queryTouchesTrack(rr.whereExpr)||queryTouchesTrack(rr.whenExpr)||queryTouchesTrack(rr.valueExpr)){touchesNonMaterial=true;touchesNonShape=true;break;}
+        for(const auto& act:rr.actions)if(queryTouchesTrack(act.valueExpr)){touchesNonMaterial=true;touchesNonShape=true;break;}
+        if(touchesNonShape)break;
       }
-      if(!touchesNonMaterial)for(const auto& sr:prog.surfaces){
-        if(exprTouchesTrack(sr.enabled.get())||exprTouchesTrack(sr.value.get())){touchesNonMaterial=true;break;}
+      if(!touchesNonMaterial||!touchesNonShape)for(const auto& sr:prog.surfaces){
+        if(exprTouchesTrack(sr.enabled.get())||exprTouchesTrack(sr.value.get())){touchesNonMaterial=true;touchesNonShape=true;break;}
       }
-      if(!touchesNonMaterial)for(const auto& dr:prog.dissolves){
-        if(exprTouchesTrack(dr.enabled.get())){touchesNonMaterial=true;break;}
+      if(!touchesNonMaterial||!touchesNonShape)for(const auto& dr:prog.dissolves){
+        if(exprTouchesTrack(dr.enabled.get())){touchesNonMaterial=true;touchesNonShape=true;break;}
       }
-      if(!touchesNonMaterial)for(const auto& gc:prog.globalCloths){
-        if(exprTouchesTrack(gc.enabled.get())||exprTouchesTrack(gc.blend.get())){touchesNonMaterial=true;break;}
+      if(!touchesNonMaterial||!touchesNonShape)for(const auto& gc:prog.globalCloths){
+        if(exprTouchesTrack(gc.enabled.get())||exprTouchesTrack(gc.blend.get())){touchesNonMaterial=true;touchesNonShape=true;break;}
       }
-      if(!touchesNonMaterial)for(const auto& fr:prog.faceRules){
-        if(exprTouchesTrack(fr.enabled.get())||formulaTouchesTrack(fr.value)){touchesNonMaterial=true;break;}
+      if(!touchesNonMaterial||!touchesNonShape)for(const auto& fr:prog.faceRules){
+        if(exprTouchesTrack(fr.enabled.get())||formulaTouchesTrack(fr.value)){touchesNonMaterial=true;touchesNonShape=true;break;}
       }
-      if(!touchesNonMaterial)for(const auto& bp:prog.bonePoses){
-        for(const auto& pn:bp.parameters)if(player.trackOwners.count(pn)){touchesNonMaterial=true;break;}
-        if(touchesNonMaterial)break;
+      if(!touchesNonMaterial||!touchesNonShape)for(const auto& bp:prog.bonePoses){
+        for(const auto& pn:bp.parameters)if(player.trackOwners.count(pn)){touchesNonMaterial=true;touchesNonShape=true;break;}
+        if(touchesNonShape)break;
       }
-      if(!touchesNonMaterial)for(const auto& gb:prog.globalBonePoses){
-        for(const auto& pn:gb.parameters)if(player.trackOwners.count(pn)){touchesNonMaterial=true;break;}
-        if(touchesNonMaterial)break;
+      if(!touchesNonMaterial||!touchesNonShape)for(const auto& gb:prog.globalBonePoses){
+        for(const auto& pn:gb.parameters)if(player.trackOwners.count(pn)){touchesNonMaterial=true;touchesNonShape=true;break;}
+        if(touchesNonShape)break;
       }
-      if(!touchesNonMaterial)for(const auto& [apid,ap]:prog.actorPrefabs){
-        if(exprTouchesTrack(ap.visible.get())){touchesNonMaterial=true;break;}
+      if(!touchesNonMaterial||!touchesNonShape)for(const auto& [apid,ap]:prog.actorPrefabs){
+        if(exprTouchesTrack(ap.visible.get())){touchesNonMaterial=true;touchesNonShape=true;break;}
       }
-      if(!touchesNonMaterial)for(const auto& [asid,as]:prog.actorSlots){
-        if(exprTouchesTrack(as.visible.get())){touchesNonMaterial=true;break;}
+      if(!touchesNonMaterial||!touchesNonShape)for(const auto& [asid,as]:prog.actorSlots){
+        if(exprTouchesTrack(as.visible.get())){touchesNonMaterial=true;touchesNonShape=true;break;}
       }
     }
     if(!touchesNonMaterial)state.materialOnlyAnimPackages.insert(package.id);
+    else if(!touchesNonShape){
+      state.shapeOnlyAnimPackages.insert(package.id);
+      if(!animTouchesMaterial)state.shapeOnlyNoMatAnimPackages.insert(package.id);
+    }
   }
 }
 void InitPackageStageDefaults(State& state,const Package& package) {
@@ -1523,13 +1545,15 @@ void Swap(State& state) noexcept {
   stageEngine.global.defaultStageMode=savedDefMode;
   uiHold.clear();uiHoldPackage.clear();boundAnimations.clear();
   fastPollKeys.clear();fastPollEvents.clear();fastPollRevision=~uint64_t(0);
-  ++revision;++scopeRevision;++valueRevision;++shapeValueRevision;
+  ++revision;++scopeRevision;++valueRevision;++shapeValueRevision;++animShapeValueRevision;
   // Reload invalidates every installed owner's output even when its saved
   // variables equal those of the old graph.
   state.shapeStateRevisions.clear();
-  for(auto& [id,version]:state.stateRevisions){version=valueRevision;state.shapeStateRevisions[id]=shapeValueRevision;}
+  state.animShapeStateRevisions.clear();
+  state.materialStateRevisions.clear();
+  for(auto& [id,version]:state.stateRevisions){version=valueRevision;state.shapeStateRevisions[id]=shapeValueRevision;state.animShapeStateRevisions[id]=animShapeValueRevision;state.materialStateRevisions[id]=valueRevision;}
   for(auto& [id,version]:state.effectiveRevisions)version=restoredSpringPkgs.count(id)?0:valueRevision;
-  effectiveValues.swap(state.effective);stateRevisions.swap(state.stateRevisions);effectiveRevisions.swap(state.effectiveRevisions);shapeStateRevisions.swap(state.shapeStateRevisions);materialOnlyAnimPackages.swap(state.materialOnlyAnimPackages);controlOwners.swap(state.owners);programErrors.clear();effectiveErrors.swap(state.effectiveErrors);animationErrors.clear();faceRuleErrors.clear();panelSnapshotDirty=false;
+  effectiveValues.swap(state.effective);stateRevisions.swap(state.stateRevisions);effectiveRevisions.swap(state.effectiveRevisions);shapeStateRevisions.swap(state.shapeStateRevisions);animShapeStateRevisions.swap(state.animShapeStateRevisions);materialStateRevisions.swap(state.materialStateRevisions);materialOnlyAnimPackages.swap(state.materialOnlyAnimPackages);shapeOnlyAnimPackages.swap(state.shapeOnlyAnimPackages);shapeOnlyNoMatAnimPackages.swap(state.shapeOnlyNoMatAnimPackages);controlOwners.swap(state.owners);programErrors.clear();effectiveErrors.swap(state.effectiveErrors);animationErrors.clear();faceRuleErrors.clear();panelSnapshotDirty=false;
   PublishVisibilitySnapshot();
   if(state.panelSnapshot){
     state.panelSnapshot->stageGlobal=stageEngine.global;
@@ -1662,7 +1686,15 @@ inline void RefreshGlobalBonePoseNonCustomFlags() noexcept {
   }
 }
 void ChangedMaterialAnimation(const std::string& package){
-  stateRevisions[package]=++valueRevision;
+  const uint64_t v=++valueRevision;
+  stateRevisions[package]=v;
+  materialStateRevisions[package]=v;
+}
+void ChangedShapeAnimation(const std::string& package){
+  const uint64_t v=++valueRevision;
+  stateRevisions[package]=v;
+  animShapeStateRevisions[package]=++animShapeValueRevision;
+  if(shapeOnlyNoMatAnimPackages.count(package)==0)materialStateRevisions[package]=v;
 }
 void MarkDirtyRendererRulePackage(const std::string& package) noexcept {
   if(renderRules.rendererRuleOwners.count(package)){
@@ -1671,7 +1703,9 @@ void MarkDirtyRendererRulePackage(const std::string& package) noexcept {
   }
 }
 void ChangedFromSpring(const std::string& package){
-  stateRevisions[package]=++valueRevision;
+  const uint64_t v=++valueRevision;
+  stateRevisions[package]=v;
+  materialStateRevisions[package]=v;
   shapeStateRevisions[package]=++shapeValueRevision;
   if(globalClothOwners.count(package))++globalClothRevision;
   if(globalBonePoseOwners.count(package)){
@@ -1686,7 +1720,9 @@ void ChangedFromSpring(const std::string& package){
   if(!boneRulesDirty&&(renderRules.boneSculptOwners.count(package)||renderRules.boneAttachOwners.count(package)))boneRulesDirty=true;
 }
 void Changed(const std::string& package){
-  stateRevisions[package]=++valueRevision;
+  const uint64_t v=++valueRevision;
+  stateRevisions[package]=v;
+  materialStateRevisions[package]=v;
   shapeStateRevisions[package]=++shapeValueRevision;
   if(globalClothOwners.count(package))++globalClothRevision;
   if(globalBonePoseOwners.count(package)){
@@ -3701,17 +3737,19 @@ void AdvanceAnimations(double elapsed,bool loadingNow=false){
       const double pkgElapsed=(loadingNow||SuspendForVideoCg()||stageEngine.IsPackageWaitingForLead(p.id))?0.0:elapsed;
       const bool mayScalar=player.MayChangeScalarOutputs();
       const bool materialOnly=mayScalar&&materialOnlyAnimPackages.count(p.id)!=0;
+      const bool shapeOnly=mayScalar&&!materialOnly&&shapeOnlyAnimPackages.count(p.id)!=0;
       const auto clocks=player.AdvancingClockCount();
       const auto advance=[&]{
         const bool changed=player.Advance(p,variables.at(p.id),pkgElapsed);
         if(changed||player.LastVisited()!=0){
           if(materialOnly)ChangedMaterialAnimation(p.id);
+          else if(shapeOnly)ChangedShapeAnimation(p.id);
           else if(mayScalar)Changed(p.id);
           dirtyPanelPlayback.insert(index);
         }
         return animationErrors.erase(p.id)!=0||clocks!=player.AdvancingClockCount();
       };
-      const bool status=(mayScalar&&!materialOnly)?ObservePartVisibility(p,"animation",EventSource::Animation,advance):advance();
+      const bool status=(mayScalar&&!materialOnly&&!shapeOnly)?ObservePartVisibility(p,"animation",EventSource::Animation,advance):advance();
       if(status){dirtyPanelPlayback.insert(index);immediate=true;}
     }catch(const std::exception& e){bool different=animationErrors[p.id]!=e.what();
       if(different)Log("[CONTROL-ANIMATION-GAP] mod=%s reason=%s",p.id.c_str(),e.what());

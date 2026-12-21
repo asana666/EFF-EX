@@ -495,3 +495,13 @@ EFF-EX 模組與所在編譯單元（分割建置）：
    - `ownerSkins` 改存 `{ren, rgo}` 避免每幀呼叫 `componentGo`。
    - `IsOwnerSkinRendered` 補齊 `ActualEnabled`、`ActiveInHierarchy`、`forceRenderingOff`、`renderingLayerMask != 0`、`shadowCastingMode != 3`。
    - `UpdateAccessory` 改為**每幀即時**檢查並同步 `layer`／`renderMask`／`SetRendered`，每 120 幀或 `ownerLayer` 改變時重掃。
+
+## 2026-12-21 修復切隊後配飾卡 `mesh-asset` 載入失敗＋強化訣蝴蝶衝刺隱身偵測
+
+1. **通用 `AuthorBundle` / `AccessoryPart` 重載死鎖修復**（`eiem_entry_stage.h`, `eiem_entry_accessory_parts.h`，修正庄方宜與所有角色切隊掛不上已掛過配飾之通用 Bug）：
+   - 根因：`MountAccessory` 會 clone `srcMesh`，導致原始 `asset.object` 在 Unity 場景零引用；切隊/換場觸發 `Resources.UnloadUnusedAssets()` 後原生 `Mesh` 被回收（`m_CachedPtr=0`），但 IL2CPP 包裝物件仍非空，`AdvanceAuthorBundles` 僅檢查 `!asset.object.Get()` 而未檢查 `!Alive(...)`，使配飾永久卡在 `stage=mesh-asset`。
+   - 修正：`AdvanceAuthorBundles` 補齊 `!Alive(load.bundle.Get())` 與 `!Alive(asset.object.Get())` 防護以觸發重新提取；`PollAccessoryPart` 自動重置已卸載/回收的 `r.bundle` 與死亡 `asset.object`、清除使用中 bundle 的 `retireAfterFrame`、並支援材質被回收後單次自動重抓；`DestroyAccessory` 改為僅在 `inst.part.use_count() <= 2` 時排程卸載共享 bundle。
+2. **訣蝴蝶衝刺配飾殘留強化**（`eiem_entry_accessory_parts.h`, `eiem_entry_accessory_autoalign.h`）：
+   - `IsExcludedOwnerSkinName` 補排除 `_lod1/_lod2/_lod3`、`shadowproxy`、`hairshadow`；`ScanOwner` 改為三層優先（`body` 嚴格優先 > `face/head/hair/s_actor_/cloth` > fallback），避免非主體或 LOD SMR 常駐 `enabled` 掩蓋主身體隱藏。
+   - `IsOwnerSkinRendered` 補齊 `UnityApi::IsVisible(ren)`、`Transform.lossyScale` 歸零檢查（`< 1e-3`），以及 `IsMaterialVanished`（偵測空材質陣列、`VFX_CHARACTER_DISSOLVE` 關鍵字與 `_VFXInstance` 的 `_Alpha`/`_DitherAlpha`/`_ActorAlpha`/`_Opacity`/`_Dissolve`/`_DissolveAmount`）。
+   - 新增限量 `[EFF-EX-ACCESSORY-VIS]` 診斷日誌，記錄 `dissolve_kw` 與 `_VFXInstance` 切換瞬間之完整渲染/材質屬性值。

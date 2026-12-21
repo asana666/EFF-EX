@@ -306,7 +306,7 @@ inline bool FindBestBodySmr(const AccessoryInstance& inst, void*& bestSmr, void*
   }
   if (!bestSmr) {
     for (const auto& s : inst.ownerSkins) {
-      try { considerSmr(s.first.Get()); } catch (...) {}
+      try { considerSmr(s.smr.Get()); } catch (...) {}
     }
   }
   return bestSmr != nullptr && bestMesh != nullptr;

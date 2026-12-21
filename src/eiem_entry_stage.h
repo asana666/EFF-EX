@@ -633,6 +633,12 @@ void AdvanceAuthorBundles() noexcept {
         continue;
       }
       if (!load.bundle.Get()) continue;
+      if (!Alive(load.bundle.Get())) {
+        load.bundle = {};
+        load.assets.clear();
+        if (!used) { authorBundles.erase(current); retiredAny = true; }
+        continue;
+      }
       bool pending = false;
       for (auto& [name, asset] : load.assets) try {
         if (asset.request.Get()) {
@@ -641,7 +647,8 @@ void AdvanceAuthorBundles() noexcept {
           asset.object = Ref::Make(Call(NativeBundle::api.result, request.Get()), false);
           asset.label = {};
           Require(Alive(asset.object.Get()), "ActorPrefab asset absent in bundle: " + name);
-        } else if (used && !asset.object.Get() && asset.error.empty()) {
+        } else if (used && !Alive(asset.object.Get()) && asset.error.empty()) {
+          asset.object = {};
           void* targetType = asset.assetType.Get() ? asset.assetType.Get() : FullResourceReload::prefabType.Get();
           Require(NativeBundle::api.assetLoad && targetType,
                   "ActorPrefab Unity async asset API unavailable");

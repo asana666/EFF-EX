@@ -33,6 +33,7 @@ struct AccessoryPart {
   std::string stage = "request";  // what the load is waiting for (diagnostics)
   uint64_t generation = 0;
   bool failed = false;
+  bool materialRetried = false;
   std::shared_ptr<AuthorPartMeshLoad> disk;
   std::shared_ptr<AuthorBundle> bundle;
   std::string assetPath;
@@ -57,7 +58,14 @@ struct AccessoryInstance {
   std::vector<ShapeSlot> shapes;
   std::shared_ptr<EiemAnimationSamples::Owner> animationOwner;  // keeps source Mod's .effanim active even when source character is off-field
   Ref ownerRoot;
-  std::vector<std::pair<Ref, Ref>> ownerSkins;  // (SkinnedMeshRenderer, GameObject)
+  Ref ownerTransform;
+  struct OwnerSkin {
+    Ref smr, go, tr;
+    void* lastMat = nullptr;
+    bool isVfxMat = false;
+    std::string lastMatName;
+  };
+  std::vector<OwnerSkin> ownerSkins;
   void* smrRawKey = nullptr;
   int layer = -1;
   int ownerLayerSeen = -1;
@@ -137,7 +145,102 @@ inline int ReadShadowCastingMode(void* ren) noexcept {
   } catch (...) {}
   return -1;
 }
-inline bool IsOwnerSkinRendered(void* ren, void* rgo) noexcept {
+inline bool ReadMatFloat(void* mat, int propId, float& out) noexcept {
+  if (!Alive(mat) || !propId) return false;
+  try {
+    if (!UnityApi::MatHasPropertyId(mat, propId)) return false;
+    if (UnityApi::matGetFloatIcall) {
+      const float v = UnityApi::matGetFloatIcall(mat, propId);
+      if (!std::isfinite(v)) return false;
+      out = v;
+      return true;
+    }
+    if (UnityApi::matGetFloat) {
+      int key = propId;
+      void* args[] = {&key};
+      const float v = UnityApi::Scalar<float>(UnityApi::matGetFloat, mat, args);
+      if (!std::isfinite(v)) return false;
+      out = v;
+      return true;
+    }
+  } catch (...) {}
+  return false;
+}
+inline bool IsTransformCollapsed(void* tr) noexcept {
+  if (!Alive(tr) || !UnityApi::trLossyScaleIcall) return false;
+  try {
+    Vector3 sc{};
+    UnityApi::trLossyScaleIcall(tr, &sc);
+    if (!std::isfinite(sc.x) || !std::isfinite(sc.y) || !std::isfinite(sc.z)) return false;
+    return std::max({std::abs(sc.x), std::abs(sc.y), std::abs(sc.z)}) < 1e-3f;
+  } catch (...) { return false; }
+}
+inline bool IsMaterialVanished(AccessoryInstance::OwnerSkin& skin, void* ren) noexcept {
+  void* mat = nullptr;
+  try { mat = UnityApi::GetSharedMaterial(ren); } catch (...) {}
+  if (!Alive(mat)) return true;  // empty vanish material array
+  bool matChanged = false;
+  if (mat != skin.lastMat) {
+    skin.lastMat = mat;
+    matChanged = true;
+    try { skin.lastMatName = UnityApi::Name(mat); } catch (...) { skin.lastMatName.clear(); }
+    skin.isVfxMat = (skin.lastMatName.find("_VFXInstance") != std::string::npos ||
+                     skin.lastMatName.find("_vfx") != std::string::npos);
+  }
+  bool dissolveKw = false;
+  try { dissolveKw = UnityApi::MatIsKeywordEnabled(mat, "VFX_CHARACTER_DISSOLVE"); } catch (...) {}
+  if (dissolveKw) {
+    static unsigned visDiag = 0;
+    if (visDiag < 16) {
+      ++visDiag;
+      Log("[EFF-EX-ACCESSORY-VIS] reason=dissolve_kw mat=%s ren=%p", skin.lastMatName.c_str(), ren);
+    }
+    return true;
+  }
+  if (skin.isVfxMat) {
+    static int idAlpha = 0, idDither = 0, idActorAlpha = 0, idOpacity = 0, idDissolve = 0, idDissolveAmt = 0;
+    static bool idsInit = false;
+    if (!idsInit) {
+      idsInit = true;
+      try {
+        idAlpha = UnityApi::PropertyId("_Alpha");
+        idDither = UnityApi::PropertyId("_DitherAlpha");
+        idActorAlpha = UnityApi::PropertyId("_ActorAlpha");
+        idOpacity = UnityApi::PropertyId("_Opacity");
+        idDissolve = UnityApi::PropertyId("_Dissolve");
+        idDissolveAmt = UnityApi::PropertyId("_DissolveAmount");
+      } catch (...) {}
+    }
+    float a = -1.f, da = -1.f, aa = -1.f, op = -1.f, dis = -1.f, disa = -1.f;
+    const bool hasA = ReadMatFloat(mat, idAlpha, a);
+    const bool hasDa = ReadMatFloat(mat, idDither, da);
+    const bool hasAa = ReadMatFloat(mat, idActorAlpha, aa);
+    const bool hasOp = ReadMatFloat(mat, idOpacity, op);
+    const bool hasDis = ReadMatFloat(mat, idDissolve, dis);
+    const bool hasDisa = ReadMatFloat(mat, idDissolveAmt, disa);
+    if (matChanged) {
+      static unsigned vfxDiag = 0;
+      if (vfxDiag < 16) {
+        ++vfxDiag;
+        void* rgo = skin.go.Get();
+        uint32_t mask = 0;
+        if (api.getRenderingLayerMask) { try { mask = Scalar<uint32_t>(api.getRenderingLayerMask, ren); } catch (...) {} }
+        Log("[EFF-EX-ACCESSORY-VIS] vfxMat=%s vis=%d en=%d act=%d mask=0x%X sh=%d a=%.2f da=%.2f aa=%.2f op=%.2f dis=%.2f disa=%.2f",
+            skin.lastMatName.c_str(), int(UnityApi::IsVisible(ren)), int(RuntimeShapes::ActualEnabled(ren)),
+            int(rgo ? RuntimeShapes::ActiveInHierarchy(rgo) : true), mask, ReadShadowCastingMode(ren),
+            hasA ? a : -1.f, hasDa ? da : -1.f, hasAa ? aa : -1.f, hasOp ? op : -1.f,
+            hasDis ? dis : -1.f, hasDisa ? disa : -1.f);
+      }
+    }
+    if ((hasA && a < 0.1f) || (hasDa && da < 0.1f) || (hasAa && aa < 0.1f) || (hasOp && op < 0.1f)) return true;
+    if ((hasDis && dis > 0.9f) || (hasDisa && disa > 0.9f)) return true;
+  }
+  return false;
+}
+inline bool IsOwnerSkinRendered(AccessoryInstance::OwnerSkin& skin) noexcept {
+  void* ren = skin.smr.Get();
+  void* rgo = skin.go.Get();
+  void* tr = skin.tr.Get();
   if (!Alive(ren) || !RuntimeShapes::ActualEnabled(ren)) return false;
   if (rgo && (!Alive(rgo) || !RuntimeShapes::ActiveInHierarchy(rgo))) return false;
   if (RuntimeShapes::api.forceRenderingOff) {
@@ -147,6 +250,9 @@ inline bool IsOwnerSkinRendered(void* ren, void* rgo) noexcept {
     try { if (Scalar<uint32_t>(api.getRenderingLayerMask, ren) == 0) return false; } catch (...) {}
   }
   if (ReadShadowCastingMode(ren) == 3) return false;  // ShadowCastingMode.ShadowsOnly
+  if (!UnityApi::IsVisible(ren)) return false;
+  if (IsTransformCollapsed(tr)) return false;
+  if (IsMaterialVanished(skin, ren)) return false;
   return true;
 }
 inline bool IsExcludedOwnerSkinName(const std::string& low) noexcept {
@@ -154,16 +260,20 @@ inline bool IsExcludedOwnerSkinName(const std::string& low) noexcept {
   if (low.rfind("eff_accessory_", 0) == 0) return true;
   static const char* const kSkip[] = {
     "vfx", "_fx", "fx_", "effect", "butterfly", "wpn", "weapon",
-    "shadow", "outline", "collider", "dummy", "trail", "particle"
+    "shadow", "outline", "collider", "dummy", "trail", "particle",
+    "_lod1", "_lod2", "_lod3", "shadowproxy", "hairshadow"
   };
   for (const char* tok : kSkip) {
     if (low.find(tok) != std::string::npos) return true;
   }
   return false;
 }
+inline bool IsStrictBodySkinName(const std::string& low) noexcept {
+  return !low.empty() && low.find("body") != std::string::npos;
+}
 inline bool IsPrimaryBodySkinName(const std::string& low) noexcept {
   if (low.empty()) return false;
-  static const char* const kBody[] = { "body", "face", "head", "hair", "s_actor_", "cloth" };
+  static const char* const kBody[] = { "face", "head", "hair", "s_actor_", "cloth" };
   for (const char* tok : kBody) {
     if (low.find(tok) != std::string::npos) return true;
   }
@@ -173,13 +283,21 @@ inline std::string ReadObjectNameLower(void* obj) noexcept {
   if (!Alive(obj) || !RuntimeShapes::api.name) return {};
   try { return LowerAscii(String(Call(RuntimeShapes::api.name, obj))); } catch (...) { return {}; }
 }
-// Owner render context: track only real body SMRs (never other accessories or VFX/weapon SMRs).
+// Owner render context: track only real body SMRs (never other accessories, LODs, or VFX/weapon SMRs).
 inline void ScanOwner(AccessoryInstance& inst) noexcept {
   inst.ownerSkins.clear();
+  inst.ownerTransform = {};
   void* root = inst.ownerRoot.Get();
   if (!Alive(root)) return;
-  std::vector<std::pair<Ref, Ref>> bodySkins;
-  std::vector<std::pair<Ref, Ref>> fallbackSkins;
+  if (FullResourceReload::api.goTransform) {
+    try {
+      void* rt = Call(FullResourceReload::api.goTransform, root);
+      if (Alive(rt)) inst.ownerTransform = Ref::Make(rt, true);
+    } catch (...) {}
+  }
+  std::vector<AccessoryInstance::OwnerSkin> strictBodySkins;
+  std::vector<AccessoryInstance::OwnerSkin> primarySkins;
+  std::vector<AccessoryInstance::OwnerSkin> fallbackSkins;
   try {
     FullResourceReload::ForEachRenderer(root, [&](void* ren) {
       if (ren == inst.smr.Get() || activeAccessorySmrs.count(ren) != 0 ||
@@ -188,24 +306,49 @@ inline void ScanOwner(AccessoryInstance& inst) noexcept {
       const std::string goLow = ReadObjectNameLower(rgo);
       const std::string meshLow = ReadObjectNameLower(RuntimeShapes::SourceMesh(ren));
       if (IsExcludedOwnerSkinName(goLow) || IsExcludedOwnerSkinName(meshLow)) return;
-      auto pair = std::make_pair(Ref::Make(ren, true), Alive(rgo) ? Ref::Make(rgo, true) : Ref{});
-      if (IsPrimaryBodySkinName(goLow) || IsPrimaryBodySkinName(meshLow)) bodySkins.push_back(std::move(pair));
-      else fallbackSkins.push_back(std::move(pair));
+      AccessoryInstance::OwnerSkin skin;
+      skin.smr = Ref::Make(ren, true);
+      if (Alive(rgo)) {
+        skin.go = Ref::Make(rgo, true);
+        if (FullResourceReload::api.goTransform) {
+          try {
+            void* tr = Call(FullResourceReload::api.goTransform, rgo);
+            if (Alive(tr)) skin.tr = Ref::Make(tr, true);
+          } catch (...) {}
+        }
+      }
+      if (IsStrictBodySkinName(goLow) || IsStrictBodySkinName(meshLow)) strictBodySkins.push_back(std::move(skin));
+      else if (IsPrimaryBodySkinName(goLow) || IsPrimaryBodySkinName(meshLow)) primarySkins.push_back(std::move(skin));
+      else fallbackSkins.push_back(std::move(skin));
     });
   } catch (...) {}
-  inst.ownerSkins = !bodySkins.empty() ? std::move(bodySkins) : std::move(fallbackSkins);
+  inst.ownerSkins = !strictBodySkins.empty() ? std::move(strictBodySkins)
+                    : (!primarySkins.empty() ? std::move(primarySkins) : std::move(fallbackSkins));
 
   int layer = -1;
   uint32_t mask = 0;
-  for (const auto& [sRef, gRef] : inst.ownerSkins) {
-    void* ren = sRef.Get();
-    void* rgo = gRef.Get();
-    if (!IsOwnerSkinRendered(ren, rgo)) continue;
+  for (auto& skin : inst.ownerSkins) {
+    if (!IsOwnerSkinRendered(skin)) continue;
+    void* ren = skin.smr.Get();
+    void* rgo = skin.go.Get();
     if (layer < 0) layer = ReadLayer(rgo);
     if (mask == 0 && api.getRenderingLayerMask) {
       try { mask = Scalar<uint32_t>(api.getRenderingLayerMask, ren); } catch (...) {}
     }
     if (layer >= 0 && mask != 0) break;
+  }
+  if (layer < 0 || mask == 0) {
+    for (const auto& skin : inst.ownerSkins) {
+      void* ren = skin.smr.Get();
+      void* rgo = skin.go.Get();
+      if (!Alive(ren) || !RuntimeShapes::ActualEnabled(ren)) continue;
+      if (rgo && (!Alive(rgo) || !RuntimeShapes::ActiveInHierarchy(rgo))) continue;
+      if (layer < 0) layer = ReadLayer(rgo);
+      if (mask == 0 && api.getRenderingLayerMask) {
+        try { mask = Scalar<uint32_t>(api.getRenderingLayerMask, ren); } catch (...) {}
+      }
+      if (layer >= 0 && mask != 0) break;
+    }
   }
   if (layer < 0) layer = ReadLayer(root);
   if (layer >= 0 && layer < 32 && layer != inst.layer && api.setLayer && Alive(inst.go.Get())) {
@@ -291,6 +434,10 @@ int PollAccessoryPart(AccessoryPart& r) noexcept {
     Require(bool(r.disk->mesh), "accessory Part Mesh absent: " + r.part);
     const auto& mesh = *r.disk->mesh;
     r.stage = "mesh-bundle";
+    if (r.bundle && (r.bundle->unload.Get() ||
+                     (!r.bundle->input && !r.bundle->request.Get() && !Alive(r.bundle->bundle.Get())))) {
+      r.bundle.reset();
+    }
     if (!r.bundle) {
       r.bundle = RequestAuthorMemoryBundle("eff-mesh:" + mesh.native.first, mesh.declaration.hash, mesh.input);
       if (!r.bundle) return 0;  // an older copy of the same CAB is still unloading
@@ -298,17 +445,32 @@ int PollAccessoryPart(AccessoryPart& r) noexcept {
       r.bones = mesh.declaration.bones;
       auto& asset = r.bundle->assets.try_emplace(r.assetPath).first->second;
       if (!asset.assetType.Get()) asset.assetType = api.meshType;
+    } else if (r.bundle->retireAfterFrame != 0) {
+      r.bundle->retireAfterFrame = 0;
     }
     Require(r.bundle->error.empty(), r.bundle->error);
-    const auto& asset = r.bundle->assets.at(r.assetPath);
+    auto& asset = r.bundle->assets.try_emplace(r.assetPath).first->second;
+    if (!asset.assetType.Get()) asset.assetType = api.meshType;
+    if (asset.object.Get() && !Alive(asset.object.Get()) && !asset.request.Get() && asset.error.empty()) {
+      asset.object = {};  // native Mesh was reclaimed by Resources.UnloadUnusedAssets(); trigger reload
+    }
     Require(asset.error.empty(), asset.error);
     bool ready = Alive(asset.object.Get());
-    r.stage = !r.bundle->bundle.Get() ? "mesh-bundle" : (ready ? "material" : "mesh-asset");
+    r.stage = !Alive(r.bundle->bundle.Get()) ? "mesh-bundle" : (ready ? "material" : "mesh-asset");
     if (r.material.ptr) {
       const auto status = r.material.ptr->status;
       Require(status != RuntimeShapes::SwitchMaterial::Failed, "accessory Part material load failed: " + r.materialId);
-      if (status != RuntimeShapes::SwitchMaterial::Ready) ready = false;
-      else Require(Alive(r.material.ptr->object.Get()), "accessory Part material was destroyed: " + r.materialId);
+      if (status != RuntimeShapes::SwitchMaterial::Ready) {
+        ready = false;
+      } else if (Alive(r.material.ptr->object.Get())) {
+        r.materialRetried = false;
+      } else if (!r.materialRetried && !r.materialId.empty() && RuntimeShapes::requestSwitchMaterial) {
+        r.material = RuntimeShapes::requestSwitchMaterial(nullptr, r.package, r.materialId, false, false);
+        r.materialRetried = true;
+        ready = false;
+      } else {
+        Require(Alive(r.material.ptr->object.Get()), "accessory Part material was destroyed: " + r.materialId);
+      }
     }
     if (ready) r.stage = "ready";
     return ready ? 1 : 0;
@@ -359,8 +521,9 @@ void DestroyAccessory(AccessoryInstance& inst) noexcept {
   inst.ownerSkins.clear();
   inst.boundBones.clear();
   inst.ownerRoot = {};
+  inst.ownerTransform = {};
   inst.animationOwner.reset();
-  if (inst.part && inst.part->bundle) inst.part->bundle->retireAfterFrame = RuntimeShapes::lastFrame + 4;
+  if (inst.part && inst.part->bundle && inst.part.use_count() <= 2) inst.part->bundle->retireAfterFrame = RuntimeShapes::lastFrame + 4;
   inst.part.reset();
 }
 
@@ -578,36 +741,39 @@ void UpdateAccessory(AccessoryInstance& inst, const std::array<float, 3>& pos,
     if (inst.ownerSkins.empty() || ownerLayer != inst.ownerLayerSeen || inst.tick % 120 == 0) {
       AccessoryDetail::ScanOwner(inst);
     }
-    bool anyBody = inst.ownerSkins.empty();
+    bool anyBody = false;
     bool anyAliveSkin = false;
-    for (const auto& [sRef, gRef] : inst.ownerSkins) {
-      void* ren = sRef.Get();
-      if (!Alive(ren)) continue;
-      anyAliveSkin = true;
-      void* rgo = gRef.Get();
-      if (!AccessoryDetail::IsOwnerSkinRendered(ren, rgo)) continue;
-      anyBody = true;
-      const int bodyLayer = AccessoryDetail::ReadLayer(rgo);
-      if (bodyLayer >= 0 && bodyLayer < 32 && bodyLayer != inst.layer &&
-          api.setLayer && Alive(inst.go.Get())) {
-        try { int lv = bodyLayer; void* a[] = {&lv}; Call(api.setLayer, inst.go.Get(), a); inst.layer = bodyLayer; } catch (...) {}
-      }
-      if (api.getRenderingLayerMask && api.setRenderingLayerMask && Alive(inst.smr.Get())) {
-        try {
-          const uint32_t bodyMask = Scalar<uint32_t>(api.getRenderingLayerMask, ren);
-          if (bodyMask != 0 && bodyMask != inst.renderMask) {
-            uint32_t mv = bodyMask;
-            void* a[] = {&mv};
-            Call(api.setRenderingLayerMask, inst.smr.Get(), a);
-            inst.renderMask = bodyMask;
-          }
-        } catch (...) {}
-      }
-      break;
-    }
-    if (!anyAliveSkin && !inst.ownerSkins.empty()) {
-      AccessoryDetail::ScanOwner(inst);
+    if (!AccessoryDetail::IsTransformCollapsed(inst.ownerTransform.Get())) {
       anyBody = inst.ownerSkins.empty();
+      for (auto& skin : inst.ownerSkins) {
+        void* ren = skin.smr.Get();
+        if (!Alive(ren)) continue;
+        anyAliveSkin = true;
+        if (!AccessoryDetail::IsOwnerSkinRendered(skin)) continue;
+        anyBody = true;
+        void* rgo = skin.go.Get();
+        const int bodyLayer = AccessoryDetail::ReadLayer(rgo);
+        if (bodyLayer >= 0 && bodyLayer < 32 && bodyLayer != inst.layer &&
+            api.setLayer && Alive(inst.go.Get())) {
+          try { int lv = bodyLayer; void* a[] = {&lv}; Call(api.setLayer, inst.go.Get(), a); inst.layer = bodyLayer; } catch (...) {}
+        }
+        if (api.getRenderingLayerMask && api.setRenderingLayerMask && Alive(inst.smr.Get())) {
+          try {
+            const uint32_t bodyMask = Scalar<uint32_t>(api.getRenderingLayerMask, ren);
+            if (bodyMask != 0 && bodyMask != inst.renderMask) {
+              uint32_t mv = bodyMask;
+              void* a[] = {&mv};
+              Call(api.setRenderingLayerMask, inst.smr.Get(), a);
+              inst.renderMask = bodyMask;
+            }
+          } catch (...) {}
+        }
+        break;
+      }
+      if (!anyAliveSkin && !inst.ownerSkins.empty()) {
+        AccessoryDetail::ScanOwner(inst);
+        anyBody = inst.ownerSkins.empty();
+      }
     }
     AccessoryDetail::SetRendered(inst, anyBody);
   } catch (const std::exception& e) {

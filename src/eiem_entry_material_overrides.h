@@ -2542,6 +2542,25 @@ void Frame() noexcept {
     if(lastVisHash!=0&&vh!=lastVisHash){dirty=true;nextDirtyScan=std::min(nextDirtyScan,now+1000);}
     lastVisHash=vh;
   }
+  // Characters shown again from a cache raise no owner event: watch the roots themselves closely (cheap),
+  // and sharper mips for composites that were baked from a reduced one.
+  static ULONGLONG nextRootPollAt=0;
+  static uint64_t lastRootHash=0;
+  if(!roots.empty()&&now>=nextRootPollAt){
+    nextRootPollAt=now+250;
+    uint64_t rh=1469598103934665603ULL;
+    for(const auto& [rp,rt]:roots){
+      void* root=rt.object.Get();
+      const uint64_t bit=(root&&RuntimeCharacterScanner::IsRootActive(root))?1ULL:0ULL;
+      rh^=(reinterpret_cast<uintptr_t>(rp)<<1)|bit;
+      rh*=1099511628211ULL;
+    }
+    const bool rootsChanged=lastRootHash!=0&&rh!=lastRootHash;
+    lastRootHash=rh;
+    const bool sharperFace=RuntimeMaterials::PollMipUpgrades(RuntimeMaterials::faceComposites,now);
+    const bool sharperHeart=RuntimeMaterials::PollMipUpgrades(RuntimeMaterials::heartComposites,now);
+    if(rootsChanged||sharperFace||sharperHeart)dirty=true;
+  }
   const bool dirtyReady=dirty&&now>=nextDirtyScan;
   if(ruleRevision==materialOverrideRevision&&!ownersChanged&&!controlsChanged&&!dirtyReady){
     tickGlowAnim();
@@ -2624,6 +2643,7 @@ void Frame() noexcept {
       std::string character;
       bool isCharacter=false;
       bool isUiModel=false;
+      bool isFace=false;
       std::set<std::string> meshes;
       std::set<std::string> paths;
     };
@@ -2668,6 +2688,7 @@ void Frame() noexcept {
             if(RuntimeShapes::Alive(shader.Get())){
               it->second.shaderName=String(Call(RuntimeShapes::api.name,shader.Get()));
             }
+            try{it->second.isFace=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,mat))).find("face")!=std::string::npos;}catch(...){}
           }
           it->second.isCharacter=it->second.isCharacter||owner.isCharacter;
           it->second.isUiModel=it->second.isUiModel||owner.isUiModel;
@@ -2731,8 +2752,21 @@ void Frame() noexcept {
     std::unordered_set<void*> activeEmissionMats;
     int newCompositesThisFrame=0;
     ++RuntimeMaterials::compositePassSerial;
-    bool deferredComposites=false; bool waitingMipComposites=false;
-    for(const auto& [matPtr,visit]:uniqueMats){
+    bool deferredComposites=false,retryComposites=false;
+    // Failed bakes per material; forgotten when the settings change or the material is gone, so a new
+    // material that reuses the address starts fresh.
+    static std::unordered_map<void*,unsigned> compNullRetries;
+    static uint64_t compRetryRev=~uint64_t(0);
+    if(const uint64_t rev=materialOverrideRevision^(revision<<1);compRetryRev!=rev){compRetryRev=rev;compNullRetries.clear();}
+    for(auto it=compNullRetries.begin();it!=compNullRetries.end();)
+      if(uniqueMats.count(it->first))++it;else it=compNullRetries.erase(it);
+    // Only one new composite is made per pass (a 4096 body bake takes most of a second): faces go first.
+    std::vector<std::pair<void* const,MatVisit>*> matOrder;
+    matOrder.reserve(uniqueMats.size());
+    for(auto& kv:uniqueMats)matOrder.push_back(&kv);
+    std::stable_partition(matOrder.begin(),matOrder.end(),[](const auto* kv){return kv->second.isFace;});
+    for(const auto* visited:matOrder){
+      const auto& [matPtr,visit]=*visited;
       if(visit.shaderName.empty()||!RuntimeShapes::Alive(matPtr))continue;
       const bool shaderIsChar=visit.shaderName.rfind("HGRP/Character",0)==0||visit.shaderName.find("Character")!=std::string::npos;
 
@@ -2885,6 +2919,8 @@ void Frame() noexcept {
               const bool wasHeartCached=RuntimeMaterials::IsHeartOverlayCached(sp.origTexture.Get(),texRule.texturePath);
               if(!wasHeartCached){
                 if(isVfxMat)continue;
+                auto rit=compNullRetries.find(matPtr);
+                if(rit!=compNullRetries.end()&&rit->second>=26)continue;
                 if(newCompositesThisFrame>=1){
                   deferredComposites=true;
                   continue;
@@ -2892,12 +2928,13 @@ void Frame() noexcept {
               }
               void* compTex=RuntimeMaterials::CompositeHeartOnBaseMap(sp.origTexture.Get(),texRule.texturePath);
               if(compTex&&RuntimeShapes::Alive(compTex)){
+                compNullRetries.erase(matPtr);
                 if(!wasHeartCached)++newCompositesThisFrame;
                 int pid=propId;
                 void* ta[]={&pid,compTex};
                 Call(api.texture,matPtr,ta);
-              }else if(RuntimeMaterials::compositeAwaitingMip){
-                waitingMipComposites=true;  // full-resolution mip still streaming in: try again shortly
+              }else if(!wasHeartCached){
+                if(auto& rc=compNullRetries[matPtr];rc<26){++rc;retryComposites=true;}
               }
             }else if(texRule.texturePath.rfind("procedural:face_basemap",0)==0||
                      texRule.texturePath.rfind("procedural:hair_basemap",0)==0||
@@ -2914,10 +2951,6 @@ void Frame() noexcept {
                                         texLow.find("crotchanus")!=std::string::npos||texLow.find("crotchinner")!=std::string::npos);
                 if(isSecondary&&!RuntimeMaterials::IsFaceOverlayCached(sp.origTexture.Get(),compSpec))compSpec+="&lod=1";
               }
-              static std::unordered_map<void*,unsigned> compNullRetries;
-              static uint64_t compRetryRev=~uint64_t(0);
-              const uint64_t curRetryRev=materialOverrideRevision^(revision<<1);
-              if(compRetryRev!=curRetryRev){compRetryRev=curRetryRev;compNullRetries.clear();}
               if(!RuntimeShapes::Alive(sp.origTexture.Get()))continue;
               const bool wasCached=RuntimeMaterials::IsFaceOverlayCached(sp.origTexture.Get(),compSpec);
               if(!wasCached){
@@ -2947,9 +2980,7 @@ void Frame() noexcept {
                   }
                 }
               }else if(!wasCached){
-                // Streaming waits end by themselves (AwaitStreamedMip); only real failures use up retries.
-                if(RuntimeMaterials::compositeAwaitingMip)waitingMipComposites=true;
-                else if(auto& rc=compNullRetries[matPtr];rc<26){++rc;waitingMipComposites=true;}
+                if(auto& rc=compNullRetries[matPtr];rc<26){++rc;retryComposites=true;}
               }
             }else{
               const bool isGlowTex=(texRule.texturePath.rfind("procedural:glow_tattoo",0)==0);
@@ -3007,7 +3038,7 @@ void Frame() noexcept {
       }
     }
 
-    if(deferredComposites){dirty=true;nextDirtyScan=now+50;}else if(waitingMipComposites){dirty=true;nextDirtyScan=now+200;}
+    if(deferredComposites){dirty=true;nextDirtyScan=now+50;}else if(retryComposites){dirty=true;nextDirtyScan=now+200;}
 
     // Granularly restore any previously modified property that is no longer targeted
     for(auto it=tracked.begin();it!=tracked.end();){

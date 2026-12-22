@@ -9,7 +9,7 @@ bool PreservesProjectedTwist(void* bone,void* animator,void* component);
 bool IsDrivenBone(void* tr) noexcept;
 }
 // EFF-EX hooks: body sculpt survives cloth solves (TU5), Face Studio runs after native face update (TU7).
-namespace RuntimeBodySculpt { void BeforeCloth() noexcept; void AfterCloth() noexcept; }
+namespace RuntimeBodySculpt { void BeforeCloth() noexcept; void BeforeMagicaCloth() noexcept; void AfterCloth() noexcept; }
 namespace RuntimeFaceStudio { void OnFaceUpdated(void* core) noexcept; }
 #ifndef EIEM_GLOBAL_BONE_POSE_TYPES_DEFINED
 namespace RuntimeGlobalBonePoses {
@@ -3410,8 +3410,11 @@ void UpdateMagicaCloth(void* self,void* info) {
   if(magicaProjection)return originalMagicaCloth(self,info);
   ReportNativeUiCloth();
   if(rigs.empty()&&!RuntimeStage::HasActiveClothSlots()&&!RuntimeBones::liveCount&&
-     RuntimeBones::poseBones.empty()&&RuntimeControls::globalBonePoses.empty()){
-    RuntimeBodySculpt::BeforeCloth();
+     RuntimeBones::poseBones.empty()){
+    if(!RuntimeControls::globalBonePoses.empty()&&!projection&&!magicaProjection&&OnMainThread()){
+      RuntimeGlobalBonePoses::Apply(RuntimeShapes::CurrentFrame(), false, true);
+    }
+    RuntimeBodySculpt::BeforeMagicaCloth();
     RuntimeGlobalCloth::RunMagicaWithPreviewGuard(self,info,originalMagicaCloth);
     RuntimeBodySculpt::AfterCloth();
     return;
@@ -3435,7 +3438,7 @@ void UpdateMagicaCloth(void* self,void* info) {
   }
   if(next.inputs.empty()){
     ReportMagicaProjection(next,frame);
-    RuntimeBodySculpt::BeforeCloth();
+    RuntimeBodySculpt::BeforeMagicaCloth();
     RuntimeGlobalCloth::RunMagicaWithPreviewGuard(self,info,originalMagicaCloth);
     RuntimeBodySculpt::AfterCloth();
     return;
@@ -3444,7 +3447,7 @@ void UpdateMagicaCloth(void* self,void* info) {
     explicit Scope(Projection& next){magicaProjection=&next;}
     ~Scope(){magicaProjection=nullptr;}
   } scope(next);
-  RuntimeBodySculpt::BeforeCloth();
+  RuntimeBodySculpt::BeforeMagicaCloth();
   RuntimeGlobalCloth::RunMagicaWithPreviewGuard(self,info,originalMagicaCloth);
   RuntimeBodySculpt::AfterCloth();
   PublishClothFrame(next,frame);
@@ -3455,9 +3458,13 @@ void UpdateCloth(void* self,void* info) {
 #if defined(EIEM_GAME_ANIMATION_ORDER_PROBE)
   GameAnimationOrderProbe::ClothBeginning();
 #endif
+  using namespace GameAnimationCloth;
   if(rigs.empty()&&!RuntimeStage::HasActiveClothSlots()&&!RuntimeBones::liveCount&&
-     RuntimeBones::poseBones.empty()&&RuntimeControls::globalBonePoses.empty()){
+     RuntimeBones::poseBones.empty()){
     RuntimeBodySculpt::BeforeCloth();
+    if(!RuntimeControls::globalBonePoses.empty()&&!projection&&!magicaProjection&&OnMainThread()){
+      RuntimeGlobalBonePoses::Apply(RuntimeShapes::CurrentFrame(), false);
+    }
     RuntimeGlobalCloth::UpdateNative(self,info,originalCloth);
     RuntimeBodySculpt::AfterCloth();
 #if defined(EIEM_GAME_ANIMATION_ORDER_PROBE)
@@ -3465,7 +3472,6 @@ void UpdateCloth(void* self,void* info) {
 #endif
     return;
   }
-  using namespace GameAnimationCloth;
   RuntimeBodySculpt::BeforeCloth();
   Projection next;
   std::optional<bool> project;
@@ -3702,6 +3708,10 @@ void Tail() noexcept {
     return;
   }
   EnsureControlsCurrent();
+  const bool show=RuntimeControls::panel.open;
+  if(anchorBindings.empty()&&rigs.empty()&&coreFaceOverrides.empty()&&previewFaceOverrides.empty()&&
+     !RuntimeControls::hasFaceRules&&PreviewFace::requests.empty()&&GameFaceAnimation::presets.requests.empty()&&
+     (!show||RuntimeControls::boundAnimations.empty()))return;
   try {
     const auto frame=RuntimeShapes::api.frameIcall?RuntimeShapes::api.frameIcall():
       (RuntimeShapes::api.frame?Scalar<int>(RuntimeShapes::api.frame):0);
@@ -3714,7 +3724,6 @@ void Tail() noexcept {
       }
     }
     std::set<std::pair<std::string,std::string>> active;
-    const bool show=RuntimeControls::panel.open;
     for(auto& [animator,group]:rigs){
       DispatchAnimation(group,Stage::Tail);
       if(group.face){

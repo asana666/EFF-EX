@@ -872,6 +872,15 @@ void BeforeCloth() noexcept {
   }
 }
 
+// Called right BEFORE MagicaCloth. Since v2.0.37 upstream waits for BeyondDynamicBone's async solve here
+// only for guarded preview hosts; without the wait its late transform writes could land after
+// AfterCloth() and undo the sculpt on simulated bones.
+void BeforeMagicaCloth() noexcept {
+  BeforeCloth();
+  if (!methodsReady || !anyActivePlan || lastHidden || rigs.empty() || !OnMainThreadEx()) return;
+  RuntimeGlobalCloth::CompleteMasterJob();
+}
+
 // Called right AFTER ClothUpdate / MagicaCloth so sculpted position/scale/rot ALWAYS survive cloth writes!
 void AfterCloth() noexcept {
   if (!methodsReady || !anyActivePlan || lastHidden || !RuntimeShapes::enabled) return;

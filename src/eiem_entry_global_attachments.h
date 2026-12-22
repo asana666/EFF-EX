@@ -899,15 +899,23 @@ void Frame() noexcept {
           rb.calfR  = RigNode(*foundRig, foundRig->calfR);
 
           auto res = RuntimeStage::AutoAlignAccessory(*foundMount->accessory, rb, req.zoneOverride);
-          if (res.ok) {
+          const std::string itemName = r.label.empty() ? r.source.substr(5) : r.label;
+          const std::array<float, 3> zero{0.f, 0.f, 0.f}, one{1.f, 1.f, 1.f};
+          const bool handTuned = r.position != zero || r.rotation != zero || r.scale != one;
+          if (res.ok && res.fallback && handTuned) {
+            // Nothing was measured on this body: a default would wipe the user's own values.
+            ++failCount;
+            lastSummary = std::string(u8"没有量到身体特征点，已保留原本的数值: ") + itemName;
+            Log("[GLOBAL-ATTACH-AUTOALIGN-KEEP] char=%s part=%s zone=%s reason=%s",
+                foundRig->character.c_str(), r.source.c_str(), res.zone.c_str(), res.note.c_str());
+          } else if (res.ok) {
             r.position = res.pos;
             r.rotation = res.rot;
             r.scale = res.scale;
             r.uniformScale = (std::fabs(res.scale[0] - res.scale[1]) < 1e-4f && std::fabs(res.scale[1] - res.scale[2]) < 1e-4f);
             anyUpdated = true;
             ++okCount;
-            const std::string itemName = r.label.empty() ? r.source.substr(5) : r.label;
-            const char* modeZh = res.usedBodyMesh ? u8"身体网格" : u8"骨架比例";
+            const char* modeZh = res.fallback ? u8"骨架估算" : u8"身体网格";
             lastSummary = std::string(u8"已自动对齐 ") + itemName + " (" + modeZh + "/" + res.zone + ")";
             Log("[GLOBAL-ATTACH-AUTOALIGN] char=%s part=%s zone=%s mode=%s pos=(%.4f,%.4f,%.4f) scale=%.3f",
                 foundRig->character.c_str(), r.source.c_str(), res.zone.c_str(), res.note.c_str(),

@@ -2730,6 +2730,7 @@ void Frame() noexcept {
     std::unordered_set<void*> activeBaseMapMats;
     std::unordered_set<void*> activeEmissionMats;
     int newCompositesThisFrame=0;
+    ++RuntimeMaterials::compositePassSerial;
     bool deferredComposites=false; bool waitingMipComposites=false;
     for(const auto& [matPtr,visit]:uniqueMats){
       if(visit.shaderName.empty()||!RuntimeShapes::Alive(matPtr))continue;
@@ -2895,6 +2896,8 @@ void Frame() noexcept {
                 int pid=propId;
                 void* ta[]={&pid,compTex};
                 Call(api.texture,matPtr,ta);
+              }else if(RuntimeMaterials::compositeAwaitingMip){
+                waitingMipComposites=true;  // full-resolution mip still streaming in: try again shortly
               }
             }else if(texRule.texturePath.rfind("procedural:face_basemap",0)==0||
                      texRule.texturePath.rfind("procedural:hair_basemap",0)==0||
@@ -2944,8 +2947,9 @@ void Frame() noexcept {
                   }
                 }
               }else if(!wasCached){
-                auto& rc=compNullRetries[matPtr];
-                if(rc<26){++rc;waitingMipComposites=true;}
+                // Streaming waits end by themselves (AwaitStreamedMip); only real failures use up retries.
+                if(RuntimeMaterials::compositeAwaitingMip)waitingMipComposites=true;
+                else if(auto& rc=compNullRetries[matPtr];rc<26){++rc;waitingMipComposites=true;}
               }
             }else{
               const bool isGlowTex=(texRule.texturePath.rfind("procedural:glow_tattoo",0)==0);

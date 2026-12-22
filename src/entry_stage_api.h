@@ -168,6 +168,7 @@ struct AccessoryRigBones {
 };
 struct AccessoryAlignResult {
   bool ok = false;
+  bool fallback = false;  // no landmark was measured: a default / skeleton estimate, never overwrite hand-tuned values
   bool usedBodyMesh = false;
   bool dualBreast = false;
   std::string zone;

@@ -2,22 +2,24 @@
 
 > **用途**：記錄 EFF-EX 每次同步上游與修正時做了什麼、目前狀態、還沒做完的事。之後接手時（不論人或 AI）先讀這份，不需要重新翻對話。
 > 每次有新動作就更新「目前狀態」和「待辦」，並在「時間軸」最上面加一筆。
-> 最後更新：2026-12-18 20:40（台北時間）
+> 最後更新：2026-12-22 12:50（台北時間）
 
-## 目前狀態（2026-12-18）
+## 目前狀態（2026-12-22）
 
 | 項目 | 狀態 |
 | --- | --- |
 | 版本 | **EFF-EX v1.0**（`VERSION` 第一行 1.0），上游基準 ssice-a/EFF **v2.0.36** |
-| GitHub `asana666/EFF-EX` main | `e6dcc70`（2026-12-17 20:02）。tag `v1.0` 在 `1655383`（19:07，asana666 發佈）。內容：v2.0.33 合併（`3801588`）＋4096 塗鴉烘焙與濾波合成（`4022b25`） |
-| 本機原始碼 | `C:\Users\admin\Desktop\EFF-EX-main`。2026-12-18 11:29 使用者把資料夾重設為 GitHub `e6dcc70`（v1.0），**衣服疊圖功能已移除**，只畫素體 |
+| GitHub `asana666/EFF-EX` main | `9b96383`（2026-12-22 確認）。上游最新是 v2.0.37，尚未併入 |
+| 本機原始碼 | `C:\Users\admin\Desktop\EFF-EX-main` ＝ `9b96383` ＋ 2026-12-22 12:50 的修正（未提交、未推送）。衣服疊圖功能已於 12-18 移除，只畫素體 |
 | 換行 | 使用者資料夾由 Windows git checkout，檔案是 **CRLF**。之後寫入檔案請維持 CRLF，避免整檔 diff |
 | 建置／實測 | v1.0 的內容使用者 12-17 已建置並實測過：缺圖問題由使用者放回 4K 圖解決，鋸齒修正已上線 |
-| 進行中 | **配飾掛 Mod 部件**（伊冯玩具）：階段 1＋2 已寫好並通過交叉編譯（12:35，尚未寫入使用者資料夾的版本見時間軸），等使用者建置實測；階段 3 自動對齊未做 |
+| 進行中 | 2026-12-22 12:50 的 6 項修正等使用者建置實測；通過後再併上游 v2.0.37 |
 | 已知限制 | 3D 烘焙接縫（正反面交界、脖子、大腿內側）會斷字或拉出殘影，整理工作延後（見待辦）。身體貼圖解析度上限，見「已知問題」 |
 
 ## 待辦
 
+- [ ] **2026-12-22 的 6 項修正**：等使用者建置實測（步驟見時間軸 12-22 12:50）。
+- [ ] **併上游 v2.0.37**：試合併只有 `eiem_entry_game_bone_animation.h`（3 處）和 `eiem_entry_runtime_shapes.h`（1 處）衝突。等上一項實測通過再做。
 - [ ] **配飾掛 Mod 部件（伊冯玩具）**：
   - [x] 階段 1：`part:<pkg>/<Part>` 來源，蒙皮綁到目標角色自己的骨頭，沿用 Mod 的材質與形態鍵動畫（12:35）。
   - [x] 階段 2：每個角色的位置／旋轉／縮放，寫進每次掛載各自複製的網格綁定姿勢（12:35）。
@@ -41,6 +43,49 @@
   - 合成後釋放快取，省 RAM。
 
 ## 時間軸（新的在上）
+
+### 2026-12-22 12:50 — 修正 09:00 檢查列出的 1～6 項
+
+以 `9b96383` 為底，寫入使用者資料夾，未提交、未推送。**尚未在遊戲裡驗證。**
+
+1. **糊掉的合成結果不再存檔**（`eiem_entry_ex_materials.h`）
+   - 新增 `AwaitStreamedMip`：愛心眼、臉、身體、頭髮合成前都會先要求 mip 0 並等待，最多 5 秒。改用時間計算；原本算次數，多個材質共用一張貼圖時不到 1 秒就用完。
+   - 5 秒後仍是低解析度：先用臨時結果，不寫入磁碟，也不留在 `origBaseCache`（原本會從這裡流進磁碟）。貼圖載完後，下一次套用材質時會重新合成。
+   - `eiem_entry_material_overrides.h`：等待貼圖時會排定重試，且不計入失敗次數。愛心眼原本沒有重試。
+2. **磁碟快取**：新檔 `src/eiem_composite_disk_cache.h`（純 C++，可在主機上測試）
+   - 由低優先權的背景執行緒寫檔。同一張貼圖的參數停止變動 3 秒後才寫，所以拖拉滑桿只會存最後結果。
+   - 總量上限 2 GiB，超過時刪最久沒用到的，直到剩 90%。磁碟剩餘空間不足 1 GiB 時不寫。
+   - 檔名改為 `<雜湊>.v2.bc7`。**啟動時會刪除舊版 `.bc7`**，因為裡面可能有糊的，所以第一次進遊戲會重新合成一次。之後只要合成演算法改了輸出，就要改 `kSuffix`。
+3. **配飾誤隱藏**（`eiem_entry_accessory_parts.h` 的 `AccessoryOwnerGroup`）：掛上後身體 SMR 從未顯示、衣服卻連續顯示 60 幀，就改看衣服。身體只要顯示過一次就一直以身體為準，李芷妍衝刺時的隱藏行為不變。
+4. **自動對齊**：`AccessoryAlignResult` 新增 `fallback`。沒有量到身體特征點、而且使用者已調過數值時，保留原值並顯示「已保留原本的数值」。
+5. **雙胸配飾**：掛載時拿不到身體靜止姿勢，就標記 `bustRestPending`；身體顯示後重算，間隔從 30 幀逐步拉長到 960 幀。
+6. **顯存**：`faceComposites` 改為 512 MiB 上限（約 24 張 4096），`heartComposites` 96 MiB。正在畫面上的不會被淘汰，因此同時顯示太多時可能暫時超過上限。
+
+- 新 log：`[HEART-MIP-WAIT]`、`[BODY-MIP-DEGRADED]`／`[HEART-MIP-DEGRADED]`、`[COMPOSITE-CACHE] removed=`、`[EFF-EX-ACCESSORY-REST]`、`[GLOBAL-ATTACH-AUTOALIGN-KEEP]`。
+- 驗證：8 個 TU 交叉編譯 0 錯誤；沒有新的未解析專案符號，非 COMDAT 重複定義 0；磁碟快取測試通過 ASan／UBSan／TSan；貼圖等待、顯存淘汰、配飾判斷的邏輯測試通過。
+- 實測步驟：
+  1. 建置後進遊戲，切換幾個角色，看愛心眼和臉部是否清晰（剛出現時可能晚 1～5 秒才套用）。
+  2. 拖拉塗鴉或淫紋滑桿幾秒後放開，等 5 秒，`plugin\.eff_composite_cache` 應該只多一到幾個檔案。
+  3. 重開遊戲，確認疊圖仍清晰。
+  4. 配飾：李芷妍衝刺時隱藏、結束後出現；對沒有身體 Mod 的角色按自動對齊，手調值不能變。
+
+### 2026-12-22 09:00 — 檢查最新版 `9b96383`（只檢查，未改程式）
+
+- 範圍：`e6dcc70..9b96383` 中 EFF-EX 自己的改動，以及 v2.0.36 合併。沒有在遊戲裡跑。
+- 正常的部分：8 個 TU 交叉編譯 0 錯誤；v2.0.34～v2.0.36 的合併與上游逐行比對，程式碼沒有漏。
+- **待修（依優先順序）**：
+  1. **低解析度的合成結果會被永久存進 BC7 磁碟快取**（`eiem_entry_ex_materials.h`）。
+     - `CompositeHeartOnBaseMap` 沒有檢查貼圖串流（`loadedMipmapLevel`），臉貼圖還在低解析度時就直接合成，然後 `SaveCompositeDiskCache`。之後每次啟動都會讀到同一張糊的。
+     - 佐證：12-18 的 `eff_log` 有 9 個角色（seraph、jsspsi、zhuangfy、sweetpie、liino、endminf、wulfa、camille、chen）的愛心眼是在 `loadedMip=2`（邊長四分之一）前後合成的。
+     - `CompositeFaceOverlayOnBaseMap` 有等待機制，但重試 25 次（約 5 秒）後會照樣合成並存檔。
+     - 修法：愛心眼補上同樣的等待；降級的合成不寫入磁碟；鍵值 `heart_v1`／`face_v1` 改版號，讓舊快取失效。
+  2. **`.eff_composite_cache` 沒有上限，也沒有清理**。4096 一張 21.25 MiB。面板拖拉滑桿時每 80 ms 提交一次，每個中間值都會合成並同步寫檔（主執行緒、`MOVEFILE_WRITE_THROUGH`）。修法：放開滑桿後才存檔、設總容量上限並刪最舊的、寫檔移到背景執行緒。
+  3. **配飾可能永久隱藏**（`eiem_entry_accessory_parts.h` 的 `ScanOwner`）：只要有名稱含 `body` 的 SMR 就只看它。若 Mod 對身體欄位用 `handling=skip`、整個身體放在 cloth 欄位，配飾就一直不顯示。修法：該組從未顯示過時，改看下一組。
+  4. **自動對齊找不到身體網格時會把手調值歸零並存檔**（`AutoAlignAccessory` 多處回傳 `ok=true, pos=0`）。修法：這種情況保留原值並回報。
+  5. **雙胸配飾在身體尚未顯示時掛載，會用當下姿勢計算且不再更新**（`AnalyzeAccessoryMesh` 只在掛載時跑一次）。修法：身體出現後重算一次。
+  6. `faceComposites` 上限 24→64 張、`heartComposites` 16→128 張，只看張數不看容量。4096 貼圖最壞約 510→1360 MiB，6 GB 顯卡有風險。修法：改用容量上限。
+  7. 小問題：配飾掛載失敗後不重試；沒有骨盆的模型每幀重找骨頭；面板舊錯誤不會清除；monolithic 診斷建置有 60 個以上錯誤（檢查上限 60，實際可能更多；從 `8bd9b82`～`f527e6c` 開始，`build.bat` 不走這條，不影響 DLL）。
+- **上游 v2.0.37**（2026-12-21 21:14）尚未併入：地圖載入加速、每幀 CPU 降低約三成。試合併只有 `eiem_entry_game_bone_animation.h`（3 處）和 `eiem_entry_runtime_shapes.h`（1 處）衝突。
 
 ### 2026-12-20 — 併入上游 v2.0.34 ~ v2.0.36 (`65f2a31`)
 
@@ -392,6 +437,7 @@ EFF-EX 模組與所在編譯單元（分割建置）：
 | 本地 DDS／愛心／發光刺青／疊圖合成／BC7／EFMI 匯出 | `eiem_entry_ex_materials.h`（自己的 `RuntimeMaterials::InstallEx`，**不裝 hook**） | TU6 |
 | 表情工坊 | `eiem_entry_face_studio.h` | TU7 `eff_runtime_animation` |
 | 身材調整、全域骨骼掛件 | `eiem_entry_body_sculpt.h`、`eiem_entry_global_attachments.h` | TU5 `eff_runtime_demand` |
+| 疊圖合成的 BC7 磁碟快取（容量上限、背景寫檔） | `eiem_composite_disk_cache.h`（由 `eiem_entry_ex_materials.h` 使用） | TU6 `eff_runtime_surface` |
 | 配飾 Mod 部件（`part:` 來源的載入、蒙皮、綁定姿勢微調） | `eiem_entry_accessory_parts.h`（介面在 `entry_stage_api.h`） | TU8 `eff_runtime_stage` |
 | 場上角色掃描器 | `eiem_entry_character_scanner.h`（header-only，inline） | TU5／6／7 共用 |
 | Ins 面板頁 | `eiem_control_panel_win32.h` | TU4 |

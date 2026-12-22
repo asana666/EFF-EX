@@ -474,9 +474,10 @@ struct BodyLandmarks {
 
 // Re-synthesize dual-breast bindposes directly from a rest-pose body SMR's bindposes (preferred)
 // or live transforms (fallback only if no readable body mesh is currently active).
+// allowLive=false: rest pose only; leaves basePoses untouched when it is unavailable.
 inline bool SynthesizeDualBreastBindposes(AccessoryInstance& inst,
                                           const BodyLandmarks* lm,
-                                          const AccessoryRigBones* rig) noexcept {
+                                          bool allowLive) noexcept {
   if (inst.bustLSlot < 0 || inst.bustRSlot < 0) return false;
   if (size_t(inst.bustLSlot) >= inst.boundBones.size() || size_t(inst.bustRSlot) >= inst.boundBones.size() ||
       size_t(inst.bustLSlot) >= inst.basePoses.size() || size_t(inst.bustRSlot) >= inst.basePoses.size())
@@ -537,13 +538,14 @@ inline bool SynthesizeDualBreastBindposes(AccessoryInstance& inst,
           }
         }
         inst.adjustApplied = false;
+        inst.bustRestPending = false;
         return true;
       }
     }
   }
+  if (!allowLive) return false;
 
   // Fallback path (only if no readable body mesh is currently visible on mount).
-  (void)rig;
   V3 pL{}, pR{};
   M4 w2lL{}, w2lR{};
   if (ReadWorldPos(inst.boundBones[size_t(inst.bustLSlot)].Get(), pL) &&
@@ -1122,7 +1124,17 @@ inline void AnalyzeAccessoryMesh(AccessoryInstance& inst) noexcept {
 
   // 3. Synthesize target-character bindposes from the active body SMR's rest-pose bindposes (fallback to live only if unavailable).
   const auto lm = ScanTargetBindFrameOnly(inst);
-  SynthesizeDualBreastBindposes(inst, lm.hasMesh ? &lm : nullptr, nullptr);
+  if (!SynthesizeDualBreastBindposes(inst, lm.hasMesh ? &lm : nullptr, false)) {
+    SynthesizeDualBreastBindposes(inst, nullptr, true);
+    inst.bustRestPending = true;  // UpdateAccessory retries once the body is on screen
+  }
+}
+
+inline void RetryDualBreastRestPose(AccessoryInstance& inst) noexcept {
+  const auto lm = ScanTargetBindFrameOnly(inst);
+  if (lm.hasMesh && SynthesizeDualBreastBindposes(inst, &lm, false) && inst.part)
+    Log("[EFF-EX-ACCESSORY-REST] part=%s body=%s tries=%d", inst.part->part.c_str(), lm.bodyMeshName.c_str(),
+        inst.bustRestTries);
 }
 
 inline int DetectZone(const AccessoryInstance& inst) noexcept {
@@ -1201,6 +1213,7 @@ AccessoryAlignResult AutoAlignAccessory(AccessoryInstance& inst,
     if (zone == 2 && inst.bustLSlot >= 0 && inst.bustRSlot >= 0) {
       out.zone = "breast";
       if (!lm.hasMesh || !lm.hasNipples) {
+        out.fallback = true;
         out.note = lm.hasMesh ? "chest apex not detected" : "body mesh unreadable (skeleton fallback)";
         out.ok = true;
         out.pos = {0.f, 0.f, 0.f};
@@ -1209,7 +1222,7 @@ AccessoryAlignResult AutoAlignAccessory(AccessoryInstance& inst,
       }
       // Refresh dual-breast basePoses cleanly from the active body SMR's rest-pose bindposes so any
       // earlier mount-time fallback or outfit change never leaves a stale tilted rotation!
-      AccessoryAlign::SynthesizeDualBreastBindposes(inst, &lm, &rig);
+      AccessoryAlign::SynthesizeDualBreastBindposes(inst, &lm, false);
 
       AccessoryAlign::V3 targetMeshL{}, targetMeshR{};
       if (!AccessoryAlign::RestBodyToAccessoryMesh(inst, lm, inst.bustLSlot, lm.idxBustL, lm.nippleL, targetMeshL) ||
@@ -1275,6 +1288,7 @@ AccessoryAlignResult AutoAlignAccessory(AccessoryInstance& inst,
         out.pos = zUpMesh ? AccessoryAlign::V3{0.f, 0.f, dy} : AccessoryAlign::V3{0.f, dy, 0.f};
         out.scale = {1.f, 1.f, 1.f};
         out.ok = true;
+        out.fallback = true;
         out.note = "skeleton torso-ratio";
         return out;
       }
@@ -1286,6 +1300,7 @@ AccessoryAlignResult AutoAlignAccessory(AccessoryInstance& inst,
           out.pos = zUpMesh ? AccessoryAlign::V3{0.f, 0.f, dy} : AccessoryAlign::V3{0.f, dy, 0.f};
           out.scale = {1.f, 1.f, 1.f};
           out.ok = true;
+          out.fallback = true;
           out.note = "skeleton live-torso-ratio";
           return out;
         }
@@ -1326,6 +1341,7 @@ AccessoryAlignResult AutoAlignAccessory(AccessoryInstance& inst,
       out.pos = {0.f, 0.f, 0.f};
       out.scale = {1.f, 1.f, 1.f};
       out.ok = true;
+      out.fallback = true;
       out.note = "skeleton spine-anchor";
       return out;
     }
@@ -1368,6 +1384,7 @@ AccessoryAlignResult AutoAlignAccessory(AccessoryInstance& inst,
       out.pos = {0.f, 0.f, 0.f};
       out.scale = {1.f, 1.f, 1.f};
       out.ok = true;
+      out.fallback = true;
       out.note = "skeleton neck-anchor";
       return out;
     }
@@ -1394,6 +1411,7 @@ AccessoryAlignResult AutoAlignAccessory(AccessoryInstance& inst,
       out.pos = {0.f, 0.f, 0.f};
       out.scale = {1.f, 1.f, 1.f};
       out.ok = true;
+      out.fallback = true;
       out.note = "skeleton head-default";
       return out;
     }
@@ -1433,6 +1451,7 @@ AccessoryAlignResult AutoAlignAccessory(AccessoryInstance& inst,
     out.pos = {0.f, 0.f, 0.f};
     out.scale = {1.f, 1.f, 1.f};
     out.ok = true;
+    out.fallback = true;
     out.note = "skeleton limb-anchor";
     return out;
   } catch (const std::exception& e) {

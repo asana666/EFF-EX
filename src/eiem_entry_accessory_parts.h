@@ -42,6 +42,26 @@ struct AccessoryPart {
   std::map<std::string, std::string> shapeControls;  // blend-shape channel -> $variable
 };
 
+// Which of the owner's renderers tell whether the body is on screen. Normally the "body" ones; but a Mod may
+// skip the body slot and draw the whole body from an outfit slot, and then they never render at all. Until a
+// body renderer has been seen once, an outfit that keeps rendering without it means the body slot is unused.
+struct AccessoryOwnerGroup {
+  static constexpr int kUnusedAfterFrames = 60;
+  bool bodyActive = false;  // ownerSkins currently holds the "body" renderers
+  bool bodySeen = false;    // a body renderer was rendered since the mount: trust it from now on
+  bool useOutfit = false;   // body slot judged unused
+  int outfitStreak = 0;
+  // Once per frame while bodyActive; true = just switched to the outfit renderers (rescan).
+  bool Step(bool bodyRendered, bool outfitRendered) noexcept {
+    if (bodyRendered) bodySeen = true;
+    if (bodySeen) { outfitStreak = 0; return false; }
+    outfitStreak = outfitRendered ? outfitStreak + 1 : 0;
+    if (outfitStreak < kUnusedAfterFrames) return false;
+    outfitStreak = 0;
+    return useOutfit = true;
+  }
+};
+
 struct AccessoryInstance {
   std::shared_ptr<AccessoryPart> part;
   Ref go, smr, mesh;
@@ -66,6 +86,13 @@ struct AccessoryInstance {
     std::string lastMatName;
   };
   std::vector<OwnerSkin> ownerSkins;
+  std::vector<OwnerSkin> outfitSkins;  // only filled while the body slot has not been seen rendering
+  AccessoryOwnerGroup ownerGroup;
+  // Dual-breast parts mounted before the body Mesh was active use the live (animated) pose for their
+  // bindposes; retried until the rest pose of the real body Mesh is available.
+  bool bustRestPending = false;
+  int bustRestTries = 0;
+  unsigned bustRestNext = 0;
   void* smrRawKey = nullptr;
   int layer = -1;
   int ownerLayerSeen = -1;
@@ -286,6 +313,8 @@ inline std::string ReadObjectNameLower(void* obj) noexcept {
 // Owner render context: track only real body SMRs (never other accessories, LODs, or VFX/weapon SMRs).
 inline void ScanOwner(AccessoryInstance& inst) noexcept {
   inst.ownerSkins.clear();
+  inst.outfitSkins.clear();
+  inst.ownerGroup.bodyActive = false;
   inst.ownerTransform = {};
   void* root = inst.ownerRoot.Get();
   if (!Alive(root)) return;
@@ -296,6 +325,7 @@ inline void ScanOwner(AccessoryInstance& inst) noexcept {
     } catch (...) {}
   }
   std::vector<AccessoryInstance::OwnerSkin> strictBodySkins;
+  std::vector<AccessoryInstance::OwnerSkin> clothSkins;    // "cloth" subset of the primary group
   std::vector<AccessoryInstance::OwnerSkin> primarySkins;
   std::vector<AccessoryInstance::OwnerSkin> fallbackSkins;
   try {
@@ -318,12 +348,28 @@ inline void ScanOwner(AccessoryInstance& inst) noexcept {
         }
       }
       if (IsStrictBodySkinName(goLow) || IsStrictBodySkinName(meshLow)) strictBodySkins.push_back(std::move(skin));
-      else if (IsPrimaryBodySkinName(goLow) || IsPrimaryBodySkinName(meshLow)) primarySkins.push_back(std::move(skin));
+      else if (IsPrimaryBodySkinName(goLow) || IsPrimaryBodySkinName(meshLow)) {
+        if (goLow.find("cloth") != std::string::npos || meshLow.find("cloth") != std::string::npos) clothSkins.push_back(skin);
+        primarySkins.push_back(std::move(skin));
+      }
       else fallbackSkins.push_back(std::move(skin));
     });
   } catch (...) {}
-  inst.ownerSkins = !strictBodySkins.empty() ? std::move(strictBodySkins)
-                    : (!primarySkins.empty() ? std::move(primarySkins) : std::move(fallbackSkins));
+  auto& group = inst.ownerGroup;
+  for (auto& skin : strictBodySkins) {
+    if (group.bodySeen) break;
+    group.bodySeen = IsOwnerSkinRendered(skin);
+  }
+  if (group.bodySeen) group.useOutfit = false;
+  if (!strictBodySkins.empty() && !group.useOutfit) {
+    group.bodyActive = true;
+    inst.ownerSkins = std::move(strictBodySkins);
+    if (!group.bodySeen) inst.outfitSkins = std::move(clothSkins);
+  } else if (group.useOutfit && !clothSkins.empty()) {
+    inst.ownerSkins = std::move(clothSkins);
+  } else {
+    inst.ownerSkins = !primarySkins.empty() ? std::move(primarySkins) : std::move(fallbackSkins);
+  }
 
   int layer = -1;
   uint32_t mask = 0;
@@ -519,6 +565,7 @@ void DestroyAccessory(AccessoryInstance& inst) noexcept {
   inst.smr = {};
   inst.mesh = {};
   inst.ownerSkins.clear();
+  inst.outfitSkins.clear();
   inst.boundBones.clear();
   inst.ownerRoot = {};
   inst.ownerTransform = {};
@@ -533,6 +580,7 @@ bool AccessoryAlive(const AccessoryInstance& inst) noexcept {
 
 namespace AccessoryAlign {
 inline void AnalyzeAccessoryMesh(AccessoryInstance& inst) noexcept;
+inline void RetryDualBreastRestPose(AccessoryInstance& inst) noexcept;
 }  // namespace AccessoryAlign
 
 std::shared_ptr<AccessoryInstance> MountAccessory(const std::shared_ptr<AccessoryPart>& part,
@@ -686,6 +734,11 @@ void UpdateAccessory(AccessoryInstance& inst, const std::array<float, 3>& pos,
                      const std::array<float, 3>& rotDeg, const std::array<float, 3>& scaleIn) noexcept {
   try {
     if (!AccessoryAlive(inst) || !inst.part) return;
+    if (inst.bustRestPending && inst.visibleState == 1 && inst.tick >= inst.bustRestNext) {
+      inst.bustRestNext = inst.tick + (30u << (std::min)(inst.bustRestTries, 5));  // 30 .. 960 frames
+      ++inst.bustRestTries;
+      AccessoryAlign::RetryDualBreastRestPose(inst);
+    }
     // Phase 2: per-character body-space adjustment baked into the cloned Mesh bindposes.
     std::array<float, 3> scale = scaleIn;
     for (auto& c : scale) c = std::isfinite(c) ? std::clamp(c, 0.05f, 20.f) : 1.f;
@@ -773,6 +826,18 @@ void UpdateAccessory(AccessoryInstance& inst, const std::array<float, 3>& pos,
       if (!anyAliveSkin && !inst.ownerSkins.empty()) {
         AccessoryDetail::ScanOwner(inst);
         anyBody = inst.ownerSkins.empty();
+      }
+      if (inst.ownerGroup.bodyActive) {
+        bool outfitRendered = false;
+        if (!anyBody && !inst.ownerGroup.bodySeen) {
+          for (auto& skin : inst.outfitSkins)
+            if (AccessoryDetail::IsOwnerSkinRendered(skin)) { outfitRendered = true; break; }
+        }
+        if (inst.ownerGroup.Step(anyBody, outfitRendered)) {
+          Log("[EFF-EX-ACCESSORY-VIS] part=%s body slot never renders: following the outfit renderers",
+              inst.part->part.c_str());
+          AccessoryDetail::ScanOwner(inst);
+        }
       }
     }
     AccessoryDetail::SetRendered(inst, anyBody);

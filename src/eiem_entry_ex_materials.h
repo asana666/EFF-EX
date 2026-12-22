@@ -13,6 +13,7 @@
 #pragma comment(lib,"windowscodecs.lib")
 #include "eiem_face_overlay_assets.h"
 #include "eiem_dds_mip_builder.h"
+#include "eiem_composite_disk_cache.h"
 #include "eiem_efmi_bridge.h"
 namespace Entry {
 namespace RuntimeMaterials {
@@ -1024,38 +1025,15 @@ inline void CompositeBodyTattooLayer(const std::string& spec, int cw, int ch,
   }
 }
 
-struct CompositeCacheHeader {
-  uint32_t magic = 0x43424645u; // 'EFBC'
-  uint32_t version = 1u;
-  int32_t w = 0, h = 0, mips = 0;
-  uint32_t linear = 0;
-};
-
-inline std::filesystem::path CompositeCacheDir() {
-  static std::filesystem::path dir;
-  static std::once_flag once;
-  std::call_once(once, []() {
-    dir = EiemDdsMipBuilder::Detail::CacheDirectory().parent_path() / L".eff_composite_cache";
-  });
-  return dir;
-}
-
-inline std::string CompositeCacheKeyHex(const std::string& s) {
-  uint64_t h1 = 14695981039346656037ULL;
-  uint64_t h2 = 0x9E3779B97F4A7C15ULL;
-  for (unsigned char c : s) {
-    h1 ^= c;
-    h1 *= 1099511628211ULL;
-    h2 ^= uint64_t(c) + (h2 << 6) + (h2 >> 2);
-    h2 *= 0xBF58476D1CE4E5B9ULL;
-  }
-  h1 ^= h1 >> 30; h1 *= 0xBF58476D1CE4E5B9ULL; h1 ^= h1 >> 27; h1 *= 0x94D049BB133111EBULL; h1 ^= h1 >> 31;
-  h2 ^= h2 >> 30; h2 *= 0x94D049BB133111EBULL; h2 ^= h2 >> 27; h2 *= 0xBF58476D1CE4E5B9ULL; h2 ^= h2 >> 31;
-  char buf[40] = {};
-  std::snprintf(buf, sizeof(buf), "%016llx%016llx",
-                static_cast<unsigned long long>(h1),
-                static_cast<unsigned long long>(h2));
-  return buf;
+// Composite disk cache: eiem_composite_disk_cache.h owns the files, the size limit and the writer thread.
+inline EiemCompositeDiskCache::Cache& CompositeDiskCache() {
+  // Leaked on purpose: the writer thread may still wait on it while the process exits.
+  static auto* cache = new EiemCompositeDiskCache::Cache(
+      EiemDdsMipBuilder::Detail::CacheDirectory().parent_path() / L".eff_composite_cache", {},
+      [](size_t removed, uint64_t total) {
+        Log("[COMPOSITE-CACHE] removed=%zu totalMiB=%llu", removed, static_cast<unsigned long long>(total >> 20));
+      });
+  return *cache;
 }
 
 inline std::string CompositeFileStampPath(const std::filesystem::path& p) noexcept {
@@ -1085,65 +1063,31 @@ inline std::string CompositeFileStampUtf8(const std::string& utf8Path) noexcept 
 inline bool LoadCompositeDiskCache(const std::string& keyStr, int& outW, int& outH, int& outMips,
                                    bool& outLinear, std::vector<unsigned char>& outBc7) noexcept {
   try {
-    const auto path = CompositeCacheDir() / (CompositeCacheKeyHex(keyStr) + ".bc7");
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(path, ec) || ec) return false;
-    const auto fsize = std::filesystem::file_size(path, ec);
-    if (ec || fsize < sizeof(CompositeCacheHeader)) return false;
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
-    CompositeCacheHeader hdr{};
-    if (!in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) return false;
-    if (hdr.magic != 0x43424645u || hdr.version != 1u ||
-        hdr.w < 64 || hdr.w > 8192 || hdr.h < 64 || hdr.h > 8192 ||
-        hdr.mips < 1 || hdr.mips > 12) return false;
-    const size_t expected = EiemDdsTexture::MipBytes(unsigned(hdr.w), unsigned(hdr.h), unsigned(hdr.mips), 25u);
-    if (expected == 0 || uint64_t(fsize) != uint64_t(sizeof(hdr)) + uint64_t(expected)) return false;
-    outBc7.resize(expected);
-    if (!in.read(reinterpret_cast<char*>(outBc7.data()), std::streamsize(expected))) {
-      outBc7.clear();
+    EiemCompositeDiskCache::Image image;
+    if (!CompositeDiskCache().Load(keyStr, image)) return false;
+    if (image.bc7.size() != EiemDdsTexture::MipBytes(unsigned(image.w), unsigned(image.h), unsigned(image.mips), 25u))
       return false;
-    }
-    outW = hdr.w;
-    outH = hdr.h;
-    outMips = hdr.mips;
-    outLinear = (hdr.linear != 0);
+    outW = image.w;
+    outH = image.h;
+    outMips = image.mips;
+    outLinear = image.linear;
+    outBc7 = std::move(image.bc7);
     return true;
-  } catch (...) {
-    outBc7.clear();
-    return false;
-  }
+  } catch (...) { return false; }
 }
 
-inline void SaveCompositeDiskCache(const std::string& keyStr, int w, int h, int mips,
-                                   bool linear, const std::vector<unsigned char>& bc7) noexcept {
+// `slot` names the texture being replaced: while its parameters keep changing (slider drag) only the
+// final result reaches the disk.
+inline void SaveCompositeDiskCache(const std::string& slot, const std::string& keyStr, int w, int h, int mips,
+                                   bool linear, std::vector<unsigned char>&& bc7) noexcept {
   try {
-    if (w < 64 || w > 8192 || h < 64 || h > 8192 || mips < 1 || mips > 12) return;
-    const size_t expected = EiemDdsTexture::MipBytes(unsigned(w), unsigned(h), unsigned(mips), 25u);
-    if (expected == 0 || bc7.size() != expected) return;
-    const auto dir = CompositeCacheDir();
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    if (ec) return;
-    const auto hex = CompositeCacheKeyHex(keyStr);
-    const auto finalPath = dir / (hex + ".bc7");
-    const auto tmpPath = dir / (hex + ".tmp." + std::to_string(GetCurrentProcessId()));
-    CompositeCacheHeader hdr{0x43424645u, 1u, int32_t(w), int32_t(h), int32_t(mips), linear ? 1u : 0u};
-    {
-      std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
-      if (!out) return;
-      out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
-      out.write(reinterpret_cast<const char*>(bc7.data()), std::streamsize(bc7.size()));
-      out.flush();
-      if (!out.good()) {
-        out.close();
-        std::filesystem::remove(tmpPath, ec);
-        return;
-      }
-    }
-    if (!MoveFileExW(tmpPath.c_str(), finalPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-      std::filesystem::remove(tmpPath, ec);
-    }
+    EiemCompositeDiskCache::Image image;
+    image.w = w;
+    image.h = h;
+    image.mips = mips;
+    image.linear = linear;
+    image.bc7 = std::move(bc7);
+    CompositeDiskCache().Save(slot, keyStr, std::move(image));
   } catch (...) {}
 }
 
@@ -1537,7 +1481,7 @@ Ref CreateProceduralGlowTattooTexture(const std::string& spec){
         tex=UploadRawBc7Texture(bc7Data,kCanvas,kCanvas,kMips,neonCore,"EFF_GlowTattoo",2,1);
         if(tex.Get()){
           usedBc7=true;
-          SaveCompositeDiskCache(glowDiskKey,kCanvas,kCanvas,kMips,neonCore,bc7Data);
+          SaveCompositeDiskCache("glow|"+std::to_string(pat)+"|"+customTex+"|"+m3dParam,glowDiskKey,kCanvas,kCanvas,kMips,neonCore,std::move(bc7Data));
         }
       }
     }catch(const std::exception& e){
@@ -1576,8 +1520,13 @@ struct HeartCompositeEntry {
   Ref composited;
   std::string params;
   uint64_t lastUsed = 0;
+  uint64_t lastPass = 0;   // material pass that last bound it (see TrimComposites)
+  size_t bytes = 0;        // GPU bytes of `composited`
+  bool degraded = false;   // baked from a low-resolution streamed mip: replace once mip 0 is loaded
 };
 uint64_t compositeLruTick = 0;
+uint64_t compositePassSerial = 0;     // bumped by every RuntimeMaterialOverrides apply pass
+bool compositeAwaitingMip = false;    // last Composite*() returned null only to wait for texture streaming
 std::unordered_map<void*,HeartCompositeEntry> heartComposites;
 struct FaceCompositeKey {
   void* origTex = nullptr;
@@ -1612,6 +1561,144 @@ void* UnwrapOriginalBaseMap(void* tex) noexcept {
 }
 bool IsCompositedBaseMap(void* tex) noexcept {
   return tex&&compositeToTrueOrig.find(tex)!=compositeToTrueOrig.end();
+}
+
+// ---- Texture streaming ---------------------------------------------------------------------------
+// The game streams character textures, so right after a spawn the _BaseMap often only has a quarter
+// resolution mip in memory. Baking then gives a permanently blurry composite: request mip 0 and wait.
+struct StreamMipApi {
+  void* getStreaming=nullptr;
+  void* getLoadedMip=nullptr;
+  void* setReqMip=nullptr;
+  void* clearReqMip=nullptr;
+};
+inline const StreamMipApi& StreamMips() {
+  static StreamMipApi mips;
+  static bool tried=false;
+  if(!tried){
+    tried=true;
+    size_t ac=0;
+    if(auto asms=il2cpp_domain_get_assemblies(il2cpp_domain_get(),&ac)){
+      if(auto tc=FindClass("UnityEngine","Texture2D",asms,ac)){
+        mips.getStreaming=Exact(tc,"get_streamingMipmaps",{},"System.Boolean",false);
+        mips.getLoadedMip=Exact(tc,"get_loadedMipmapLevel",{},"System.Int32",false);
+        mips.setReqMip=Exact(tc,"set_requestedMipmapLevel",{"System.Int32"},"System.Void",false);
+        mips.clearReqMip=Exact(tc,"ClearRequestedMipmapLevel",{},"System.Void",false);
+      }
+    }
+  }
+  return mips;
+}
+// Loaded mip of a streamed Texture2D; 0 for textures that are not streamed (always complete).
+inline int StreamedLoadedMip(void* tex) noexcept {
+  try{
+    const auto& mips=StreamMips();
+    if(!mips.getStreaming||!mips.getLoadedMip||!api.textureClass||!il2cpp_object_get_class||
+       !RuntimeShapes::Alive(tex)||il2cpp_object_get_class(tex)!=api.textureClass)return 0;
+    if(!Scalar<unsigned char>(mips.getStreaming,tex))return 0;
+    return std::max(0,Scalar<int>(mips.getLoadedMip,tex));
+  }catch(...){return 0;}
+}
+inline void ReleaseStreamedMip(void* tex) noexcept {
+  try{
+    const auto& mips=StreamMips();
+    if(!mips.getStreaming||!mips.clearReqMip||!api.textureClass||!il2cpp_object_get_class||
+       il2cpp_object_get_class(tex)!=api.textureClass)return;
+    if(Scalar<unsigned char>(mips.getStreaming,tex))Call(mips.clearReqMip,tex);
+  }catch(...){}
+}
+enum class MipReadiness { Ready, Waiting, Degraded };
+constexpr uint8_t kHeartMipVariant=0x80;
+struct MipWait { ULONGLONG first=0,last=0; };
+std::unordered_map<FaceCompositeKey,MipWait,FaceCompositeKeyHash> compositeMipWaits;
+// Waits by elapsed time, not by call count: several materials (face, brow, iris, LODs) share one texture
+// and would otherwise use up the attempts within a second.
+inline MipReadiness AwaitStreamedMip(void* origTex,uint8_t variant,int origMax,int canvasMax,const char* tag) noexcept {
+  try{
+    const FaceCompositeKey key{origTex,variant};
+    const int loaded=StreamedLoadedMip(origTex);
+    if(loaded<=0||(origMax>>std::min(loaded,30))>=canvasMax){
+      compositeMipWaits.erase(key);
+      return MipReadiness::Ready;
+    }
+    if(const auto& mips=StreamMips();mips.setReqMip){int req=0;void* ra[]={&req};Call(mips.setReqMip,origTex,ra);}
+    const ULONGLONG now=GetTickCount64();
+    auto& wait=compositeMipWaits[key];
+    const bool started=(wait.first==0||now-wait.last>3000);  // new texture, or the address was reused
+    if(started)wait.first=now;
+    wait.last=now;
+    std::string name;
+    if(started||now-wait.first>=5000){try{name=String(Call(RuntimeShapes::api.name,origTex));}catch(...){}}
+    if(started)Log("[%s-MIP-WAIT] deferring composite for %s(%p) loadedMip=%d -> requested mip 0",tag,name.c_str(),origTex,loaded);
+    if(now-wait.first<5000)return MipReadiness::Waiting;
+    compositeMipWaits.erase(key);
+    Log("[%s-MIP-DEGRADED] %s(%p) still loadedMip=%d after 5 s: temporary composite, not cached",tag,name.c_str(),origTex,loaded);
+    return MipReadiness::Degraded;
+  }catch(...){return MipReadiness::Ready;}
+}
+
+// ---- Composite store -----------------------------------------------------------------------------
+inline bool IsLiveComposite(const HeartCompositeEntry& entry,const std::string& spec) noexcept {
+  return entry.params==spec&&entry.composited.Get()&&RuntimeShapes::Alive(entry.composited.Get())&&
+         !(entry.degraded&&StreamedLoadedMip(entry.origWeak.Get())==0);
+}
+inline void ReleaseComposite(HeartCompositeEntry& entry) noexcept {
+  // Do NOT DestroyImmediate: a live material may still bind it. Clearing DontUnloadUnusedAsset lets
+  // Unity reclaim it once unreferenced.
+  if(entry.composited.Get()&&RuntimeShapes::Alive(entry.composited.Get())&&api.objectHideFlags){
+    try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,entry.composited.Get(),ha);}catch(...){}
+  }
+}
+// Bounds VRAM by bytes. Entries bound during the current or previous material pass are on screen: they
+// are never evicted (that would only rebuild them next pass), so the budget is soft in that case.
+template<class Map>
+inline void TrimComposites(Map& map,size_t incomingBytes,size_t maxBytes,size_t maxCount) noexcept {
+  size_t total=incomingBytes;
+  for(const auto& kv:map)total+=kv.second.bytes;
+  while(total>maxBytes||map.size()>=maxCount){
+    auto victim=map.end();
+    for(auto it=map.begin();it!=map.end();++it){
+      if(it->second.lastPass+1>=compositePassSerial)continue;
+      if(victim==map.end()||it->second.lastUsed<victim->second.lastUsed)victim=it;
+    }
+    if(victim==map.end())break;
+    ReleaseComposite(victim->second);
+    total-=victim->second.bytes;
+    map.erase(victim);
+  }
+}
+constexpr size_t kFaceCompositeBudget=size_t(512)<<20;   // 24 body textures at 4096 BC7
+constexpr size_t kHeartCompositeBudget=size_t(96)<<20;
+template<class Map,class Key>
+inline void* StoreComposite(Map& map,const Key& key,void* origTex,Ref&& tex,const std::string& spec,
+                            size_t bytes,bool degraded,size_t maxBytes,size_t maxCount) {
+  if(api.objectHideFlags){
+    try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,tex.Get(),ha);}catch(...){}
+    // Also pin origTex against UnloadUnusedAssets while it is swapped off the material.
+    if(RuntimeShapes::Alive(origTex)){
+      try{
+        int ohf=api.objectGetHideFlags?Scalar<int>(api.objectGetHideFlags,origTex):0;
+        if((ohf&32)==0){int nhf=ohf|32;void* ha[]={&nhf};Call(api.objectHideFlags,origTex,ha);}
+      }catch(...){}
+    }
+  }
+  if(auto old=map.find(key);old!=map.end()){ReleaseComposite(old->second);map.erase(old);}
+  TrimComposites(map,bytes,maxBytes,maxCount);
+  void* out=tex.Get();
+  compositeToTrueOrig.insert_or_assign(out,Ref::Make(origTex,true));
+  HeartCompositeEntry entry;
+  entry.origWeak=Ref::Make(origTex,true);
+  entry.composited=std::move(tex);
+  entry.params=spec;
+  entry.lastUsed=++compositeLruTick;
+  entry.lastPass=compositePassSerial;
+  entry.bytes=bytes;
+  entry.degraded=degraded;
+  map.insert_or_assign(key,std::move(entry));
+  return out;
+}
+inline size_t CompositeBytes(int w,int h,int mips,bool bc7) noexcept {
+  return bc7?EiemDdsTexture::MipBytes(unsigned(w),unsigned(h),unsigned(mips),25u):size_t(w)*size_t(h)*4u;
 }
 
 bool EnsureCompositeApi() noexcept {
@@ -1659,30 +1746,27 @@ inline bool IsHeartOverlayCached(void* origTex,const std::string& spec) noexcept
   origTex=UnwrapOriginalBaseMap(origTex);
   if(!RuntimeShapes::Alive(origTex))return false;
   auto found=heartComposites.find(origTex);
-  return (found!=heartComposites.end()&&found->second.params==spec&&
-          found->second.origWeak.Get()==origTex&&
-          RuntimeShapes::Alive(found->second.composited.Get()));
+  return found!=heartComposites.end()&&found->second.origWeak.Get()==origTex&&IsLiveComposite(found->second,spec);
 }
 
 // GPU-blits any character's native eye _BaseMap into a temporary RenderTexture, reads back RGBA8 pixels,
 // alpha-blends a plump 3D-shaded anime heart right into the universal (0.50, 0.50) iris UV, and caches the result!
 __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::string& spec) noexcept {
+  compositeAwaitingMip=false;
   try {
   origTex=UnwrapOriginalBaseMap(origTex);
   if(!RuntimeShapes::Alive(origTex)||!EnsureCompositeApi())return nullptr;
   // Prune dead original textures
   for(auto it=heartComposites.begin();it!=heartComposites.end();){
     if(it->second.origWeak.Get()!=it->first||!RuntimeShapes::Alive(it->first)){
-      if(it->second.composited.Get()&&RuntimeShapes::Alive(it->second.composited.Get())&&api.objectHideFlags){
-        try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,it->second.composited.Get(),ha);}catch(...){}
-      }
+      ReleaseComposite(it->second);
       it=heartComposites.erase(it);
     }else ++it;
   }
   auto found=heartComposites.find(origTex);
-  if(found!=heartComposites.end()&&found->second.params==spec&&
-     found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())){
+  if(found!=heartComposites.end()&&IsLiveComposite(found->second,spec)){
     found->second.lastUsed=++compositeLruTick;
+    found->second.lastPass=compositePassSerial;
     return found->second.composited.Get();
   }
   // Parse size / alpha / flip / ox / oy / pat / cr,cg,cb / tex from spec
@@ -1742,30 +1826,8 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
       if(LoadCompositeDiskCache(heartDiskKey,dcW,dcH,dcMips,dcLin,dcBc7)){
         auto cachedTex=UploadRawBc7Texture(dcBc7,dcW,dcH,dcMips,dcLin,"EFF_HeartEyeBaseMap",(dcMips>1)?2:1,1);
         if(cachedTex.Get()){
-          if(api.objectHideFlags){
-            try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,cachedTex.Get(),ha);}catch(...){}
-            if(RuntimeShapes::Alive(origTex)){
-              try{
-                int ohf=api.objectGetHideFlags?Scalar<int>(api.objectGetHideFlags,origTex):0;
-                if((ohf&32)==0){int nhf=ohf|32;void* ha[]={&nhf};Call(api.objectHideFlags,origTex,ha);}
-              }catch(...){}
-            }
-          }
-          if(found!=heartComposites.end()){
-            if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectHideFlags){
-              try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,found->second.composited.Get(),ha);}catch(...){}
-            }
-          }else if(heartComposites.size()>=128){
-            auto oldest=std::min_element(heartComposites.begin(),heartComposites.end(),
-              [](const auto& a,const auto& b){return a.second.lastUsed<b.second.lastUsed;});
-            if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectHideFlags){
-              try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,oldest->second.composited.Get(),ha);}catch(...){}
-            }
-            heartComposites.erase(oldest);
-          }
-          void* outPtr=cachedTex.Get();
-          compositeToTrueOrig.insert_or_assign(outPtr,Ref::Make(origTex,true));
-          heartComposites.insert_or_assign(origTex,HeartCompositeEntry{Ref::Make(origTex,true),std::move(cachedTex),spec,++compositeLruTick});
+          void* outPtr=StoreComposite(heartComposites,origTex,origTex,std::move(cachedTex),spec,
+                                      CompositeBytes(dcW,dcH,dcMips,true),false,kHeartCompositeBudget,128);
           Log("[HEART-BASEMAP-COMPOSITE] orig=%p out=%p %dx%d cache=disk bc7=1",origTex,outPtr,dcW,dcH);
           return outPtr;
         }
@@ -1778,6 +1840,9 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
       cw=std::clamp(int(std::lround(float(origW)*up)),128,1024);
       ch=std::clamp(int(std::lround(float(origH)*up)),128,1024);
     }
+    // The iris samples the face _BaseMap: never bake it while only a low-resolution mip is loaded.
+    const auto mipState=AwaitStreamedMip(origTex,kHeartMipVariant,std::max(origW,origH),std::max(cw,ch),"HEART");
+    if(mipState==MipReadiness::Waiting){compositeAwaitingMip=true;return nullptr;}
 
     int depth=0,rtFmt=0,rtRw=2; // ARGB32=0, sRGB=2
     if(compositeApi.rtGetTemp5){
@@ -1794,6 +1859,7 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
 
     void* blitArgs[]={origTex,rt};
     Call(compositeApi.gfxBlit,nullptr,blitArgs);
+    if(mipState==MipReadiness::Ready)ReleaseStreamedMip(origTex);
 
     prevRt=Call(compositeApi.rtGetActive,nullptr);
     void* setRtArgs[]={rt};
@@ -2162,8 +2228,9 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
     bool usedBc7=false;
     std::vector<unsigned char> encodedBc7;
     auto outTex=CreateBc7OrRgbaTexture(rgba.data(),cw,ch,kBaseMips,false,"EFF_HeartEyeBaseMap",(kBaseMips>1)?2:1,1,&usedBc7,&encodedBc7);
-    if(usedBc7&&!encodedBc7.empty()&&!origTexName.empty()){
-      SaveCompositeDiskCache(heartDiskKey,cw,ch,kBaseMips,false,encodedBc7);
+    if(usedBc7&&!encodedBc7.empty()&&!origTexName.empty()&&mipState==MipReadiness::Ready){
+      SaveCompositeDiskCache("heart|"+origTexName+"|"+std::to_string(origW)+"x"+std::to_string(origH),
+                             heartDiskKey,cw,ch,kBaseMips,false,std::move(encodedBc7));
     }
     if(outTex.Get()){
       if(tex.Get()&&api.objectDestroy){try{void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}}
@@ -2185,32 +2252,9 @@ __declspec(noinline) void* CompositeHeartOnBaseMap(void* origTex,const std::stri
       Call(api.textureApply,tex.Get(),applyArgs);
     }
 
-    if(api.objectHideFlags){
-      try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,tex.Get(),ha);}catch(...){}
-      if(RuntimeShapes::Alive(origTex)){
-        try{
-          int ohf=api.objectGetHideFlags?Scalar<int>(api.objectGetHideFlags,origTex):0;
-          if((ohf&32)==0){int nhf=ohf|32;void* ha[]={&nhf};Call(api.objectHideFlags,origTex,ha);}
-        }catch(...){}
-      }
-    }
-
-    // Replace previous cached composite for this origTex if parameters changed
-    if(found!=heartComposites.end()){
-      if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectHideFlags){
-        try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,found->second.composited.Get(),ha);}catch(...){}
-      }
-    }else if(heartComposites.size()>=128){
-      auto oldest=std::min_element(heartComposites.begin(),heartComposites.end(),
-        [](const auto& a,const auto& b){return a.second.lastUsed<b.second.lastUsed;});
-      if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectHideFlags){
-        try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,oldest->second.composited.Get(),ha);}catch(...){}
-      }
-      heartComposites.erase(oldest);
-    }
-    void* outPtr=tex.Get();
-    compositeToTrueOrig.insert_or_assign(outPtr,Ref::Make(origTex,true));
-    heartComposites.insert_or_assign(origTex,HeartCompositeEntry{Ref::Make(origTex,true),std::move(tex),spec,++compositeLruTick});
+    void* outPtr=StoreComposite(heartComposites,origTex,origTex,std::move(tex),spec,
+                                CompositeBytes(cw,ch,kBaseMips,usedBc7),mipState==MipReadiness::Degraded,
+                                kHeartCompositeBudget,128);
     Log("[HEART-BASEMAP-COMPOSITE] orig=%p out=%p %dx%d scale=%.2f alpha=%.2f flip=%d bc7=%d",
         origTex,outPtr,cw,ch,heartScale,alphaMul,int(flipY),int(usedBc7));
     return outPtr;
@@ -2539,22 +2583,17 @@ inline bool IsFaceOverlayCached(void* origTex,const std::string& spec) noexcept 
   origTex=UnwrapOriginalBaseMap(origTex);
   if(!RuntimeShapes::Alive(origTex))return false;
   auto found=faceComposites.find(MakeFaceCompositeKey(origTex,spec));
-  return (found!=faceComposites.end()&&found->second.params==spec&&
-          found->second.origWeak.Get()==origTex&&
-          RuntimeShapes::Alive(found->second.composited.Get()));
+  return found!=faceComposites.end()&&found->second.origWeak.Get()==origTex&&IsLiveComposite(found->second,spec);
 }
 
 __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std::string& spec) noexcept {
+  compositeAwaitingMip=false;
   try {
   origTex=UnwrapOriginalBaseMap(origTex);
   if(!RuntimeShapes::Alive(origTex)||!EnsureCompositeApi())return nullptr;
   for(auto it=faceComposites.begin();it!=faceComposites.end();){
     if(it->second.origWeak.Get()!=it->first.origTex||!RuntimeShapes::Alive(it->first.origTex)){
-      // Do NOT DestroyImmediate: a live material may still bind composited after map switch!
-      // Clear DontUnloadUnusedAsset so Unity reclaims it automatically once unreferenced.
-      if(it->second.composited.Get()&&RuntimeShapes::Alive(it->second.composited.Get())&&api.objectHideFlags){
-        try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,it->second.composited.Get(),ha);}catch(...){}
-      }
+      ReleaseComposite(it->second);
       it=faceComposites.erase(it);
     }else ++it;
   }
@@ -2564,9 +2603,9 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
   const bool needBridgeEarly=false; // Direction B: never bypass faceComposites cache
   const FaceCompositeKey fkey=MakeFaceCompositeKey(origTex,spec);
   auto found=faceComposites.find(fkey);
-  if(!needBridgeEarly&&found!=faceComposites.end()&&found->second.params==spec&&
-     found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())){
+  if(!needBridgeEarly&&found!=faceComposites.end()&&IsLiveComposite(found->second,spec)){
     found->second.lastUsed=++compositeLruTick;
+    found->second.lastPass=compositePassSerial;
     return found->second.composited.Get();
   }
   auto parseParam=[&](const char* key,float fallback){
@@ -2641,30 +2680,8 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     if(LoadCompositeDiskCache(faceDiskKey,dcW,dcH,dcMips,dcLin,dcBc7)){
       auto cachedTex=UploadRawBc7Texture(dcBc7,dcW,dcH,dcMips,dcLin,"EFF_FaceOverlayBaseMap",(dcMips>1)?2:1,1);
       if(cachedTex.Get()){
-        if(api.objectHideFlags){
-          try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,cachedTex.Get(),ha);}catch(...){}
-          if(RuntimeShapes::Alive(origTex)){
-            try{
-              int ohf=api.objectGetHideFlags?Scalar<int>(api.objectGetHideFlags,origTex):0;
-              if((ohf&32)==0){int nhf=ohf|32;void* ha[]={&nhf};Call(api.objectHideFlags,origTex,ha);}
-            }catch(...){}
-          }
-        }
-        if(found!=faceComposites.end()){
-          if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectHideFlags){
-            try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,found->second.composited.Get(),ha);}catch(...){}
-          }
-        }else if(faceComposites.size()>=64){
-          auto oldest=std::min_element(faceComposites.begin(),faceComposites.end(),
-            [](const auto& a,const auto& b){return a.second.lastUsed<b.second.lastUsed;});
-          if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectHideFlags){
-            try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,oldest->second.composited.Get(),ha);}catch(...){}
-          }
-          faceComposites.erase(oldest);
-        }
-        void* outPtr=cachedTex.Get();
-        compositeToTrueOrig.insert_or_assign(outPtr,Ref::Make(origTex,true));
-        faceComposites.insert_or_assign(fkey,HeartCompositeEntry{Ref::Make(origTex,true),std::move(cachedTex),spec,++compositeLruTick});
+        void* outPtr=StoreComposite(faceComposites,fkey,origTex,std::move(cachedTex),spec,
+                                    CompositeBytes(dcW,dcH,dcMips,true),false,kFaceCompositeBudget,64);
         Log("[FACE-BASEMAP-COMPOSITE] orig=%p(%dx%d) out=%p %dx%d cache=disk bc7=1",
             origTex,origWEarly,origHEarly,outPtr,dcW,dcH);
         return outPtr;
@@ -3076,58 +3093,14 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
     const size_t expectedBytes=size_t(cw)*size_t(ch)*4;
     std::vector<unsigned char> rgba;
     Ref tex;
+    auto mipState=MipReadiness::Ready;  // origBaseCache only ever holds full-resolution pixels
     auto cIt=origBaseCache.find(origTex);
     if(cIt!=origBaseCache.end()&&cIt->second.w==cw&&cIt->second.h==ch&&cIt->second.rgba.size()==expectedBytes){
       cIt->second.lastUsed=++origBaseLruTick;
       rgba=cIt->second.rgba;
     }else{
-      // Guard against Unity Texture Streaming: if origTex is currently degraded to a low-res
-      // streamed mipmap (loadedMipmapLevel > 1), request mip 0 and defer baking instead of
-      // permanently baking blurry 8x8/16x16 mip texels into faceComposites.
-      struct StreamMipApi {
-        bool tried=false;
-        void* getStreaming=nullptr;
-        void* getLoadedMip=nullptr;
-        void* setReqMip=nullptr;
-        void* clearReqMip=nullptr;
-      };
-      static StreamMipApi smApi;
-      if(!smApi.tried){
-        smApi.tried=true;
-        size_t ac=0;
-        if(auto asms=il2cpp_domain_get_assemblies(il2cpp_domain_get(),&ac)){
-          if(auto tc=FindClass("UnityEngine","Texture2D",asms,ac)){
-            smApi.getStreaming=Exact(tc,"get_streamingMipmaps",{},"System.Boolean",false);
-            smApi.getLoadedMip=Exact(tc,"get_loadedMipmapLevel",{},"System.Int32",false);
-            smApi.setReqMip=Exact(tc,"set_requestedMipmapLevel",{"System.Int32"},"System.Void",false);
-            smApi.clearReqMip=Exact(tc,"ClearRequestedMipmapLevel",{},"System.Void",false);
-          }
-        }
-      }
-      bool requestedFullMip=false;
-      if(smApi.getStreaming&&smApi.getLoadedMip&&api.textureClass&&il2cpp_object_get_class&&il2cpp_object_get_class(origTex)==api.textureClass){
-        try{
-          if(Scalar<unsigned char>(smApi.getStreaming,origTex)){
-            const int loadedMip=Scalar<int>(smApi.getLoadedMip,origTex);
-            static std::unordered_map<void*,unsigned> mipWaitRetries;
-            if(loadedMip>0){
-              if(smApi.setReqMip){int req=0;void* ra[]={&req};Call(smApi.setReqMip,origTex,ra);}
-              auto& retries=mipWaitRetries[origTex];
-              if(retries<25){
-                if(retries==0){
-                  std::string tn;
-                  try{tn=String(Call(RuntimeShapes::api.name,origTex));}catch(...){}
-                  Log("[BODY-MIP-WAIT] deferring composite for %s(%p) loadedMip=%d -> requested mip 0",tn.c_str(),origTex,loadedMip);
-                }
-                ++retries;
-                return nullptr;
-              }
-            }
-            mipWaitRetries.erase(origTex);
-            requestedFullMip=true;
-          }
-        }catch(...){}
-      }
+      mipState=AwaitStreamedMip(origTex,fkey.variant,std::max(origWEarly,origHEarly),std::max(cw,ch),"BODY");
+      if(mipState==MipReadiness::Waiting){compositeAwaitingMip=true;return nullptr;}
       int depth=0,rtFmt=0,rtRw=isBodyWetSpec?1:2;
       if(compositeApi.rtGetTemp5){
         void* a[]={&cw,&ch,&depth,&rtFmt,&rtRw};
@@ -3143,7 +3116,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
 
       void* blitArgs[]={origTex,rt};
       Call(compositeApi.gfxBlit,nullptr,blitArgs);
-      if(requestedFullMip&&smApi.clearReqMip){try{Call(smApi.clearReqMip,origTex);}catch(...){}}
+      if(mipState==MipReadiness::Ready)ReleaseStreamedMip(origTex);
 
       prevRt=Call(compositeApi.rtGetActive,nullptr);
       void* setRtArgs[]={rt};
@@ -3220,6 +3193,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
           return nullptr;
         }
       }
+      if(mipState==MipReadiness::Ready){
       constexpr size_t kOrigBaseBudgetBytes=256ull*1024ull*1024ull;
       auto cachedBytes=[&](){
         size_t total=0;
@@ -3232,6 +3206,7 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
         origBaseCache.erase(oldest);
       }
       origBaseCache[origTex]={Ref::Make(origTex,true),cw,ch,rgba,{},0,false,++origBaseLruTick};
+      }
     }
 
     const bool isHairSpec=(spec.find("procedural:hair_basemap")==0);
@@ -3467,8 +3442,9 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
       outTex=CreateBc7OrRgbaTexture(rgba.data(),cw,ch,kBaseMips,isBodyWetSpec,
                                     "EFF_FaceOverlayBaseMap",(kBaseMips>1)?2:1,1,&usedBc7,&savedBc7);
     }
-    if(usedBc7&&!savedBc7.empty()&&!origTexName.empty()){
-      SaveCompositeDiskCache(faceDiskKey,cw,ch,kBaseMips,isBodyWetSpec,savedBc7);
+    if(usedBc7&&!savedBc7.empty()&&!origTexName.empty()&&mipState==MipReadiness::Ready){
+      SaveCompositeDiskCache("face|"+origTexName+"|"+std::to_string(origWEarly)+"x"+std::to_string(origHEarly)+"|"+std::to_string(int(fkey.variant)),
+                             faceDiskKey,cw,ch,kBaseMips,isBodyWetSpec,std::move(savedBc7));
     }
     if(outTex.Get()){
       if(tex.Get()&&api.objectDestroy){try{void* d[]={tex.Get()};Call(api.objectDestroy,nullptr,d);}catch(...){}}
@@ -3489,32 +3465,9 @@ __declspec(noinline) void* CompositeFaceOverlayOnBaseMap(void* origTex,const std
       void* applyArgs[]={&recalc,&discardCpu};
       Call(api.textureApply,tex.Get(),applyArgs);
     }
-    if(api.objectHideFlags){
-      try{int hf=32;void* ha[]={&hf};Call(api.objectHideFlags,tex.Get(),ha);}catch(...){}
-      // Also pin origTex against UnloadUnusedAssets while we temporarily swap it off the material
-      if(RuntimeShapes::Alive(origTex)){
-        try{
-          int ohf=api.objectGetHideFlags?Scalar<int>(api.objectGetHideFlags,origTex):0;
-          if((ohf&32)==0){int nhf=ohf|32;void* ha[]={&nhf};Call(api.objectHideFlags,origTex,ha);}
-        }catch(...){}
-      }
-    }
-
-    if(found!=faceComposites.end()){
-      if(found->second.composited.Get()&&RuntimeShapes::Alive(found->second.composited.Get())&&api.objectHideFlags){
-        try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,found->second.composited.Get(),ha);}catch(...){}
-      }
-    }else if(faceComposites.size()>=64){
-      auto oldest=std::min_element(faceComposites.begin(),faceComposites.end(),
-        [](const auto& a,const auto& b){return a.second.lastUsed<b.second.lastUsed;});
-      if(oldest->second.composited.Get()&&RuntimeShapes::Alive(oldest->second.composited.Get())&&api.objectHideFlags){
-        try{int hf=0;void* ha[]={&hf};Call(api.objectHideFlags,oldest->second.composited.Get(),ha);}catch(...){}
-      }
-      faceComposites.erase(oldest);
-    }
-    void* outPtr=tex.Get();
-    compositeToTrueOrig.insert_or_assign(outPtr,Ref::Make(origTex,true));
-    faceComposites.insert_or_assign(fkey,HeartCompositeEntry{Ref::Make(origTex,true),std::move(tex),spec,++compositeLruTick});
+    void* outPtr=StoreComposite(faceComposites,fkey,origTex,std::move(tex),spec,
+                                CompositeBytes(cw,ch,kBaseMips,usedBc7),mipState==MipReadiness::Degraded,
+                                kFaceCompositeBudget,64);
     Log("[FACE-BASEMAP-COMPOSITE] orig=%p(%dx%d) out=%p %dx%d layers=%zu graf=%d milk=%d hmilk=%d bgraf=%d bmilk=%d bake3d=%d scale=%.2f alpha=%.2f bc7=%d",
         origTex,origW,origH,outPtr,cw,ch,layers.size(),int(useGraf),int(useMilk),int(useHairMilk),int(useBodyGraf),int(useBodyMilk),bakedMaxDim,scale,alphaMul,int(usedBc7));
     return outPtr;

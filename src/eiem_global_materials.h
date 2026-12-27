@@ -257,10 +257,34 @@ struct Profile {
   }
 };
 
+struct WeatherConfig {
+  bool weatherOverride = false;   // $weather_override
+  float rainIntensity = 1.0f;     // [0, 1] $rain_intensity
+  float wetnessIntensity = 0.80f; // [0, 1] $wetness_intensity
+  float snowIntensity = 0.0f;     // [0, 1] $snow_intensity
+  bool bodyWaterStreaks = true;   // $body_water_streaks
+  int bodyStreakLevel = 1;        // 0=natural, 1=clear(default), 2=strong ($body_streak_level)
+  bool includeEnemies = false;    // $include_enemies
+  bool dissolveEnabled = true;    // $dissolve_enabled
+
+  bool operator==(const WeatherConfig& o) const {
+    return weatherOverride == o.weatherOverride &&
+           std::fabs(rainIntensity - o.rainIntensity) < 1e-4f &&
+           std::fabs(wetnessIntensity - o.wetnessIntensity) < 1e-4f &&
+           std::fabs(snowIntensity - o.snowIntensity) < 1e-4f &&
+           bodyWaterStreaks == o.bodyWaterStreaks &&
+           bodyStreakLevel == o.bodyStreakLevel &&
+           includeEnemies == o.includeEnemies &&
+           dissolveEnabled == o.dissolveEnabled;
+  }
+  bool operator!=(const WeatherConfig& o) const { return !(*this == o); }
+};
+
 struct Config {
   bool masterEnabled = true;
   Profile global;
   std::map<std::string, Profile> perChar;
+  WeatherConfig weather;
 };
 
 inline std::string LowerAscii(std::string s) {
@@ -995,7 +1019,7 @@ inline Config LoadConfigFile(const std::filesystem::path& path) {
       curProf = nullptr;
       curCustom = nullptr;
       sub.clear();
-      if (section == "Global") continue;
+      if (section == "Global" || section == "Weather") continue;
       if (section.rfind("Char.", 0) == 0) {
         auto dot2 = section.find('.', 5);
         if (dot2 != section.npos && dot2 > 5) {
@@ -1023,6 +1047,16 @@ inline Config LoadConfigFile(const std::filesystem::path& path) {
     const auto val = TrimLine(line.substr(eq + 1));
     if (section == "Global") {
       if (key == "enabled") cfg.masterEnabled = ParseBool(val, cfg.masterEnabled);
+    } else if (section == "Weather") {
+      auto& w = cfg.weather;
+      if (key == "weather_override") w.weatherOverride = ParseBool(val, w.weatherOverride);
+      else if (key == "rain_intensity") w.rainIntensity = std::clamp(ParseFloat(val, w.rainIntensity), 0.f, 1.f);
+      else if (key == "wetness_intensity") w.wetnessIntensity = std::clamp(ParseFloat(val, w.wetnessIntensity), 0.f, 1.f);
+      else if (key == "snow_intensity") w.snowIntensity = std::clamp(ParseFloat(val, w.snowIntensity), 0.f, 1.f);
+      else if (key == "body_water_streaks") w.bodyWaterStreaks = ParseBool(val, w.bodyWaterStreaks);
+      else if (key == "body_streak_level") w.bodyStreakLevel = std::clamp(int(std::lround(ParseFloat(val, float(w.bodyStreakLevel)))), 0, 2);
+      else if (key == "include_enemies") w.includeEnemies = ParseBool(val, w.includeEnemies);
+      else if (key == "dissolve_enabled") w.dissolveEnabled = ParseBool(val, w.dissolveEnabled);
     } else if (curProf) {
       ParseProfileField(*curProf, sub, curCustom, key, val);
     }
@@ -1156,6 +1190,15 @@ inline bool SaveConfigFile(const std::filesystem::path& path, const Config& cfg)
   ss << std::fixed << std::setprecision(4);
   ss << "[Global]\n";
   ss << "enabled=" << (cfg.masterEnabled ? "true" : "false") << "\n\n";
+  ss << "[Weather]\n";
+  ss << "weather_override=" << (cfg.weather.weatherOverride ? "true" : "false") << "\n";
+  ss << "rain_intensity=" << std::clamp(cfg.weather.rainIntensity, 0.f, 1.f) << "\n";
+  ss << "wetness_intensity=" << std::clamp(cfg.weather.wetnessIntensity, 0.f, 1.f) << "\n";
+  ss << "snow_intensity=" << std::clamp(cfg.weather.snowIntensity, 0.f, 1.f) << "\n";
+  ss << "body_water_streaks=" << (cfg.weather.bodyWaterStreaks ? "true" : "false") << "\n";
+  ss << "body_streak_level=" << std::clamp(cfg.weather.bodyStreakLevel, 0, 2) << "\n";
+  ss << "include_enemies=" << (cfg.weather.includeEnemies ? "true" : "false") << "\n";
+  ss << "dissolve_enabled=" << (cfg.weather.dissolveEnabled ? "true" : "false") << "\n\n";
   WriteProfileIni(ss, "", cfg.global);
   for (const auto& [charId, prof] : cfg.perChar) {
     if (charId.empty() || !prof.HasAnyActive() && prof.custom.empty()) continue;

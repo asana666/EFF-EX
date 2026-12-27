@@ -1412,12 +1412,547 @@ void ResolveGlobalStageTemplates(std::vector<Package>& packages) {
     }
   }
 }
+inline constexpr const char* kBuiltInPhysicsPkgId="__EFF_EX_BuiltIn_Physics";
+inline constexpr const char* kBuiltInWeatherPkgId="__EFF_EX_BuiltIn_Weather";
+
+inline bool IsBuiltInSupersededExternalId(const std::string& declaredId) noexcept {
+  return declaredId=="EFF_Secondary_Physics" ||
+         declaredId=="EFF_Material_Control" ||
+         declaredId=="GluteBouncePanel";
+}
+
+inline Package BuildBuiltInLogicPackage(const char* id,const char* iniText) {
+  const auto len=std::strlen(iniText);
+  Bytes bytes(reinterpret_cast<const unsigned char*>(iniText),
+              reinterpret_cast<const unsigned char*>(iniText)+len);
+  auto sections=EiemDirectory::ParseIni(bytes);
+  Package p;
+  p.id=id;
+  p.functional=true;
+  p.keySwitchEnabled=false;
+  p.iniHash=EiemDirectory::Sha(bytes.data(),bytes.size());
+  std::set<std::string> ignoredPersist;
+  auto program=EiemControlProgram::Declare(sections,p.defaults,ignoredPersist);
+  EiemControlProgram::Compile(*program,sections,p.defaults,{});
+  for(const auto& row:program->parameters){
+    const auto& d=row.second;
+    if(!d.id.empty())p.controls.emplace(row.first,Control{d.label,d.minimum,d.maximum});
+  }
+  p.program=std::move(program);
+  return p;
+}
+
+inline const Package& BuiltInPhysicsPackage() {
+  static const Package pkg=BuildBuiltInLogicPackage(kBuiltInPhysicsPkgId,R"EFFINI(
+[Mod]
+format=3
+id=__EFF_EX_BuiltIn_Physics
+type=logic
+controls=ini
+script_version=3
+
+[ParameterEnabled]
+variable=$motion_enabled
+type=bool
+default=true
+persist=false
+public=false
+
+[ParameterBlend]
+variable=$cloth_blend
+default=0.82
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterWorldInertia]
+variable=$cloth_world_inertia
+default=0
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterPreviewWorldInertia]
+variable=$cloth_preview_world_inertia
+default=0.40
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterLocalInertia]
+variable=$cloth_local_inertia
+default=0.90
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterWorldInertiaSmoothing]
+variable=$cloth_world_inertia_smoothing
+default=0.72
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterDamping]
+variable=$cloth_damping
+default=0.18
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterRestoration]
+variable=$cloth_restoration
+default=0.24
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterAngleLimit]
+variable=$cloth_max_angle
+default=12
+min=0
+max=180
+persist=false
+public=false
+
+[ParameterChestMaxDistance]
+variable=$cloth_max_distance
+default=5.0
+min=0.01
+max=5.0
+persist=false
+public=false
+
+[ParameterChestPreviewMaxDistance]
+variable=$cloth_preview_max_distance
+default=5.0
+min=0.01
+max=5.0
+persist=false
+public=false
+
+[ParameterChestGravity]
+variable=$cloth_gravity
+default=0
+min=0
+max=10
+persist=false
+public=false
+
+[ParameterGluteEnabled]
+variable=$glute_enabled
+type=bool
+default=true
+persist=false
+public=false
+
+[ParameterGluteBlend]
+variable=$glute_blend
+default=1.0
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterGluteGravity]
+variable=$glute_gravity
+default=1.0
+min=0
+max=10
+persist=false
+public=false
+
+[ParameterGluteWorldInertia]
+variable=$glute_world_inertia
+default=0.95
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterGlutePreviewInertia]
+variable=$glute_preview_world_inertia
+default=0.85
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterGluteLocalInertia]
+variable=$glute_local_inertia
+default=1.0
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterGluteInertiaSmoothing]
+variable=$glute_world_inertia_smoothing
+default=0.25
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterGluteDamping]
+variable=$glute_damping
+default=0.03
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterGluteRestoration]
+variable=$glute_restoration
+default=0.04
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterGluteAngleLimit]
+variable=$glute_max_angle
+default=90
+min=0
+max=180
+persist=false
+public=false
+
+[ParameterGlutePoseRatio]
+variable=$glute_pose_ratio
+default=0.75
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterGluteMaxDistance]
+variable=$glute_max_distance
+default=5.0
+min=0.01
+max=5.0
+persist=false
+public=false
+
+[ParameterGlutePreviewMaxDistance]
+variable=$glute_preview_max_distance
+default=5.0
+min=0.01
+max=5.0
+persist=false
+public=false
+
+[RuleSecondaryPhysics]
+scope=global
+target=game.character.bones
+match=
+    **/Bip001_Spine2/xiong_L_0_skin_jnt,
+    **/Bip001_Spine2/xiong_R_0_skin_jnt,
+    **/Bip001_Spine2/xiong_L_0_skin_jnt/xiong_L_1_skin_jnt,
+    **/Bip001_Spine2/xiong_R_0_skin_jnt/xiong_R_1_skin_jnt,
+    **/Bip001_Spine2/L_breast_01_jnt,
+    **/Bip001_Spine2/R_breast_01_jnt,
+    **/Bip001_Spine2/L_breast_01_jnt/L_breast_02_jnt,
+    **/Bip001_Spine2/R_breast_01_jnt/R_breast_02_jnt,
+    **/Bip001_Spine2/breast_L_01_jnt,
+    **/Bip001_Spine2/breast_R_01_jnt,
+    **/Bip001_Spine2/breast_L_01_jnt/breast_L_02_jnt,
+    **/Bip001_Spine2/breast_R_01_jnt/breast_R_02_jnt,
+    **/Bip001_Spine2/breast_base_L_a_01_jnt,
+    **/Bip001_Spine2/breast_base_R_a_01_jnt,
+    **/Bip001_Spine2/breast_base_L_a_01_jnt/breast_base_L_a_02_jnt,
+    **/Bip001_Spine2/breast_base_R_a_01_jnt/breast_base_R_a_02_jnt,
+    **/Bip001_Spine2/breast_base_L_a_01_jnt_ctrl,
+    **/Bip001_Spine2/breast_base_R_a_01_jnt_ctrl,
+    **/Bip001_Spine2/breast_L_base_a_01_jnt,
+    **/Bip001_Spine2/breast_R_base_a_01_jnt,
+    **/Bip001_Spine2/breast_L_base_a_01_jnt/breast_L_base_a_02_jnt,
+    **/Bip001_Spine2/breast_R_base_a_01_jnt/breast_R_base_a_02_jnt,
+    **/Bip001_Spine2/Breast_L,
+    **/Bip001_Spine2/Breast_R,
+    **/Bip001_Spine2/L_Breast,
+    **/Bip001_Spine2/R_Breast,
+    **/Bip001_Spine2/chest_L,
+    **/Bip001_Spine2/chest_R,
+    **/Bip001_Spine2/Boob_L,
+    **/Bip001_Spine2/Boob_R
+when=$motion_enabled
+do=simulate ClothProfileSecondary $cloth_blend
+
+[ClothProfileSecondary]
+gravity=$cloth_gravity
+damping=$cloth_damping
+animation_pose_ratio=1
+world_inertia=$cloth_world_inertia
+preview_world_inertia=$cloth_preview_world_inertia
+local_inertia=$cloth_local_inertia
+world_inertia_smoothing=$cloth_world_inertia_smoothing
+angle_restoration=$cloth_restoration
+angle_limit=$cloth_max_angle
+angle_limit_stiffness=0.55
+max_distance=$cloth_max_distance
+preview_max_distance=$cloth_preview_max_distance
+
+[RuleGlutePhysics]
+scope=global
+target=game.character.bones
+match=
+    **/Bip001_L_Thigh/Bip001_L_Thigh_ty_minus,
+    **/Bip001_L_Thigh/Bip_L_Thigh_ty_minus,
+    **/Bip001_LThighTwist/Bip001_L_Thigh_ty_minus,
+    **/Bip001_LThighTwist/Bip_L_Thigh_ty_minus,
+    **/Bip001_L_Thigh/Bip001_L_Thigh_corrective_ty_minus,
+    **/Bip001_LThighTwist/corrective_Hip_L_ty_minus,
+    **/Bip001_R_Thigh/Bip001_R_Thigh_ty_minus,
+    **/Bip001_R_Thigh/Bip_R_Thigh_ty_minus,
+    **/Bip001_RThighTwist/Bip001_R_Thigh_ty_minus,
+    **/Bip001_RThighTwist/Bip_R_Thigh_ty_minus,
+    **/Bip001_R_Thigh/Bip001_R_Thigh_corrective_ty_minus,
+    **/Bip001_RThighTwist/corrective_Hip_R_ty_minus
+when=$glute_enabled
+do=simulate ClothProfileGlute $glute_blend
+priority=1
+
+[ClothProfileGlute]
+gravity=$glute_gravity
+damping=$glute_damping
+animation_pose_ratio=$glute_pose_ratio
+world_inertia=$glute_world_inertia
+preview_world_inertia=$glute_preview_world_inertia
+local_inertia=$glute_local_inertia
+world_inertia_smoothing=$glute_world_inertia_smoothing
+angle_restoration=$glute_restoration
+angle_limit=$glute_max_angle
+angle_limit_stiffness=0.10
+max_distance=$glute_max_distance
+preview_max_distance=$glute_preview_max_distance
+)EFFINI");
+  return pkg;
+}
+
+inline const Package& BuiltInWeatherPackage() {
+  static const Package pkg=BuildBuiltInLogicPackage(kBuiltInWeatherPkgId,R"EFFINI(
+[Mod]
+format=3
+id=__EFF_EX_BuiltIn_Weather
+type=logic
+controls=ini
+script_version=3
+
+[RuleCharacterRain]
+scope=global
+target=game.renderers
+where=target.all_has_property("_DisableRainEffectOnMaterial") && target.has_shader("HGRP/CharacterNPR*") && !target.has_shader("*VFX*") && !target.has_shader("*/Lit*") && !target.has_shader("*LitPoly*") && target.entity.type != "AbilityEntity" && target.entity.type != "Projectile" && ($include_enemies || target.entity.type != "Enemy")
+when=$weather_override && $rain_intensity > 0
+do=target.per_draw.character_rain = $rain_intensity
+
+[RuleCharacterWetness]
+scope=global
+target=game.renderers
+where=target.all_has_property("_DisableRainEffectOnMaterial") && target.has_shader("HGRP/CharacterNPR*") && !target.has_shader("*VFX*") && !target.has_shader("*/Lit*") && !target.has_shader("*LitPoly*") && target.entity.type != "AbilityEntity" && target.entity.type != "Projectile" && ($include_enemies || target.entity.type != "Enemy")
+when=$weather_override && $wetness_intensity > 0
+do=target.per_draw.character_wetness = $wetness_intensity
+
+[RuleCharacterSnow]
+scope=global
+target=game.renderers
+where=target.all_has_property("_DisableRainEffectOnMaterial") && target.has_shader("HGRP/CharacterNPR*") && !target.has_shader("*VFX*") && !target.has_shader("*/Lit*") && !target.has_shader("*LitPoly*") && target.entity.type != "AbilityEntity" && target.entity.type != "Projectile" && ($include_enemies || target.entity.type != "Enemy")
+when=$weather_override && $snow_intensity > 0
+do=target.per_draw.character_snow = $snow_intensity
+
+[RuleBodyRainFlow]
+scope=global
+priority=10
+target=game.renderers
+where=target.shader == "HGRP/CharacterNPR_Skin" && !target.has_keyword("_SDFLIGHTMAP") && target.has_keyword("_SHADOW_LUT_TEX") && target.all_has_property("_DisableRainEffectOnMaterial") && target.source != "ui" && target.source != "timeline" && target.source != "performance" && target.layer != 13 && !(target.entity.code ~= "*uimodel*") && target.entity.type != "AbilityEntity" && target.entity.type != "Projectile" && ($include_enemies || target.entity.type != "Enemy")
+when=$body_water_streaks && !game.in_cutscene && (($weather_override && ($rain_intensity > 0 || $wetness_intensity > 0)) || game.weather.raining)
+do=
+    target.material.shader = "HGRP/CharacterNPR"
+    target.material.keyword._DIFF_RAMP_ON = true
+    target.material.keyword._NORMALMAP = true
+    target.material.keyword._SILK_STOCKINGS = true
+    target.material.keyword._SHADOW_LUT_TEX = false
+    target.material.keyword._CLEARCOAT = false
+    target.material.keyword._EMISSION = false
+    target.material.keyword._METALLICSPECGLOSSMAP = false
+    target.material.keyword._SPEC_RAMP_ON = false
+    target.material.keyword._STYLIZED_FRESNEL = false
+    target.material.float._SilkStockingsAdvance = 0
+    target.material.float._SilkStockingsMinAffect = 0
+    target.material.float._SilkStockingsMaxAffect = 0.08 + $body_streak_level * 0.04
+    target.material.float._SilkStockingsAlbedoAffectType = 0
+    target.material.float._SilkStockingsSpecularInt = 0
+    target.material.float._Smoothness = 0
+    target.material.float._Specular = 0.45 + $body_streak_level * 0.30
+    target.material.float._Metallic = 0
+    target.material.float._EmissionBrightness = 0
+    target.material.float._EnableStylizedFresnel = 0
+    target.material.float._ShadowColorBrightness = 0.54 - $body_streak_level * 0.02
+    target.material.float._ShadowColorSaturation = 1.50
+    target.material.vector._BaseColor = 0.98 - $body_streak_level * 0.01, 0.98 - $body_streak_level * 0.01, 0.98 - $body_streak_level * 0.01, 0
+    target.material.color._SilkStockingsColor = 0, 0, 0, 0.20
+
+[RuleBodyAltRainSilk]
+scope=global
+priority=10
+target=game.renderers
+where=target.shader == "HGRP/CharacterNPR_Skin" && !target.has_keyword("_SDFLIGHTMAP") && !target.has_keyword("_SHADOW_LUT_TEX") && target.all_has_property("_DisableRainEffectOnMaterial") && target.source != "ui" && target.source != "timeline" && target.source != "performance" && target.layer != 13 && !(target.entity.code ~= "*uimodel*") && target.entity.type != "AbilityEntity" && target.entity.type != "Projectile" && ($include_enemies || target.entity.type != "Enemy")
+when=$body_water_streaks && !game.in_cutscene && (($weather_override && ($rain_intensity > 0 || $wetness_intensity > 0)) || game.weather.raining)
+do=
+    target.material.shader = "HGRP/CharacterNPR"
+    target.material.keyword._DIFF_RAMP_ON = true
+    target.material.keyword._NORMALMAP = true
+    target.material.keyword._SILK_STOCKINGS = true
+    target.material.keyword._CLEARCOAT = false
+    target.material.keyword._EMISSION = false
+    target.material.keyword._METALLICSPECGLOSSMAP = false
+    target.material.keyword._SPEC_RAMP_ON = false
+    target.material.keyword._STYLIZED_FRESNEL = false
+    target.material.float._SilkStockingsAdvance = 0
+    target.material.float._SilkStockingsMinAffect = 0
+    target.material.float._SilkStockingsMaxAffect = 0.08 + $body_streak_level * 0.04
+    target.material.float._SilkStockingsAlbedoAffectType = 0
+    target.material.float._SilkStockingsSpecularInt = 0
+    target.material.float._Smoothness = 0
+    target.material.float._Specular = 0.45 + $body_streak_level * 0.30
+    target.material.float._Metallic = 0
+    target.material.float._EmissionBrightness = 0
+    target.material.float._EnableStylizedFresnel = 0
+    target.material.float._ShadowColorBrightness = 0.54 - $body_streak_level * 0.02
+    target.material.vector._BaseColor = 0.98 - $body_streak_level * 0.01, 0.98 - $body_streak_level * 0.01, 0.98 - $body_streak_level * 0.01, 0
+    target.material.color._SilkStockingsColor = 0, 0, 0, 0.20
+
+[RuleOutfitDissolve]
+scope=global
+on=part.visibility.changed
+target=event.part.material_slots
+enabled=$dissolve_enabled
+when=
+    event.source == "keyboard" && (
+        target.shader == "HGRP/CharacterNPR" ||
+        target.shader == "HGRP/CharacterNPR_Skin" ||
+        target.shader == "HGRP/CharacterNPR_VFX" ||
+        target.shader == "HGRP/CharacterNPR_Hair"
+    )
+do=transition TransitionOutfit
+
+[TransitionOutfit]
+seconds=0.88
+show=begin
+hide=end
+keyword.VFX_CHARACTER_DISSOLVE=true
+texture._DissolveTex=game:assets/beyond/arts/effects/commonassets/arts/t_texture/mask/science/t_fx_flow_144_m.png
+progress=_DissolveScheduleOffset
+visible=0.75
+hidden=0.75
+sweep.position=_CutOffPosY
+sweep.direction=_CutOffDirection
+sweep.space=world
+sweep.axis=0, -1, 0
+sweep.padding=0.05
+float._UseCutOff=1
+float._UseDissolve=0.02
+float._DissolveEdgeSharp=1
+float._DissolveEmissiveEdge=0.08
+color._DissolveEmissiveColor=0, 35, 115, 1
+
+[ParameterWeatherOverride]
+variable=$weather_override
+type=bool
+default=false
+persist=false
+public=false
+
+[ParameterRainIntensity]
+variable=$rain_intensity
+default=1.0
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterWetnessIntensity]
+variable=$wetness_intensity
+default=0.80
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterSnowIntensity]
+variable=$snow_intensity
+default=0.0
+min=0
+max=1
+persist=false
+public=false
+
+[ParameterBodyWaterStreaks]
+variable=$body_water_streaks
+type=bool
+default=true
+persist=false
+public=false
+
+[ParameterBodyStreakLevel]
+variable=$body_streak_level
+type=int
+default=1
+min=0
+max=2
+persist=false
+public=false
+
+[ParameterIncludeEnemies]
+variable=$include_enemies
+type=bool
+default=false
+persist=false
+public=false
+
+[ParameterDissolveEnabled]
+variable=$dissolve_enabled
+type=bool
+default=true
+persist=false
+public=false
+)EFFINI");
+  return pkg;
+}
+
+void SyncBuiltInStudioVars(bool force=false) noexcept;
+
 std::shared_ptr<const std::vector<Package>> InstalledGraph(
     const std::shared_ptr<const std::vector<Package>>& models,
     const std::shared_ptr<const std::vector<Package>>& standalone) {
   Require(bool(models),"runtime model control graph unavailable");
-  auto graph=std::make_shared<std::vector<Package>>(*models);
-  if(standalone)graph->insert(graph->end(),standalone->begin(),standalone->end());
+  auto graph=std::make_shared<std::vector<Package>>();
+  graph->reserve(models->size()+(standalone?standalone->size():0)+2);
+  auto pushFiltered=[&](const std::vector<Package>& src){
+    for(const auto& pkg:src){
+      const auto& decl=EiemDirectory::DeclaredId(pkg);
+      if(IsBuiltInSupersededExternalId(decl)){
+        Log("[EFF-EX-BUILTIN] superseded external %s (using compiled built-in Studio module)",decl.c_str());
+        continue;
+      }
+      graph->push_back(pkg);
+    }
+  };
+  pushFiltered(*models);
+  if(standalone)pushFiltered(*standalone);
+  try {
+    graph->push_back(BuiltInPhysicsPackage());
+    graph->push_back(BuiltInWeatherPackage());
+  }catch(const std::exception& e){
+    Log("[EFF-EX-BUILTIN-GAP] compile=%s",e.what());
+  }
   std::set<std::string> ids;
   for(const auto& package:*graph)Require(ids.insert(package.id).second,"runtime installed Mod id collision: "+package.id);
   ResolveGlobalStageTemplates(*graph);
@@ -1554,6 +2089,7 @@ void Swap(State& state) noexcept {
   for(auto& [id,version]:state.stateRevisions){version=valueRevision;state.shapeStateRevisions[id]=shapeValueRevision;state.animShapeStateRevisions[id]=animShapeValueRevision;state.materialStateRevisions[id]=valueRevision;}
   for(auto& [id,version]:state.effectiveRevisions)version=restoredSpringPkgs.count(id)?0:valueRevision;
   effectiveValues.swap(state.effective);stateRevisions.swap(state.stateRevisions);effectiveRevisions.swap(state.effectiveRevisions);shapeStateRevisions.swap(state.shapeStateRevisions);animShapeStateRevisions.swap(state.animShapeStateRevisions);materialStateRevisions.swap(state.materialStateRevisions);materialOnlyAnimPackages.swap(state.materialOnlyAnimPackages);shapeOnlyAnimPackages.swap(state.shapeOnlyAnimPackages);shapeOnlyNoMatAnimPackages.swap(state.shapeOnlyNoMatAnimPackages);controlOwners.swap(state.owners);programErrors.clear();effectiveErrors.swap(state.effectiveErrors);animationErrors.clear();faceRuleErrors.clear();panelSnapshotDirty=false;
+  SyncBuiltInStudioVars(true);
   PublishVisibilitySnapshot();
   if(state.panelSnapshot){
     state.panelSnapshot->stageGlobal=stageEngine.global;
@@ -1735,6 +2271,97 @@ void Changed(const std::string& package){
   if(!dissolveRulesDirty&&renderRules.conditionalDissolveOwners.count(package))dissolveRulesDirty=true;
   if(!materialRulesDirty&&renderRules.globalMaterialOwners.count(package))materialRulesDirty=true;
   if(!boneRulesDirty&&(renderRules.boneSculptOwners.count(package)||renderRules.boneAttachOwners.count(package)))boneRulesDirty=true;
+}
+void SyncBuiltInStudioVars(bool force) noexcept {
+  try {
+    static uint64_t seenPhysRev=~uint64_t(0);
+    static uint64_t seenWeatherRev=~uint64_t(0);
+    static EiemPhysicsStudio::Config lastPhys{};
+    static bool hasLastPhys=false;
+    static EiemGlobalMaterials::WeatherConfig lastWeather{};
+    static bool hasLastWeather=false;
+
+    const uint64_t physRev=panel.physicsStudio.revision.load(std::memory_order_acquire);
+    if(force||physRev!=seenPhysRev){
+      seenPhysRev=physRev;
+      const auto cfg=panel.physicsStudio.ReadConfig();
+      if(auto it=variables.find(kBuiltInPhysicsPkgId);it!=variables.end()){
+        if(force||!hasLastPhys||!cfg.ClothParamsEqual(lastPhys)){
+          auto& v=it->second;
+          v["$motion_enabled"]=(cfg.masterEnabled&&cfg.chest.enabled)?1.0:0.0;
+          v["$cloth_blend"]=double(cfg.chest.blend);
+          v["$cloth_world_inertia"]=double(cfg.chest.worldInertia);
+          v["$cloth_preview_world_inertia"]=double(cfg.chest.previewWorldInertia);
+          v["$cloth_local_inertia"]=double(cfg.chest.localInertia);
+          v["$cloth_world_inertia_smoothing"]=double(cfg.chest.worldInertiaSmoothing);
+          v["$cloth_damping"]=double(cfg.chest.damping);
+          v["$cloth_restoration"]=double(cfg.chest.restoration);
+          v["$cloth_max_angle"]=double(cfg.chest.maxAngle);
+          v["$cloth_max_distance"]=double(cfg.chest.maxDistance);
+          v["$cloth_preview_max_distance"]=double(cfg.chest.previewMaxDistance);
+          v["$cloth_gravity"]=double(cfg.chest.gravity);
+
+          v["$glute_enabled"]=(cfg.masterEnabled&&cfg.glute.enabled)?1.0:0.0;
+          v["$glute_blend"]=double(cfg.glute.blend);
+          v["$glute_gravity"]=double(cfg.glute.gravity);
+          v["$glute_world_inertia"]=double(cfg.glute.worldInertia);
+          v["$glute_preview_world_inertia"]=double(cfg.glute.previewWorldInertia);
+          v["$glute_local_inertia"]=double(cfg.glute.localInertia);
+          v["$glute_world_inertia_smoothing"]=double(cfg.glute.worldInertiaSmoothing);
+          v["$glute_damping"]=double(cfg.glute.damping);
+          v["$glute_restoration"]=double(cfg.glute.restoration);
+          v["$glute_max_angle"]=double(cfg.glute.maxAngle);
+          v["$glute_pose_ratio"]=double(cfg.glute.poseRatio);
+          v["$glute_max_distance"]=double(cfg.glute.maxDistance);
+          v["$glute_preview_max_distance"]=double(cfg.glute.previewMaxDistance);
+
+          if(force){
+            effectiveRevisions[kBuiltInPhysicsPkgId]=0;
+            ++globalClothRevision;
+          }else{
+            Changed(kBuiltInPhysicsPkgId);
+          }
+          lastPhys=cfg;
+          hasLastPhys=true;
+        }
+      }
+    }
+
+    const uint64_t matRev=panel.globalMaterials.revision.load(std::memory_order_acquire);
+    if(force||matRev!=seenWeatherRev){
+      seenWeatherRev=matRev;
+      const auto w=panel.globalMaterials.ReadConfig().weather;
+      if(auto it=variables.find(kBuiltInWeatherPkgId);it!=variables.end()){
+        if(force||!hasLastWeather||w!=lastWeather){
+          auto& v=it->second;
+          v["$weather_override"]=w.weatherOverride?1.0:0.0;
+          v["$rain_intensity"]=double(std::clamp(w.rainIntensity,0.f,1.f));
+          v["$wetness_intensity"]=double(std::clamp(w.wetnessIntensity,0.f,1.f));
+          v["$snow_intensity"]=double(std::clamp(w.snowIntensity,0.f,1.f));
+          v["$body_water_streaks"]=w.bodyWaterStreaks?1.0:0.0;
+          v["$body_streak_level"]=double(std::clamp(w.bodyStreakLevel,0,2));
+          v["$include_enemies"]=w.includeEnemies?1.0:0.0;
+          v["$dissolve_enabled"]=w.dissolveEnabled?1.0:0.0;
+
+          if(force){
+            effectiveRevisions[kBuiltInWeatherPkgId]=0;
+            surfaceDirty=true;
+            dissolveRulesDirty=true;
+            ++rendererRuleValuesRevision;
+            MarkDirtyRendererRulePackage(kBuiltInWeatherPkgId);
+          }else{
+            Changed(kBuiltInWeatherPkgId);
+            MarkDirtyRendererRulePackage(kBuiltInWeatherPkgId);
+          }
+          lastWeather=w;
+          hasLastWeather=true;
+        }
+      }
+    }
+  }catch(const std::exception& e){
+    static unsigned failures=0;
+    if(failures++<5)Log("[EFF-EX-BUILTIN-SYNC-GAP] reason=%s",e.what());
+  }
 }
 using PlaybackCommand=std::pair<EiemControlProgram::Instruction::Op,std::string>;
 struct QueuedParameterEvent {

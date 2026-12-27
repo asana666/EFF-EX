@@ -1964,6 +1964,7 @@ DWORD StartImpl() {
   RuntimeControls::panel.bodySculpt.Init(gameDirectory/"plugin"/"eff_body_sculpt.ini");
   RuntimeControls::panel.faceStudio.Init(gameDirectory/"plugin"/"eff_face_studio.ini");
   RuntimeControls::panel.globalAttachments.Init(gameDirectory/"plugin"/"eff_attachments.ini");
+  RuntimeControls::panel.physicsStudio.Init(gameDirectory/"plugin"/"eff_physics_studio.ini");
   RuntimeControls::panel.logDirectory=logPath.parent_path().u8string();
   RuntimeControls::panel.requestAppearance=DemandGenerationReload::RequestAppearance;
   RuntimeControls::panel.requestAllCharactersAppearance=DemandGenerationReload::RequestAllCharactersAppearance;

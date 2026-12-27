@@ -63,6 +63,23 @@ struct TeamKey {
            std::tie(o.animator,o.packageId,o.ruleId,o.preview,o.companion,o.partition);
   }
 };
+struct GluteBounceState {
+  float offset=0.f;
+  float velocity=0.f;
+  float prevParentY=0.f;
+  float smoothParentVy=0.f;
+  float prevRootX=0.f;
+  float prevRootZ=0.f;
+  float smoothSpeed=0.f;
+  float phase=0.f;
+  float moveAccum=0.f;
+  bool hasPrevRoot=false;
+  bool moving=false;
+  int mode=-1;
+  int lastFrame=-1;
+  int lastLogFrame=-1000;
+  void Reset() noexcept { *this=GluteBounceState{}; }
+};
 struct Binding {
   std::vector<Target> targets;
   std::vector<void*> boneKeys;
@@ -89,6 +106,7 @@ struct Binding {
   int waitStartFrame=-1;
   unsigned failCount=0;
   int retryAfterFrame=-1;
+  GluteBounceState bounce;
 };
 std::map<void*,Root> roots;
 std::map<void*,ModelSource> performance;
@@ -659,6 +677,7 @@ void Reset(Binding& binding) {
   binding.pendingTeam=0;
   binding.waitFrames=0;
   binding.waitStartFrame=-1;
+  binding.bounce.Reset();
 }
 
 void OwnerReleasing(void* rootGo) noexcept {
@@ -1933,12 +1952,242 @@ bool PreservesProjectedTwist(void* bone,void* animator,void* component) {
          binding.animator.Get()==animator&&binding.component.Get()==component;
 }
 
+inline bool IsGluteBounceBinding(const Binding& binding) noexcept {
+  if(!binding.activeProfile||!binding.activeProfile->rule)return false;
+  std::string rid=binding.activeProfile->rule->id;
+  for(char& c:rid)if(c>='A'&&c<='Z')c=char(c+32);
+  if(rid.find("glute")!=std::string::npos||rid.find("butt")!=std::string::npos)return true;
+  if(!RuntimeShapes::api.name)return false;
+  for(const auto& t:binding.targets){
+    void* bone=t.bone.Get();
+    if(!Alive(bone))continue;
+    try {
+      std::string bn=String(Call(RuntimeShapes::api.name,bone));
+      for(char& c:bn)if(c>='A'&&c<='Z')c=char(c+32);
+      if(bn.find("thigh_ty_minus")!=std::string::npos||bn.find("corrective_hip")!=std::string::npos)return true;
+    }catch(...){}
+  }
+  return false;
+}
+
+void ApplyGluteBounce() noexcept {
+  try {
+    const int frame=RuntimeShapes::lastFrame;
+    if(frame<0||!RuntimeShapes::enabled||!RuntimeGameBones::OnMainThread()||
+       !active.load(std::memory_order_relaxed)||
+       RuntimeControls::panel.modsHidden||RuntimeControls::panel.stopping)return;
+    bool anyGlute=false;
+    for(const auto& [k,b]:bindings){
+      if(b.activeProfile&&b.ready&&!b.destroying&&!b.failed&&!b.preview&&b.blend>0.f&&IsGluteBounceBinding(b)){
+        anyGlute=true;break;
+      }
+    }
+    if(!anyGlute)return;
+    RuntimeBones::BindMethods();
+    if(!RuntimeBones::methods.getWorldPosIcall||!RuntimeBones::methods.getWorldRotIcall||
+       (!RuntimeBones::methods.setWorldPosRotIcall&&(!RuntimeBones::methods.setWorldPosIcall||!RuntimeBones::methods.setWorldRotIcall)))return;
+    CompleteMasterJob();
+
+    float dt=0.01666667f;
+    if(RuntimeShapes::api.elapsedIcall)dt=RuntimeShapes::api.elapsedIcall();
+    else if(RuntimeShapes::api.elapsed)dt=Scalar<float>(RuntimeShapes::api.elapsed);
+    if(!std::isfinite(dt)||dt<=0.f)dt=0.01666667f;
+    dt=std::min(0.05f,dt);
+
+    static uint64_t cachedBounceRev=~uint64_t(0);
+    static EiemPhysicsStudio::Config cachedPhysCfg{};
+    const uint64_t curRev=RuntimeControls::panel.physicsStudio.revision.load(std::memory_order_acquire);
+    if(curRev!=cachedBounceRev){
+      cachedBounceRev=curRev;
+      cachedPhysCfg=RuntimeControls::panel.physicsStudio.ReadConfig();
+    }
+    const auto& cfg=cachedPhysCfg.bounce;
+    if(!cachedPhysCfg.masterEnabled||!cachedPhysCfg.glute.enabled||!cfg.enabled){
+      for(auto& [k,b]:bindings)b.bounce.Reset();
+      return;
+    }
+
+    constexpr float kPi=3.14159265f;
+    constexpr float kTwoPi=6.28318530f;
+    struct GaitPack { float stiffness,damping,impulse,maxOffset,stepHz; };
+    auto pack=[&](const EiemPhysicsStudio::BounceGait& g)->GaitPack {
+      const float omega=kTwoPi*std::clamp(g.freq,1.f,8.f);
+      return {omega*omega,std::clamp(g.damping,0.f,20.f),std::clamp(g.impulse,0.1f,2.5f),
+              std::clamp(g.maxOffsetCm,0.f,20.f)*0.01f,std::clamp(g.stepHz,0.6f,5.f)};
+    };
+    const GaitPack gaits[3]={pack(cfg.walk),pack(cfg.run),pack(cfg.sprint)};
+    const float runThresh=std::clamp(cfg.runThreshold,1.f,5.f);
+    const float sprintThresh=std::max(runThresh+0.2f,std::clamp(cfg.sprintThreshold,2.f,8.f));
+    const float idleExtraDamp=std::clamp(cfg.idleDecay,1.f,30.f)*0.5f;
+
+    for(auto& [k,b]:bindings){
+      void* anim=b.animator.Get();
+      void* obj=b.object.Get();
+      void* host=b.host.Get();
+      if(!b.activeProfile||!b.ready||b.destroying||b.failed||b.preview||b.blend<=0.f||
+         !Alive(anim)||!Alive(obj)||!Alive(host)||!RuntimeShapes::ActiveInHierarchy(host)||
+         !IsGluteBounceBinding(b)){
+        b.bounce.Reset();
+        continue;
+      }
+      if(b.bounce.lastFrame==frame)continue;
+      void* firstBone=nullptr;
+      for(const auto& t:b.targets){
+        void* tr=t.bone.Get();
+        if(Alive(tr)){firstBone=tr;break;}
+      }
+      if(!firstBone||!RuntimeGameBones::api.componentTransform)continue;
+      void* animTr=Call(RuntimeGameBones::api.componentTransform,anim);
+      if(!Alive(animTr))continue;
+
+      const auto rootPos=RuntimeBones::ReadWorldPos(animTr,nullptr);
+      const auto firstBefore=RuntimeBones::ReadWorldPos(firstBone,nullptr);
+      const float yBefore=firstBefore[1];
+
+      bool isFirst=false;
+      if(b.bounce.lastFrame<0||frame<b.bounce.lastFrame||frame-b.bounce.lastFrame>6||!b.bounce.hasPrevRoot){
+        b.bounce.prevRootX=rootPos[0];
+        b.bounce.prevRootZ=rootPos[2];
+        b.bounce.hasPrevRoot=true;
+        b.bounce.moving=false;
+        b.bounce.smoothSpeed=0.f;
+        b.bounce.phase=0.f;
+        b.bounce.offset=0.f;
+        b.bounce.velocity=0.f;
+        b.bounce.smoothParentVy=0.f;
+        b.bounce.moveAccum=0.f;
+        b.bounce.mode=-1;
+        isFirst=true;
+      }else{
+        const float dx=rootPos[0]-b.bounce.prevRootX;
+        const float dz=rootPos[2]-b.bounce.prevRootZ;
+        b.bounce.prevRootX=rootPos[0];
+        b.bounce.prevRootZ=rootPos[2];
+        const float instSpeed=std::sqrt(dx*dx+dz*dz)/dt;
+        if(std::isfinite(instSpeed)&&instSpeed<20.f){
+          b.bounce.smoothSpeed+=(instSpeed-b.bounce.smoothSpeed)*0.35f;
+        }else{
+          b.bounce.smoothSpeed*=0.5f;
+        }
+      }
+      b.bounce.lastFrame=frame;
+
+      const float speed=b.bounce.smoothSpeed;
+      if(!b.bounce.moving){
+        if(speed>0.9f)b.bounce.moveAccum+=dt;
+        else b.bounce.moveAccum=std::max(0.f,b.bounce.moveAccum-2.f*dt);
+        if(b.bounce.moveAccum>=0.1f)b.bounce.moving=true;
+      }else{
+        if(speed<0.45f){
+          b.bounce.moving=false;
+          b.bounce.moveAccum=0.f;
+        }
+      }
+
+      if(b.bounce.moving){
+        if(b.bounce.mode<0){
+          b.bounce.mode=(speed>=sprintThresh)?2:((speed>=runThresh)?1:0);
+        }else if(b.bounce.mode==0){
+          if(speed>=runThresh)b.bounce.mode=1;
+        }else if(b.bounce.mode==1){
+          if(speed>=sprintThresh)b.bounce.mode=2;
+          else if(speed<runThresh-0.25f)b.bounce.mode=0;
+        }else if(b.bounce.mode==2){
+          if(speed<sprintThresh-0.35f)b.bounce.mode=1;
+        }
+      }
+
+      const int modeIdx=std::clamp(b.bounce.mode,0,2);
+      const GaitPack& gp=gaits[modeIdx];
+      float target=0.f;
+      float extraDamp=0.f;
+
+      if(b.bounce.moving){
+        const float effHz=std::min(4.5f,gp.stepHz+speed*0.3f);
+        b.bounce.phase+=effHz*kTwoPi*dt;
+        if(b.bounce.phase>=kPi){
+          b.bounce.phase-=kPi;
+          if(b.bounce.phase>kPi)b.bounce.phase=0.f;
+          const float speedScale=std::min(1.35f,1.f+speed*0.1f);
+          b.bounce.velocity=std::max(-4.f,b.bounce.velocity-gp.impulse*speedScale);
+        }
+        float sumParentY=0.f;
+        int parentCount=0;
+        for(const auto& t:b.targets){
+          void* par=t.parent.Get();
+          if(!Alive(par))continue;
+          sumParentY+=RuntimeBones::ReadWorldPos(par,nullptr)[1];
+          ++parentCount;
+        }
+        if(parentCount>0){
+          const float avgParentY=sumParentY/float(parentCount);
+          if(!isFirst){
+            const float vy=(avgParentY-b.bounce.prevParentY)/dt;
+            b.bounce.prevParentY=avgParentY;
+            if(std::isfinite(vy)&&std::fabs(vy)<=12.f){
+              b.bounce.smoothParentVy+=(vy-b.bounce.smoothParentVy)*0.5f;
+              target=std::clamp(-0.1f*b.bounce.smoothParentVy,-0.015f,0.015f);
+            }else{
+              b.bounce.smoothParentVy=0.f;
+              target=0.f;
+            }
+          }else{
+            b.bounce.prevParentY=avgParentY;
+            b.bounce.smoothParentVy=0.f;
+          }
+        }
+        target=std::clamp(target,-gp.maxOffset,gp.maxOffset);
+      }else{
+        b.bounce.phase=0.f;
+        b.bounce.smoothParentVy=0.f;
+        target=0.f;
+        extraDamp=idleExtraDamp;
+      }
+
+      const float accel=gp.stiffness*(target-b.bounce.offset)-(gp.damping+extraDamp)*b.bounce.velocity;
+      b.bounce.velocity=std::clamp(b.bounce.velocity+accel*dt,-6.f,6.f);
+      b.bounce.offset=std::clamp(b.bounce.offset+b.bounce.velocity*dt,-gp.maxOffset,gp.maxOffset);
+      if(std::fabs(b.bounce.offset)<0.0002f&&std::fabs(b.bounce.velocity)<0.004f){
+        b.bounce.offset=0.f;
+        b.bounce.velocity=0.f;
+        if(!b.bounce.moving)b.bounce.mode=-1;
+      }
+      if(b.bounce.offset==0.f){
+        b.bounce.lastLogFrame=frame;
+        continue;
+      }
+
+      for(const auto& t:b.targets){
+        void* bone=t.bone.Get();
+        if(!Alive(bone))continue;
+        auto pos=RuntimeBones::ReadWorldPos(bone,nullptr);
+        const auto rot=RuntimeBones::ReadWorldRot(bone,nullptr);
+        pos[1]+=b.bounce.offset;
+        RuntimeBones::WriteWorldPosRot(bone,pos,rot,nullptr,nullptr);
+      }
+
+      if(settings.DetailedDiagnostics()&&frame-b.bounce.lastLogFrame>=60&&
+         (b.bounce.smoothSpeed>0.05f||std::fabs(b.bounce.offset)>0.004f)){
+        b.bounce.lastLogFrame=frame;
+        const float yAfter=Alive(firstBone)?RuntimeBones::ReadWorldPos(firstBone,nullptr)[1]:yBefore;
+        Log("[GLOBAL-CLOTH-GLUTE-BOUNCE] rule=%s bones=%zu mode=%d offset=%.4f target=%.4f root_speed=%.2f moving=%d phase=%.2f dt=%.4f yBefore=%.4f yAfter=%.4f",
+            b.activeProfile->rule->id.c_str(),b.targets.size(),b.bounce.mode,
+            b.bounce.offset,target,b.bounce.smoothSpeed,int(b.bounce.moving),b.bounce.phase,dt,yBefore,yAfter);
+      }
+    }
+  }catch(const std::exception& error){
+    static unsigned failures=0;
+    if(failures++<3)Log("[GLOBAL-CLOTH-GLUTE-BOUNCE-GAP] reason=%s",error.what());
+  }
+}
+
 void UpdateNative(void* self,void* info,void (*update)(void*,void*)) {
   static thread_local bool correcting=false;
   if(!RuntimeGameBones::OnMainThread()||previewRotationBones.empty()||
      correcting||!active.load(std::memory_order_relaxed)||
      RuntimeControls::panel.modsHidden||RuntimeControls::panel.stopping){
     update(self,info);
+    if(!correcting)ApplyGluteBounce();
     return;
   }
   struct Guard {
@@ -1992,6 +2241,7 @@ void UpdateNative(void* self,void* info,void (*update)(void*,void*)) {
     static unsigned failures=0;
     if(failures++<3)Log("[GLOBAL-CLOTH-GAP] preview output=%s",error.what());
   }
+  ApplyGluteBounce();
 }
 
 void EnsureAuthoredClothSafety(void* comp) noexcept {

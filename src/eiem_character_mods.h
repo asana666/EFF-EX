@@ -351,6 +351,7 @@ inline Groups Build(const std::vector<Package>& packages) {
   Groups groups;
   for(size_t i=0;i<packages.size();++i){
     const auto& p=packages[i];
+    if(p.id.rfind("__EFF_EX_BuiltIn_",0)==0)continue;
     std::map<std::string,Member> memberships;
     auto targetGroup=[](const std::string& path)->std::string {
       if(auto target=AppearanceTarget(path);!target.empty())return target;

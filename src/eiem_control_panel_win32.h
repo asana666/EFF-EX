@@ -89,7 +89,7 @@ class Window {
   std::exception_ptr pendingError;
   bool layoutsDrawn=false,regionApplied=false;
   bool english=false,showSettings=false;
-  enum class StudioPage { Mods = 0, Materials = 1, Tattoo = 2, Body = 3, Face = 4, Attach = 5, Settings = 6 };
+  enum class StudioPage { Mods = 0, Materials = 1, Tattoo = 2, Body = 3, Face = 4, Attach = 5, Physics = 6, Settings = 7 };
   StudioPage studioPage=StudioPage::Mods;
   // T1 Materials state
   EiemGlobalMaterials::Config matCfg;
@@ -128,6 +128,11 @@ class Window {
   std::string& selectedAttachTarget=selectedMatTarget;
   ULONGLONG saveAttachAt=0,attachNoticeUntil=0;
   std::string attachNotice;
+  // EFF-EX Built-in Physics Studio state (Chest + Glute inertia + Glute walk bounce)
+  EiemPhysicsStudio::Config physCfg;
+  bool physCfgLoaded=false;
+  ULONGLONG savePhysicsAt=0,physNoticeUntil=0;
+  std::string physNotice;
   ULONGLONG globalScanNoticeUntil=0;
   std::string globalScanNotice;
   int quickAttachBoneIdx=0;
@@ -3434,6 +3439,64 @@ class Window {
         }
         ImGui::EndTabItem();
       }
+      // Tab 3: Built-in Rain / Snow / Body Water Streaks & Outfit Dissolve (EFF_Material_Control)
+      if(ImGui::BeginTabItem(Localized(u8"雨雪与水流###mat-weather","Rain & Snow###mat-weather"))){
+        auto& w=matCfg.weather;
+        ImGui::TextDisabled("%s",Localized(
+            u8"全局雨雪覆写 · 身体清晰水流（纯电介质水膜，自动排除 UI/剧情）· 换装消融",
+            "Global rain/snow override · Body water streaks (pure dielectric, excludes UI/cutscenes) · Outfit dissolve"));
+        if(ImGui::Button(Localized(u8"关闭覆写###wx-off","Disable Override###wx-off"))){
+          w.weatherOverride=false;topChanged=true;
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"细雨微湿###wx-light","Light Rain###wx-light"))){
+          w.weatherOverride=true;w.rainIntensity=0.45f;w.wetnessIntensity=0.55f;w.snowIntensity=0.0f;
+          w.bodyWaterStreaks=true;w.bodyStreakLevel=0;topChanged=true;
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"暴雨湿身###wx-heavy","Heavy Rain###wx-heavy"))){
+          w.weatherOverride=true;w.rainIntensity=1.0f;w.wetnessIntensity=0.90f;w.snowIntensity=0.0f;
+          w.bodyWaterStreaks=true;w.bodyStreakLevel=2;topChanged=true;
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"大雪积雪###wx-snow","Heavy Snow###wx-snow"))){
+          w.weatherOverride=true;w.rainIntensity=0.0f;w.wetnessIntensity=0.25f;w.snowIntensity=1.0f;
+          topChanged=true;
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(Localized(u8"恢复默认###wx-reset","Reset###wx-reset"))){
+          w=EiemGlobalMaterials::WeatherConfig{};topChanged=true;
+        }
+        ImGui::Separator();
+        if(ImGui::Checkbox(Localized(u8"强制覆盖角色雨雪###wx-en","Force Character Rain / Snow Override###wx-en"),&w.weatherOverride))topChanged=true;
+        ImGui::BeginDisabled(!w.weatherOverride);
+        if(ImGui::SliderFloat(Localized(u8"流动水流强度（0=关闭）###wx-rain","Rain Stream Intensity (0=Off)###wx-rain"),&w.rainIntensity,0.f,1.f,"%.2f"))topChanged=true;
+        if(ImGui::SliderFloat(Localized(u8"湿润强度（0=关闭）###wx-wet","Wetness Intensity (0=Off)###wx-wet"),&w.wetnessIntensity,0.f,1.f,"%.2f"))topChanged=true;
+        if(ImGui::SliderFloat(Localized(u8"积雪强度（0=关闭）###wx-snow-val","Snow Intensity (0=Off)###wx-snow-val"),&w.snowIntensity,0.f,1.f,"%.2f"))topChanged=true;
+        ImGui::EndDisabled();
+        ImGui::Separator();
+        if(ImGui::Checkbox(Localized(u8"身体清晰水流效果（仅大世界/舞台；UI保留原生水珠）###wx-streak-en",
+                                     "Body Water Streaks (World/Stage only; UI keeps native drops)###wx-streak-en"),&w.bodyWaterStreaks))topChanged=true;
+        ImGui::BeginDisabled(!w.bodyWaterStreaks);
+        const char* streakLevels[]={
+          Localized(u8"自然（柔和，与原版高光一致）","Natural (soft, matches vanilla spec)"),
+          Localized(u8"清晰（默认推荐）","Clear (recommended)"),
+          Localized(u8"强化（最醒目）","Strong (most visible)")
+        };
+        if(ImGui::Combo(Localized(u8"身体水流明显度###wx-streak-lvl","Body Streak Visibility###wx-streak-lvl"),&w.bodyStreakLevel,streakLevels,3)){
+          w.bodyStreakLevel=std::clamp(w.bodyStreakLevel,0,2);
+          topChanged=true;
+        }
+        ImGui::EndDisabled();
+        if(ImGui::Checkbox(Localized(u8"同时作用于敌人模型###wx-enemies","Include Enemy Models###wx-enemies"),&w.includeEnemies))topChanged=true;
+        ImGui::Separator();
+        if(ImGui::Checkbox(Localized(u8"换装消融过渡（按键切换部件时的流光扫屏效果）###wx-dissolve",
+                                     "Outfit Dissolve Transition (key-toggled part sweep)###wx-dissolve"),&w.dissolveEnabled))topChanged=true;
+        ImGui::TextDisabled("%s",Localized(
+            u8"说明：雨雪覆写与换装消融为全局独立生效，不受上方单角色目标或材质覆写总开关影响；自动保存至 eff_global_materials.ini。",
+            "Note: Rain/Snow & Dissolve apply globally regardless of Target/Enable Material Overrides; auto-saved to eff_global_materials.ini."));
+        ImGui::EndTabItem();
+      }
       ImGui::EndTabBar();
     }
     if(profChanged){
@@ -4818,6 +4881,169 @@ class Window {
     }
     if(topChanged||profChanged)CommitGlobalAttachments();
   }
+  void CommitPhysicsStudio(bool immediateSave=false){
+    store.physicsStudio.WriteConfig(physCfg);
+    if(immediateSave){
+      store.physicsStudio.SaveNow();
+      savePhysicsAt=0;
+    }else{
+      savePhysicsAt=GetTickCount64()+500;
+    }
+  }
+  void PhysicsStudioView(){
+    if(!physCfgLoaded){
+      physCfg=store.physicsStudio.ReadConfig();
+      physCfgLoaded=true;
+    }
+    bool changed=false;
+    if(ImGui::Checkbox(Localized(u8"启用附加物理总开关（胸摇 / 臀摇 / 走路摇）###phys-master",
+                                 "Enable Physics Studio (Chest / Glute / Walk Bounce)###phys-master"),&physCfg.masterEnabled))changed=true;
+    if(ImGui::Button(Localized(u8"默认推荐###phys-def","Default###phys-def"))){
+      physCfg=EiemPhysicsStudio::Config{};
+      changed=true;
+      physNotice=Localized(u8"已恢复默认物理参数","Restored default physics preset");
+      physNoticeUntil=GetTickCount64()+2500;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"果冻强摇 (2.0.33原包手感)###phys-jelly","Jelly Preset (2.0.33)###phys-jelly"))){
+      physCfg=EiemPhysicsStudio::PresetJelly2033();
+      changed=true;
+      physNotice=Localized(u8"已套用 2.0.33 原包果冻强摇预设","Applied 2.0.33 jelly physics preset");
+      physNoticeUntil=GetTickCount64()+2500;
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(Localized(u8"轻柔微幅###phys-subtle","Subtle###phys-subtle"))){
+      physCfg=EiemPhysicsStudio::PresetSubtle();
+      changed=true;
+      physNotice=Localized(u8"已套用轻柔微幅预设","Applied subtle physics preset");
+      physNoticeUntil=GetTickCount64()+2500;
+    }
+    if(!physNotice.empty()&&GetTickCount64()<physNoticeUntil){
+      ImGui::TextColored({0.45f,0.92f,0.62f,1.f},"%s",physNotice.c_str());
+    }
+    ImGui::Separator();
+
+    ImGui::BeginDisabled(!physCfg.masterEnabled);
+    if(ImGui::BeginTabBar("##physics-studio-tabs")){
+      // Tab 1: Chest Secondary Physics
+      if(ImGui::BeginTabItem(Localized(u8"胸部物理###phys-chest","Chest Physics###phys-chest"))){
+        auto& ch=physCfg.chest;
+        if(ImGui::Checkbox(Localized(u8"启用胸部附加物理###ch-en","Enable Chest Secondary Physics###ch-en"),&ch.enabled))changed=true;
+        ImGui::SameLine();
+        if(ImGui::SmallButton(Localized(u8"重置胸部###ch-rst","Reset Chest###ch-rst"))){
+          ch=EiemPhysicsStudio::ChestPhysics{};changed=true;
+        }
+        ImGui::BeginDisabled(!ch.enabled);
+        if(ImGui::SliderFloat(Localized(u8"物理混合权重###ch-blend","Physics Blend###ch-blend"),&ch.blend,0.f,1.f,"%.2f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"场景整体惯性###ch-wi","World Inertia###ch-wi"),&ch.worldInertia,0.f,1.f,"%.2f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"预览整体惯性###ch-pwi","Preview World Inertia###ch-pwi"),&ch.previewWorldInertia,0.f,1.f,"%.2f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"局部惯性###ch-li","Local Inertia###ch-li"),&ch.localInertia,0.f,1.f,"%.2f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"整体惯性平滑###ch-wis","World Inertia Smoothing###ch-wis"),&ch.worldInertiaSmoothing,0.f,1.f,"%.2f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"阻尼（越低摆动越久）###ch-damp","Damping###ch-damp"),&ch.damping,0.f,1.f,"%.3f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"回弹强度###ch-rest","Restoration###ch-rest"),&ch.restoration,0.f,1.f,"%.3f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"最大摆角（°）###ch-ang","Max Angle (°)###ch-ang"),&ch.maxAngle,0.f,90.f,"%.1f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"重力###ch-grav","Gravity###ch-grav"),&ch.gravity,0.f,5.f,"%.2f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"最大位移上限（m）###ch-md","Max Distance (m)###ch-md"),&ch.maxDistance,0.01f,5.f,"%.2f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"预览最大位移（m）###ch-pmd","Preview Max Distance (m)###ch-pmd"),&ch.previewMaxDistance,0.01f,5.f,"%.2f"))changed=true;
+        ImGui::EndDisabled();
+        ImGui::EndTabItem();
+      }
+      // Tab 2: Glute Inertia Physics
+      if(ImGui::BeginTabItem(Localized(u8"臀部惯性物理###phys-glute","Glute Inertia###phys-glute"))){
+        auto& gl=physCfg.glute;
+        if(ImGui::Checkbox(Localized(u8"启用臀部惯性物理（臀摇）###gl-en","Enable Glute Inertia Physics###gl-en"),&gl.enabled))changed=true;
+        ImGui::SameLine();
+        if(ImGui::SmallButton(Localized(u8"重置臀摇###gl-rst","Reset Glute###gl-rst"))){
+          gl=EiemPhysicsStudio::GlutePhysics{};changed=true;
+        }
+        ImGui::BeginDisabled(!gl.enabled);
+        if(ImGui::SliderFloat(Localized(u8"臀摇最大摆角（°）###gl-ang","Glute Max Angle (°)###gl-ang"),&gl.maxAngle,0.f,150.f,"%.1f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"臀摇阻尼（越低越果冻）###gl-damp","Glute Damping###gl-damp"),&gl.damping,0.f,1.f,"%.3f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"臀摇回弹强度###gl-rest","Glute Restoration###gl-rest"),&gl.restoration,0.f,1.f,"%.3f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"臀摇场景惯性（跳跃/走跑滞后）###gl-wi","Glute World Inertia###gl-wi"),&gl.worldInertia,0.f,1.f,"%.2f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"臀摇重力###gl-grav","Glute Gravity###gl-grav"),&gl.gravity,0.f,10.f,"%.2f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"臀摇混合权重###gl-blend","Glute Blend###gl-blend"),&gl.blend,0.f,1.f,"%.2f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"臀摇姿势混合比（越小越偏物理）###gl-pose","Glute Pose Ratio###gl-pose"),&gl.poseRatio,0.f,1.f,"%.3f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"臀摇预览惯性###gl-pwi","Glute Preview Inertia###gl-pwi"),&gl.previewWorldInertia,0.f,1.f,"%.2f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"臀摇局部惯性###gl-li","Glute Local Inertia###gl-li"),&gl.localInertia,0.f,1.f,"%.2f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"臀摇惯性平滑（越低顿挫越强）###gl-wis","Glute Inertia Smoothing###gl-wis"),&gl.worldInertiaSmoothing,0.f,1.f,"%.3f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"臀摇最大位移上限（m）###gl-md","Glute Max Distance (m)###gl-md"),&gl.maxDistance,0.01f,5.f,"%.2f"))changed=true;
+        if(ImGui::SliderFloat(Localized(u8"臀摇预览最大位移（m）###gl-pmd","Glute Preview Max Dist (m)###gl-pmd"),&gl.previewMaxDistance,0.01f,5.f,"%.2f"))changed=true;
+        ImGui::EndDisabled();
+        ImGui::EndTabItem();
+      }
+      // Tab 3: Glute Walk/Run/Sprint Bounce Panel
+      if(ImGui::BeginTabItem(Localized(u8"臀部走路摇###phys-bounce","Glute Walk Bounce###phys-bounce"))){
+        auto& bn=physCfg.bounce;
+        if(!physCfg.glute.enabled){
+          ImGui::TextColored({1.0f,0.75f,0.30f,1.f},"%s",Localized(
+              u8"提示：请先在「臀部惯性物理」页启用臀摇，走路摇才会驱动臀部骨骼。",
+              "Note: Enable Glute Inertia Physics first for Walk Bounce to drive glute bones."));
+        }
+        if(ImGui::Checkbox(Localized(u8"启用走跑颤动###bn-en","Enable Walk/Run/Sprint Bounce###bn-en"),&bn.enabled))changed=true;
+        ImGui::SameLine();
+        if(ImGui::SmallButton(Localized(u8"重置走路摇###bn-rst","Reset Bounce###bn-rst"))){
+          bn=EiemPhysicsStudio::GluteBounce{};changed=true;
+        }
+        ImGui::BeginDisabled(!bn.enabled||!physCfg.glute.enabled);
+        auto drawGait=[&](const char* idPfx,EiemPhysicsStudio::BounceGait& g){
+          char l1[96],l2[96],l3[96],l4[96],l5[96];
+          std::snprintf(l1,sizeof(l1),"%s###%s-freq",Localized(u8"颤动频率（Hz）","Frequency (Hz)"),idPfx);
+          std::snprintf(l2,sizeof(l2),"%s###%s-damp",Localized(u8"阻尼","Damping"),idPfx);
+          std::snprintf(l3,sizeof(l3),"%s###%s-imp",Localized(u8"冲击强度","Impulse"),idPfx);
+          std::snprintf(l4,sizeof(l4),"%s###%s-max",Localized(u8"最大位移（cm）","Max Offset (cm)"),idPfx);
+          std::snprintf(l5,sizeof(l5),"%s###%s-step",Localized(u8"基础步频（Hz）","Base Step Hz"),idPfx);
+          if(ImGui::SliderFloat(l1,&g.freq,1.f,8.f,"%.2f"))changed=true;
+          if(ImGui::SliderFloat(l2,&g.damping,0.f,20.f,"%.2f"))changed=true;
+          if(ImGui::SliderFloat(l3,&g.impulse,0.1f,2.5f,"%.2f"))changed=true;
+          if(ImGui::SliderFloat(l4,&g.maxOffsetCm,0.f,20.f,"%.1f"))changed=true;
+          if(ImGui::SliderFloat(l5,&g.stepHz,0.6f,5.f,"%.2f"))changed=true;
+        };
+        if(ImGui::BeginTabBar("##bounce-gait-tabs")){
+          if(ImGui::BeginTabItem(Localized(u8"行走###bn-walk","Walk###bn-walk"))){
+            drawGait("walk",bn.walk);
+            ImGui::EndTabItem();
+          }
+          if(ImGui::BeginTabItem(Localized(u8"跑步###bn-run","Run###bn-run"))){
+            drawGait("run",bn.run);
+            ImGui::EndTabItem();
+          }
+          if(ImGui::BeginTabItem(Localized(u8"冲刺###bn-sprint","Sprint###bn-sprint"))){
+            drawGait("sprint",bn.sprint);
+            ImGui::EndTabItem();
+          }
+          if(ImGui::BeginTabItem(Localized(u8"通用速度阈值###bn-common","Thresholds###bn-common"))){
+            if(ImGui::SliderFloat(Localized(u8"跑步触发速度（m/s）###bn-run-th","Run Threshold (m/s)###bn-run-th"),&bn.runThreshold,1.f,5.f,"%.2f"))changed=true;
+            if(ImGui::SliderFloat(Localized(u8"冲刺触发速度（m/s）###bn-spr-th","Sprint Threshold (m/s)###bn-spr-th"),&bn.sprintThreshold,2.f,8.f,"%.2f"))changed=true;
+            if(ImGui::SliderFloat(Localized(u8"站立收敛速度###bn-idle","Idle Decay Speed###bn-idle"),&bn.idleDecay,1.f,30.f,"%.2f"))changed=true;
+            ImGui::EndTabItem();
+          }
+          ImGui::EndTabBar();
+        }
+        ImGui::EndDisabled();
+        ImGui::EndTabItem();
+      }
+      ImGui::EndTabBar();
+    }
+    ImGui::EndDisabled();
+    ImGui::Separator();
+    ImGui::TextDisabled("%s",Localized(
+        u8"自动保存至 plugin/eff_physics_studio.ini；已内置接管 Secondary-Physics 与 GluteBouncePanel，无需外挂逻辑 Mod。",
+        "Auto-saved to plugin/eff_physics_studio.ini; built-in replacement for Secondary-Physics & GluteBouncePanel."));
+
+    static bool pendingPhysCommit=false;
+    static ULONGLONG lastPhysCommitTick=0;
+    if(changed)pendingPhysCommit=true;
+    if(pendingPhysCommit){
+      const ULONGLONG nowTick=GetTickCount64();
+      const bool dragging=ImGui::IsAnyItemActive()&&ImGui::IsMouseDown(0);
+      if(!dragging||(nowTick-lastPhysCommitTick)>=60){
+        CommitPhysicsStudio();
+        pendingPhysCommit=false;
+        lastPhysCommitTick=nowTick;
+      }
+    }
+  }
   void Draw() {
 #ifdef EIEM_PANEL_TEST
     testItems.clear();
@@ -4846,20 +5072,22 @@ class Window {
       if(activePage)ImGui::PopStyleColor(2);
     };
     navBtn(Localized(u8"Mod###nav-mods","Mods###nav-mods"),StudioPage::Mods,false);
-    ImGui::SameLine();
+    FlowSameLine(CalcButtonWidth(Localized(u8"材质","Mat")));
     navBtn(Localized(u8"材质###nav-mat","Mat###nav-mat"),StudioPage::Materials,true);
-    ImGui::SameLine();
+    FlowSameLine(CalcButtonWidth(Localized(u8"淫纹","Tattoo")));
     navBtn(Localized(u8"淫纹###nav-tattoo","Tattoo###nav-tattoo"),StudioPage::Tattoo,true);
-    ImGui::SameLine();
+    FlowSameLine(CalcButtonWidth(Localized(u8"身材","Body")));
     navBtn(Localized(u8"身材###nav-body","Body###nav-body"),StudioPage::Body,true);
-    ImGui::SameLine();
+    FlowSameLine(CalcButtonWidth(Localized(u8"表情","Face")));
     navBtn(Localized(u8"表情###nav-face","Face###nav-face"),StudioPage::Face,true);
-    ImGui::SameLine();
+    FlowSameLine(CalcButtonWidth(Localized(u8"挂饰","Attach")));
     navBtn(Localized(u8"挂饰###nav-att","Attach###nav-att"),StudioPage::Attach,true);
-    ImGui::SameLine();
+    FlowSameLine(CalcButtonWidth(Localized(u8"物理","Phys")));
+    navBtn(Localized(u8"物理###nav-phys","Phys###nav-phys"),StudioPage::Physics,false);
+    FlowSameLine(CalcButtonWidth(Localized(u8"设置","Settings")));
     navBtn(Localized(u8"设置###settings","Settings###settings"),StudioPage::Settings,false);
     Item(Action::BrowseCharacter,"settings");
-    ImGui::SameLine();
+    FlowSameLine(CalcButtonWidth(Localized(u8"扫描角色","Scan Chars")));
     ImGui::PushStyleColor(ImGuiCol_Button,{0.18f,0.52f,0.44f,1.f});
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{0.24f,0.64f,0.54f,1.f});
     if(ImGui::Button(Localized(u8"扫描角色###scan-all-chars","Scan Chars###scan-all-chars"))){
@@ -4889,6 +5117,7 @@ class Window {
     else if(studioPage==StudioPage::Body)BodySculptView();
     else if(studioPage==StudioPage::Face)FaceStudioView();
     else if(studioPage==StudioPage::Attach)GlobalAttachmentsView();
+    else if(studioPage==StudioPage::Physics)PhysicsStudioView();
     else if(view&&view->characters&&!view->characters->empty()){
       const auto& groups=*view->characters;
       const auto& character=view->character;
@@ -5418,6 +5647,7 @@ public:
       if(saveBodyAt){store.bodySculpt.SaveNow();saveBodyAt=0;}
       if(saveFaceAt){store.faceStudio.SaveNow();saveFaceAt=0;}
       if(saveAttachAt){store.globalAttachments.SaveNow();saveAttachAt=0;}
+      if(savePhysicsAt){store.physicsStudio.SaveNow();savePhysicsAt=0;}
       Visible(false);
       pendingTooltip=false;
       if(!store.Visible()){
@@ -5457,6 +5687,7 @@ public:
     if(saveBodyAt&&GetTickCount64()>=saveBodyAt){store.bodySculpt.SaveNow();saveBodyAt=0;}
     if(saveFaceAt&&GetTickCount64()>=saveFaceAt){store.faceStudio.SaveNow();saveFaceAt=0;}
     if(saveAttachAt&&GetTickCount64()>=saveAttachAt){store.globalAttachments.SaveNow();saveAttachAt=0;}
+    if(savePhysicsAt&&GetTickCount64()>=savePhysicsAt){store.physicsStudio.SaveNow();savePhysicsAt=0;}
     ApplyAuthorRegion();
     const float clear[4]={0,0,0,0};auto rt=target.Get();context->OMSetRenderTargets(1,&rt,nullptr);context->ClearRenderTargetView(rt,clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());

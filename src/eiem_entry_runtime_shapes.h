@@ -2042,6 +2042,7 @@ void Update() {
   RuntimeAnimations::Frame(elapsed,frame,focused);
   const int64_t t3 = FramePerfState::Now();
   framePerf.animTicks += double(t3 - t2);
+  RuntimeControls::SyncBuiltInStudioVars(false);
   RuntimeControls::RefreshCharacterSurface();
   RuntimeCharacterSurface::Frame(frame, elapsed);
   RuntimeControls::RefreshMaterialOverrides();

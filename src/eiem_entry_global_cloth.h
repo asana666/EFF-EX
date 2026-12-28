@@ -106,7 +106,8 @@ struct Binding {
   int waitStartFrame=-1;
   unsigned failCount=0;
   int retryAfterFrame=-1;
-  bool studioBounce=false; // EFF-EX: glute rig of a character picked in the Physics Studio
+  bool studioBounce=false; // EFF-EX: glute rig driven by Physics Studio
+  std::string studioChar;  // EFF-EX: resolved short character code for per-character Physics Studio
   GluteBounceState bounce;
 };
 std::map<void*,Root> roots;
@@ -833,8 +834,48 @@ void AppendChildrenExcept(void* parent,const std::set<void*>& keep,const Ref& li
   }
 }
 
-const EiemControlProgram::ClothProfile& Settings(const Binding& binding,const Profile& profile) {
+const EiemPhysicsStudio::Config& StudioPhysicsConfig();
+
+EiemControlProgram::ClothProfile Settings(const Binding& binding,const Profile& profile) {
+  if(profile.package=="__EFF_EX_BuiltIn_Physics"&&profile.rule){
+    if(const auto* prof=StudioPhysicsConfig().ResolveFor(binding.studioChar)){
+      EiemControlProgram::ClothProfile cp;
+      if(profile.rule->id=="RuleGlutePhysics"){
+        const auto& gl=prof->glute;
+        cp.gravity=gl.gravity;
+        cp.damping=gl.damping;
+        cp.animationPoseRatio=gl.poseRatio;
+        cp.angleRestoration=gl.restoration;
+        cp.angleLimit=EiemControlProgram::ClothAngleLimit{gl.maxAngle,0.10f};
+        cp.inertia.world=binding.preview?gl.previewWorldInertia:gl.worldInertia;
+        cp.inertia.local=gl.localInertia;
+        cp.inertia.worldSmoothing=gl.worldInertiaSmoothing;
+        cp.maxDistance=binding.preview?gl.previewMaxDistance:gl.maxDistance;
+      }else{
+        const auto& ch=prof->chest;
+        cp.gravity=ch.gravity;
+        cp.damping=ch.damping;
+        cp.animationPoseRatio=1.f;
+        cp.angleRestoration=ch.restoration;
+        cp.angleLimit=EiemControlProgram::ClothAngleLimit{ch.maxAngle,0.55f};
+        cp.inertia.world=binding.preview?ch.previewWorldInertia:ch.worldInertia;
+        cp.inertia.local=ch.localInertia;
+        cp.inertia.worldSmoothing=ch.worldInertiaSmoothing;
+        cp.maxDistance=binding.preview?ch.previewMaxDistance:ch.maxDistance;
+      }
+      return cp;
+    }
+  }
   return binding.preview?profile.previewSettings:profile.settings;
+}
+
+float EffectiveBlend(const Binding& binding,const Profile& profile) {
+  if(profile.package=="__EFF_EX_BuiltIn_Physics"&&profile.rule){
+    if(const auto* prof=StudioPhysicsConfig().ResolveFor(binding.studioChar)){
+      return (profile.rule->id=="RuleGlutePhysics")?prof->glute.blend:prof->chest.blend;
+    }
+  }
+  return profile.blend;
 }
 
 std::array<float,4> EulerDegToQuat(const std::array<float,3>& deg) noexcept {
@@ -1614,11 +1655,17 @@ bool IsGluteBounceBinding(const Binding& binding) noexcept;
 
 void SyncTeamsFromMatched(bool enabled) {
   const auto& studio=StudioPhysicsConfig();
-  std::map<void*,bool> studioAllowed; // Animator object -> picked in the Physics Studio
-  const auto studioAllows=[&](const Ref& root,const Ref& object){
-    const auto [it,inserted]=studioAllowed.try_emplace(object.Get(),false);
-    if(inserted&&studio.Active())it->second=studio.Allows(StudioCharacter(root.Get(),object.Get()));
+  std::map<void*,std::string> studioChars; // Animator object -> short character code
+  const auto studioCharFor=[&](const Ref& root,const Ref& object)->const std::string& {
+    auto [it,inserted]=studioChars.try_emplace(object.Get());
+    if(inserted)it->second=StudioCharacter(root.Get(),object.Get());
     return it->second;
+  };
+  const auto studioAllowsRule=[&](const Ref& root,const Ref& object,const std::string& ruleId)->bool {
+    if(!studio.Active())return false;
+    const auto* prof=studio.ResolveFor(studioCharFor(root,object));
+    if(!prof)return false;
+    return (ruleId=="RuleGlutePhysics")?prof->glute.enabled:prof->chest.enabled;
   };
   struct DesiredTeam {
     std::vector<Target> targets;
@@ -1638,7 +1685,7 @@ void SyncTeamsFromMatched(bool enabled) {
         if(index>=profiles.size())continue;
         const auto& candidate=profiles[index];
         if(!candidate.rule||(winner&&candidate.order>=winner->order))continue;
-        if(candidate.package=="__EFF_EX_BuiltIn_Physics"&&!studioAllows(target.root,target.object))continue;
+        if(candidate.package=="__EFF_EX_BuiltIn_Physics"&&!studioAllowsRule(target.root,target.object,candidate.rule->id))continue;
         winner=&candidate;
       }
       if(!winner||!winner->rule)continue;
@@ -1870,9 +1917,12 @@ void SyncTeamsFromMatched(bool enabled) {
     UnityApi::MarkEngagedObject(b.object.Get());
     bindings.emplace(tkey,std::move(b));
   }
-  for(auto& [tkey,binding]:bindings)
+  for(auto& [tkey,binding]:bindings){
+    binding.studioChar=studioCharFor(binding.root,binding.object);
+    const auto* prof=studio.ResolveFor(binding.studioChar);
     binding.studioBounce=binding.activeProfile&&!binding.preview&&
-        studioAllows(binding.root,binding.object)&&IsGluteBounceBinding(binding);
+        prof&&prof->glute.enabled&&prof->bounce.enabled&&IsGluteBounceBinding(binding);
+  }
   RebuildBoneIndex();
 }
 
@@ -1891,7 +1941,8 @@ bool Update(Binding& binding,const Profile* profile,int& buildsRemaining) {
     Retire(binding);
     return binding.destroying;
   }
-  const auto& settings=Settings(binding,*profile);
+  const auto settings=Settings(binding,*profile);
+  const float desiredBlend=EffectiveBlend(binding,*profile);
   // Omitted overrides have to recover the native constructor defaults.
   if(binding.host.Get()&&
       (binding.settings.radius.has_value()!=settings.radius.has_value()||
@@ -1970,7 +2021,7 @@ bool Update(Binding& binding,const Profile* profile,int& buildsRemaining) {
         (binding.strippedDownstreamTeams.size()>=binding.downstreamCloths.size())?120:15;
   }
   const bool settingsChanged=!(binding.settings==settings);
-  const bool blendChanged=binding.blend!=profile->blend;
+  const bool blendChanged=binding.blend!=desiredBlend;
   if(settingsChanged||blendChanged){
     Require(Alive(component),"native cloth component retired");
     if(!RuntimeShapes::ActiveInHierarchy(binding.host.Get()))return true;
@@ -1978,18 +2029,18 @@ bool Update(Binding& binding,const Profile* profile,int& buildsRemaining) {
       const auto data=Ref::Make(Call(GameAnimationCloth::api.data,component),false);
       Require(data.Get(),"native cloth configuration retired");
       WriteSettings(data.Get(),settings);
-      Set(data.Get(),api.blend,profile->blend);
+      Set(data.Get(),api.blend,desiredBlend);
       // Keep the owned component's animated properties and their native
       // cached values in sync with the serialized settings.
       Call(api.initProperties,component);
     }
     if(blendChanged){
-      GameAnimationCloth::Write(component,{1.f,profile->blend});
-      PhysicsRuntime::SetGlobalClothBlend(component,profile->blend);
+      GameAnimationCloth::Write(component,{1.f,desiredBlend});
+      PhysicsRuntime::SetGlobalClothBlend(component,desiredBlend);
     }
     if(settingsChanged)Call(api.setParameterChange,component);
     binding.settings=settings;
-    binding.blend=profile->blend;
+    binding.blend=desiredBlend;
   }
   return false;
 }
@@ -2031,8 +2082,7 @@ void ApplyGluteBounce() noexcept {
        !active.load(std::memory_order_relaxed)||
        RuntimeControls::panel.modsHidden||RuntimeControls::panel.stopping)return;
     const auto& physCfg=StudioPhysicsConfig();
-    const auto& cfg=physCfg.bounce;
-    if(!physCfg.Active()||!physCfg.glute.enabled||!cfg.enabled){
+    if(!physCfg.AnyGluteActive()){
       for(auto& [k,b]:bindings)if(b.bounce.lastFrame>=0)b.bounce.Reset();
       return;
     }
@@ -2041,7 +2091,8 @@ void ApplyGluteBounce() noexcept {
     for(const auto& [k,b]:bindings){
       if(b.studioBounce&&b.activeProfile&&b.ready&&!b.destroying&&!b.failed&&!b.preview&&b.blend>0.f&&
          b.bounce.lastFrame!=frame&&Alive(b.host.Get())&&RuntimeShapes::ActiveInHierarchy(b.host.Get())){
-        anyGlute=true;break;
+        const auto* prof=physCfg.ResolveFor(b.studioChar);
+        if(prof&&prof->glute.enabled&&prof->bounce.enabled){anyGlute=true;break;}
       }
     }
     if(!anyGlute)return;
@@ -2064,20 +2115,23 @@ void ApplyGluteBounce() noexcept {
       return {omega*omega,std::clamp(g.damping,0.f,20.f),std::clamp(g.impulse,0.1f,2.5f),
               std::clamp(g.maxOffsetCm,0.f,20.f)*0.01f,std::clamp(g.stepHz,0.6f,5.f)};
     };
-    const GaitPack gaits[3]={pack(cfg.walk),pack(cfg.run),pack(cfg.sprint)};
-    const float runThresh=std::clamp(cfg.runThreshold,1.f,5.f);
-    const float sprintThresh=std::max(runThresh+0.2f,std::clamp(cfg.sprintThreshold,2.f,8.f));
-    const float idleExtraDamp=std::clamp(cfg.idleDecay,1.f,30.f)*0.5f;
 
     for(auto& [k,b]:bindings){
       void* anim=b.animator.Get();
       void* obj=b.object.Get();
       void* host=b.host.Get();
+      const auto* prof=b.studioBounce?physCfg.ResolveFor(b.studioChar):nullptr;
       if(!b.activeProfile||!b.ready||b.destroying||b.failed||b.preview||b.blend<=0.f||
-         !b.studioBounce||!Alive(anim)||!Alive(obj)||!Alive(host)||!RuntimeShapes::ActiveInHierarchy(host)){
+         !prof||!prof->glute.enabled||!prof->bounce.enabled||
+         !Alive(anim)||!Alive(obj)||!Alive(host)||!RuntimeShapes::ActiveInHierarchy(host)){
         b.bounce.Reset();
         continue;
       }
+      const auto& cfg=prof->bounce;
+      const GaitPack gaits[3]={pack(cfg.walk),pack(cfg.run),pack(cfg.sprint)};
+      const float runThresh=std::clamp(cfg.runThreshold,1.f,5.f);
+      const float sprintThresh=std::max(runThresh+0.2f,std::clamp(cfg.sprintThreshold,2.f,8.f));
+      const float idleExtraDamp=std::clamp(cfg.idleDecay,1.f,30.f)*0.5f;
       if(b.bounce.lastFrame==frame)continue;
       void* firstBone=nullptr;
       for(const auto& t:b.targets){

@@ -80,7 +80,7 @@ inline constexpr OperatorNameEntry kKnownOperators[]={
   {"pograni", u8"骏卫",        "Pogranichnik"},
   {"zhuangfy",u8"庄方宜",      "Zhuang Fangyi"},
   {"mifu",    u8"弭弗",        "Mi Fu"},
-  {"lizhiyan",u8"讵",          "Arcane"},
+  {"lizhiyan",u8"诀",          "Arcane"},
   {"camille", u8"卡缪",        "Camille"},
   {"typhoea", u8"提弗洛斯",    "Typhoeus"},
   {"liino",   u8"梨诺",        "Liino"},
@@ -96,12 +96,6 @@ inline const char* KnownOperatorName(std::string_view id,bool english) noexcept 
     if(code==row.code)return english?row.en:row.zh;
   }
   return nullptr;
-}
-// EFF-EX: operators whose in-game files describe them as a child or teenager (Rossi, Kay, Mimino, Lifeng).
-// The adult-only studio features (body overlays, glow tattoo, chest/glute physics) never apply to them.
-inline bool IsMinorOperator(std::string_view id) noexcept {
-  const auto code=ShortCharacterCode(id);
-  return code=="wulfa"||code=="sweetpie"||code=="mimino"||code=="lifeng";
 }
 inline const char* WeaponTypeLabel(std::string_view wpnId,bool english) noexcept {
   if(!IsWeaponId(wpnId))return nullptr;

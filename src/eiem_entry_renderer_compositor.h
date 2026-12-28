@@ -1043,6 +1043,7 @@ inline std::shared_ptr<PooledCloneEntry> AcquirePooledClone(const PooledCloneKey
     const bool sameShader = existing && ((!effShaderPtr && !existing->shader.handle) || (existing->shader.Get() == effShaderPtr));
     if (sameBase && sameShader && UnityApi::Alive(existing->clonedMat.Get())) {
       ++existing->refCount;
+      if (UnityApi::Alive(effShaderPtr)) ++shaderCloneRevision;
       return existing;
     }
     // Stale/reused address: detach from map without destroying if old dead records still hold
@@ -1276,6 +1277,9 @@ inline void FlushRecord(RendererRecord& rec) {
           } else if (releaseDepth && rec.hw.clonedMaterial.Get() != nullptr && !rec.retiring) {
             rec.retiring = true;
             releasedRenderers.push_back(r);
+          }
+          if (!rec.hw.appliedShaderName.empty() && rec.hw.appliedShaderName != rec.native.slot0ShaderName) {
+            ++shaderCloneRevision;
           }
           rec.hw.appliedShader = {};
           rec.hw.appliedShaderName.clear();

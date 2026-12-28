@@ -1825,6 +1825,7 @@ do=
     target.material.float._Smoothness = 0
     target.material.float._Specular = 0.45 + $body_streak_level * 0.30
     target.material.float._Metallic = 0
+    target.material.float._UseEmission = 0
     target.material.float._EmissionBrightness = 0
     target.material.float._EnableStylizedFresnel = 0
     target.material.float._ShadowColorBrightness = 0.54 - $body_streak_level * 0.02
@@ -1856,6 +1857,7 @@ do=
     target.material.float._Smoothness = 0
     target.material.float._Specular = 0.45 + $body_streak_level * 0.30
     target.material.float._Metallic = 0
+    target.material.float._UseEmission = 0
     target.material.float._EmissionBrightness = 0
     target.material.float._EnableStylizedFresnel = 0
     target.material.float._ShadowColorBrightness = 0.54 - $body_streak_level * 0.02
@@ -2320,34 +2322,35 @@ void SyncBuiltInStudioVars(bool force) noexcept {
       seenPhysRev=physRev;
       const auto cfg=panel.physicsStudio.ReadConfig();
       if(auto it=variables.find(kBuiltInPhysicsPkgId);it!=variables.end()){
-        if(force||!hasLastPhys||!cfg.ClothParamsEqual(lastPhys)){
+        if(force||!hasLastPhys||cfg!=lastPhys){
           auto& v=it->second;
-          v["$motion_enabled"]=(cfg.Active()&&cfg.chest.enabled)?1.0:0.0;
-          v["$cloth_blend"]=double(cfg.chest.blend);
-          v["$cloth_world_inertia"]=double(cfg.chest.worldInertia);
-          v["$cloth_preview_world_inertia"]=double(cfg.chest.previewWorldInertia);
-          v["$cloth_local_inertia"]=double(cfg.chest.localInertia);
-          v["$cloth_world_inertia_smoothing"]=double(cfg.chest.worldInertiaSmoothing);
-          v["$cloth_damping"]=double(cfg.chest.damping);
-          v["$cloth_restoration"]=double(cfg.chest.restoration);
-          v["$cloth_max_angle"]=double(cfg.chest.maxAngle);
-          v["$cloth_max_distance"]=double(cfg.chest.maxDistance);
-          v["$cloth_preview_max_distance"]=double(cfg.chest.previewMaxDistance);
-          v["$cloth_gravity"]=double(cfg.chest.gravity);
+          const auto& g=cfg.global;
+          v["$motion_enabled"]=cfg.AnyChestActive()?1.0:0.0;
+          v["$cloth_blend"]=double(g.chest.blend);
+          v["$cloth_world_inertia"]=double(g.chest.worldInertia);
+          v["$cloth_preview_world_inertia"]=double(g.chest.previewWorldInertia);
+          v["$cloth_local_inertia"]=double(g.chest.localInertia);
+          v["$cloth_world_inertia_smoothing"]=double(g.chest.worldInertiaSmoothing);
+          v["$cloth_damping"]=double(g.chest.damping);
+          v["$cloth_restoration"]=double(g.chest.restoration);
+          v["$cloth_max_angle"]=double(g.chest.maxAngle);
+          v["$cloth_max_distance"]=double(g.chest.maxDistance);
+          v["$cloth_preview_max_distance"]=double(g.chest.previewMaxDistance);
+          v["$cloth_gravity"]=double(g.chest.gravity);
 
-          v["$glute_enabled"]=(cfg.Active()&&cfg.glute.enabled)?1.0:0.0;
-          v["$glute_blend"]=double(cfg.glute.blend);
-          v["$glute_gravity"]=double(cfg.glute.gravity);
-          v["$glute_world_inertia"]=double(cfg.glute.worldInertia);
-          v["$glute_preview_world_inertia"]=double(cfg.glute.previewWorldInertia);
-          v["$glute_local_inertia"]=double(cfg.glute.localInertia);
-          v["$glute_world_inertia_smoothing"]=double(cfg.glute.worldInertiaSmoothing);
-          v["$glute_damping"]=double(cfg.glute.damping);
-          v["$glute_restoration"]=double(cfg.glute.restoration);
-          v["$glute_max_angle"]=double(cfg.glute.maxAngle);
-          v["$glute_pose_ratio"]=double(cfg.glute.poseRatio);
-          v["$glute_max_distance"]=double(cfg.glute.maxDistance);
-          v["$glute_preview_max_distance"]=double(cfg.glute.previewMaxDistance);
+          v["$glute_enabled"]=cfg.AnyGluteActive()?1.0:0.0;
+          v["$glute_blend"]=double(g.glute.blend);
+          v["$glute_gravity"]=double(g.glute.gravity);
+          v["$glute_world_inertia"]=double(g.glute.worldInertia);
+          v["$glute_preview_world_inertia"]=double(g.glute.previewWorldInertia);
+          v["$glute_local_inertia"]=double(g.glute.localInertia);
+          v["$glute_world_inertia_smoothing"]=double(g.glute.worldInertiaSmoothing);
+          v["$glute_damping"]=double(g.glute.damping);
+          v["$glute_restoration"]=double(g.glute.restoration);
+          v["$glute_max_angle"]=double(g.glute.maxAngle);
+          v["$glute_pose_ratio"]=double(g.glute.poseRatio);
+          v["$glute_max_distance"]=double(g.glute.maxDistance);
+          v["$glute_preview_max_distance"]=double(g.glute.previewMaxDistance);
 
           if(force){
             effectiveRevisions[kBuiltInPhysicsPkgId]=0;
@@ -2355,11 +2358,12 @@ void SyncBuiltInStudioVars(bool force) noexcept {
           }else{
             Changed(kBuiltInPhysicsPkgId);
           }
-          if(!hasLastPhys||cfg.masterEnabled!=lastPhys.masterEnabled||cfg.characters!=lastPhys.characters){
+          if(!hasLastPhys||cfg.masterEnabled!=lastPhys.masterEnabled||
+             cfg.global.enabled!=lastPhys.global.enabled||cfg.perChar.size()!=lastPhys.perChar.size()){
             std::string ids;
-            for(const auto& id:cfg.characters)ids+=(ids.empty()?"":",")+id;
-            Log("[PHYSICS-STUDIO] master=%d chest=%d glute=%d bounce=%d characters=[%s]",int(cfg.masterEnabled),
-                int(cfg.chest.enabled),int(cfg.glute.enabled),int(cfg.bounce.enabled),ids.c_str());
+            for(const auto& [cid,pr]:cfg.perChar)if(pr.HasAnyActive())ids+=(ids.empty()?"":",")+cid;
+            Log("[PHYSICS-STUDIO] master=%d global=%d activeChars=[%s]",int(cfg.masterEnabled),
+                int(cfg.global.enabled),ids.c_str());
           }
           lastPhys=cfg;
           hasLastPhys=true;

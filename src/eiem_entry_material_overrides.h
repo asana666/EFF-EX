@@ -1,4 +1,5 @@
 #pragma once
+#include "eiem_entry_glow_overlay_shell.h"
 // EFF-EX module (ported onto upstream v2.0.32; included in TU6 eff_runtime_surface.cpp).
 namespace Entry {
 
@@ -70,10 +71,13 @@ bool MatchesShader(const std::string& pattern,const std::string& shaderName){
   return EiemGlobalMaterials::ShaderMatchesPattern(pattern,shaderName);
 }
 
-// Studio overlays: composited textures (milk, graffiti, tattoo ink, face, hair) and the glow tattoo set.
-// They belong to the character's own material, so they also follow a clone whose shader a renderer rule swapped.
-bool IsOverlayRule(const Rule& rule){
-  return rule.excludeFace||(rule.kind==Rule::Texture&&rule.texturePath.rfind("procedural:",0)==0);
+// Studio texture overlays (milk, graffiti, non-glow tattoo ink, face, hair) that live on the base map
+// and can safely follow a shader-swapped clone (e.g. body water streaks). Glow emission rules
+// (_EMISSION / _EmissionMap) are intentionally excluded so we never force _EMISSION=true onto a
+// HGRP/CharacterNPR + _SILK_STOCKINGS clone whose shader variant does not support emission.
+bool IsCloneSafeOverlayRule(const Rule& rule){
+  return rule.kind==Rule::Texture&&rule.texturePath.rfind("procedural:",0)==0&&
+         rule.texturePath.rfind("procedural:glow_tattoo",0)!=0;
 }
 
 std::array<float,4> ApplyHsvShift(std::array<float,4> c,const std::array<float,4>& params){
@@ -269,6 +273,7 @@ void RestoreProp(void* material,int id,const SavedProp& sp){
 }
 
 __declspec(noinline) void RestoreAll() noexcept {
+  RuntimeGlowOverlayShell::DestroyAll();
   for(auto& [matPtr,entry]:tracked){
     void* mat=entry.material.Get();
     if(mat==matPtr&&RuntimeShapes::Alive(mat)){
@@ -1864,7 +1869,8 @@ void Frame() noexcept {
         for(const auto& [root,ch]:candRoots){
           for(const auto& comp:R::Components(root)){
             void* rObj=comp.Get();
-            if(!RuntimeShapes::Alive(rObj)||RuntimeShapes::RendererKind(rObj)!=137)continue;
+            if(!RuntimeShapes::Alive(rObj)||RuntimeShapes::RendererKind(rObj)!=137||
+               RuntimeGlowOverlayShell::IsOwnOverlayRenderer(rObj))continue;
             if(api.shadowMode&&Scalar<int>(api.shadowMode,rObj)==3)continue;
             bool isVis=true;
             std::string rGoName;
@@ -1889,14 +1895,16 @@ void Frame() noexcept {
             for(size_t mi=0;mi<matList.size();++mi){
               void* mat=matList[mi];
               if(!RuntimeShapes::Alive(mat))continue;
-              auto sh=Ref::Make(Call(R::api.shader,mat),false);
+              void* baseMat=RendererCompositor::UnwrappedBaseMaterial(rObj,mat);
+              void* checkMat=(baseMat&&RuntimeShapes::Alive(baseMat))?baseMat:mat;
+              auto sh=Ref::Make(Call(R::api.shader,checkMat),false);
               if(!RuntimeShapes::Alive(sh.Get()))continue;
               if(String(Call(RuntimeShapes::api.name,sh.Get()))!="HGRP/CharacterNPR_Skin")continue;
-              std::string mn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,mat)));
+              std::string mn=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,checkMat)));
               bool isFace=(mn.find("face")!=std::string::npos);
               if(!isFace&&api.getMaterialTexture&&bmId!=0){
                 int bid=bmId;void* ba[]={&bid};
-                void* bt=RuntimeMaterials::UnwrapOriginalBaseMap(SafeGetMaterialTexture(mat,bmId));
+                void* bt=RuntimeMaterials::UnwrapOriginalBaseMap(SafeGetMaterialTexture(checkMat,bmId));
                 if(RuntimeShapes::Alive(bt)){
                   if(EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,bt))).find("face")!=std::string::npos)isFace=true;
                 }
@@ -2442,7 +2450,7 @@ void Frame() noexcept {
                            sceneRev!=RuntimeCharacterScanner::sceneOwnerRevision;
   const bool controlsChanged=controlRevision!=revision;
   auto tickGlowAnim=[&]() noexcept {
-    if(!api.propertyId||tracked.empty())return;
+    if(!api.propertyId)return;
     static uint64_t cachedGlowRev=~uint64_t(0);
     static bool cachedGlowAnim=false;
     static EiemGlobalMaterials::Config cachedGlowCfg;
@@ -2461,7 +2469,8 @@ void Frame() noexcept {
         }
       }
     }
-    if(!cachedGlowAnim)return;
+    RuntimeGlowOverlayShell::TickFrame(now,cachedGlowCfg,panel.modsHidden||panel.stopping);
+    if(!cachedGlowAnim||tracked.empty())return;
     try{
       const auto& gcfg=cachedGlowCfg;
       static int emColId=0,emBriId=0;
@@ -2473,7 +2482,7 @@ void Frame() noexcept {
       }
       const double tSec=double(now)*0.001;
       for(auto& [matPtr,entry]:tracked){
-        if(entry.shaderName!="HGRP/CharacterNPR_Skin"&&entry.overlayShader!="HGRP/CharacterNPR_Skin")continue;
+        if(entry.shaderName!="HGRP/CharacterNPR_Skin")continue;
         if(!entry.saved.count(emColId)||!entry.saved.count(emBriId))continue;
         void* mat=entry.material.Get();
         if(mat!=matPtr||!RuntimeShapes::Alive(mat))continue;
@@ -2663,6 +2672,16 @@ void Frame() noexcept {
     };
     std::unordered_map<void*,MatVisit> uniqueMats;
     std::set<void*> seenRenderers;
+    struct SwappedSkinSlot {
+      size_t slotIdx=0;
+      void* baseMat=nullptr;
+      std::string character;
+    };
+    struct SwappedSkinHost {
+      size_t totalSlots=0;
+      std::vector<SwappedSkinSlot> slots;
+    };
+    std::unordered_map<void*,SwappedSkinHost> swappedSkinHosts;
     const bool anyMeshFilter=std::any_of(appliedRules.begin(),appliedRules.end(),[](const Rule& r){return !r.mesh.empty();});
 
     const bool rescanRoots=ownersChanged;
@@ -2672,7 +2691,8 @@ void Frame() noexcept {
         Root candidate{owner.root,{},owner.character,owner.isCharacter,owner.isUiModel};
         for(const auto& comp:R::Components(rootPtr)){
           auto obj=comp.Get();
-          if(RuntimeShapes::Alive(obj)&&RuntimeShapes::RendererKind(obj))
+          if(RuntimeShapes::Alive(obj)&&RuntimeShapes::RendererKind(obj)&&
+             !RuntimeGlowOverlayShell::IsOwnOverlayRenderer(obj))
             candidate.renderers.push_back(Ref::Make(obj,true));
         }
         found=roots.insert_or_assign(rootPtr,std::move(candidate)).first;
@@ -2682,7 +2702,8 @@ void Frame() noexcept {
       if(!owner.isUiModel&&!RuntimeCharacterScanner::IsRootActive(rootPtr))continue;
       for(const auto& comp:found->second.renderers){
         auto rObj=comp.Get();
-        if(!RuntimeShapes::Alive(rObj)||!seenRenderers.insert(rObj).second)continue;
+        if(!RuntimeShapes::Alive(rObj)||RuntimeGlowOverlayShell::IsOwnOverlayRenderer(rObj)||
+           !seenRenderers.insert(rObj).second)continue;
         if(api.shadowMode&&Scalar<int>(api.shadowMode,rObj)==3)continue;
         if(!isRendererVisibleFast(rObj))continue;
         std::string meshName,sourceMeshName;
@@ -2700,6 +2721,9 @@ void Frame() noexcept {
             auto shader=Ref::Make(Call(R::api.shader,mat),false);
             if(RuntimeShapes::Alive(shader.Get())){
               it->second.shaderName=String(Call(RuntimeShapes::api.name,shader.Get()));
+              if(it->second.shaderName=="HGRP/CharacterNPR_VFX"){
+                RuntimeGlowOverlayShell::ObserveVfxShader(shader.Get(),mat);
+              }
             }
             try{it->second.isFace=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,mat))).find("face")!=std::string::npos;}catch(...){}
           }
@@ -2717,7 +2741,10 @@ void Frame() noexcept {
           if(!owner.paths.empty())it->second.paths.insert(owner.paths.begin(),owner.paths.end());
           return it->second;
         };
-        for(auto mat:R::ReferenceArray(matsArr.Get())){
+        const auto matRefs=R::ReferenceArray(matsArr.Get());
+        const bool isSkinned=(RuntimeShapes::RendererKind(rObj)==137);
+        for(size_t slotIdx=0;slotIdx<matRefs.size();++slotIdx){
+          void* mat=matRefs[slotIdx];
           if(!RuntimeShapes::Alive(mat))continue;
           // While a compositor clone is shown, keep the material behind it up to date as well: it is what
           // the next clone copies and what comes back afterwards. Otherwise its overlays would be restored.
@@ -2725,7 +2752,14 @@ void Frame() noexcept {
           std::string baseShader;
           if(base!=mat&&RuntimeShapes::Alive(base))baseShader=visitMaterial(base).shaderName;
           auto& visit=visitMaterial(mat);
-          if(!baseShader.empty()&&baseShader!=visit.shaderName)visit.overlayShader=std::move(baseShader);
+          if(!baseShader.empty()&&baseShader!=visit.shaderName){
+            visit.overlayShader=baseShader;
+            if(isSkinned&&baseShader=="HGRP/CharacterNPR_Skin"&&!visit.isFace&&!owner.isUiModel){
+              auto& host=swappedSkinHosts[rObj];
+              host.totalSlots=matRefs.size();
+              host.slots.push_back({slotIdx,base,visit.character});
+            }
+          }
         }
       }
     }
@@ -2774,6 +2808,7 @@ void Frame() noexcept {
     size_t appliedMaterials=0,appliedProps=0;
     std::unordered_set<void*> activeBaseMapMats;
     std::unordered_set<void*> activeEmissionMats;
+    std::unordered_map<void*,void*> baseMatGlowTex;
     int newCompositesThisFrame=0;
     ++RuntimeMaterials::compositePassSerial;
     bool deferredComposites=false,retryComposites=false;
@@ -2793,8 +2828,6 @@ void Frame() noexcept {
       const auto& [matPtr,visit]=*visited;
       if(visit.shaderName.empty()||!RuntimeShapes::Alive(matPtr))continue;
       const bool shaderIsChar=visit.shaderName.rfind("HGRP/Character",0)==0||visit.shaderName.find("Character")!=std::string::npos;
-
-      const bool minorCharacter=EiemCharacterMods::IsMinorOperator(visit.character);
 
       std::string rawMatName;
       try{rawMatName=String(Call(RuntimeShapes::api.name,matPtr));}catch(...){}
@@ -2821,8 +2854,7 @@ void Frame() noexcept {
       std::map<int,PropGroup> byPropRaw;
       for(size_t ri=0;ri<appliedRules.size();++ri){
         const auto& rule=appliedRules[ri];
-        const bool overlay=IsOverlayRule(rule);
-        if(overlay&&minorCharacter)continue;
+        const bool overlay=IsCloneSafeOverlayRule(rule);
         if(!MatchesShader(rule.shader,visit.shaderName)&&
            !(overlay&&!visit.overlayShader.empty()&&MatchesShader(rule.shader,visit.overlayShader)))continue;
         if(!rule.character.empty()&&rule.character!=visit.character)continue;
@@ -3026,6 +3058,7 @@ void Frame() noexcept {
                   void* ta[]={&pid,lease->source.Get()};
                   Call(api.texture,matPtr,ta);
                   if(isGlowTex){
+                    baseMatGlowTex[matPtr]=lease->source.Get();
                     static std::unordered_map<void*,std::string> lastGlowLog;
                     if(lastGlowLog[matPtr]!=texRule.texturePath){
                       lastGlowLog[matPtr]=texRule.texturePath;
@@ -3070,6 +3103,31 @@ void Frame() noexcept {
     }
 
     if(deferredComposites){dirty=true;nextDirtyScan=now+50;}else if(retryComposites){dirty=true;nextDirtyScan=now+200;}
+
+    // Sync additive VFX glow overlay shells for body SMRs whose skin shader was swapped (e.g. body water streaks).
+    // Skip tearing down existing shells while a composite/glow texture is mid-bake (deferred to next 50ms pass).
+    if(!deferredComposites){
+      std::unordered_map<void*,RuntimeGlowOverlayShell::OverlayRequest> shellReqs;
+      for(const auto& [hostSmr,info]:swappedSkinHosts){
+        RuntimeGlowOverlayShell::OverlayRequest req;
+        req.hostSmr=hostSmr;
+        req.totalSlots=info.totalSlots;
+        for(const auto& slot:info.slots){
+          auto git=baseMatGlowTex.find(slot.baseMat);
+          if(git==baseMatGlowTex.end()||!RuntimeShapes::Alive(git->second))continue;
+          if(!req.glowTex){
+            req.glowTex=git->second;
+            req.sampleBaseMat=slot.baseMat;
+            req.character=slot.character;
+          }
+          req.skinSlots.push_back(slot.slotIdx);
+        }
+        if(req.glowTex&&!req.skinSlots.empty()){
+          shellReqs.emplace(hostSmr,std::move(req));
+        }
+      }
+      RuntimeGlowOverlayShell::Sync(shellReqs,now,panel.globalMaterials.ReadConfig());
+    }
 
     // Granularly restore any previously modified property that is no longer targeted
     for(auto it=tracked.begin();it!=tracked.end();){

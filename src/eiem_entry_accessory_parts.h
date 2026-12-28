@@ -578,6 +578,24 @@ bool AccessoryAlive(const AccessoryInstance& inst) noexcept {
   return Alive(inst.go.Get()) && Alive(inst.smr.Get()) && Alive(inst.mesh.Get());
 }
 
+std::vector<std::weak_ptr<AccessoryInstance>> mountedAccessories;
+
+bool AccessoryPackageVisible(const std::string& package) noexcept {
+  try {
+    for (size_t i = 0; i < mountedAccessories.size();) {
+      const auto inst = mountedAccessories[i].lock();
+      if (!inst || !AccessoryAlive(*inst)) {
+        mountedAccessories[i] = std::move(mountedAccessories.back());
+        mountedAccessories.pop_back();
+        continue;
+      }
+      if (inst->visibleState != 0 && inst->part && inst->part->package == package) return true;
+      ++i;
+    }
+  } catch (...) {}
+  return false;
+}
+
 namespace AccessoryAlign {
 inline void AnalyzeAccessoryMesh(AccessoryInstance& inst) noexcept;
 inline void RetryDualBreastRestPose(AccessoryInstance& inst) noexcept;
@@ -722,6 +740,7 @@ std::shared_ptr<AccessoryInstance> MountAccessory(const std::shared_ptr<Accessor
         part->package.c_str(), part->part.c_str(), mount.bones.size(), int(inst->ownsMesh), inst->basePoses.size(),
         inst->shapes.size(), part->shapeControls.size(), int(bool(inst->animationOwner)),
         int(inst->bustLSlot >= 0 && inst->bustRSlot >= 0), inst->layer, inst->renderMask);
+    mountedAccessories.push_back(inst);
     return inst;
   } catch (const std::exception& e) {
     error = e.what();

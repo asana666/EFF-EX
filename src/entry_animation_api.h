@@ -433,6 +433,7 @@ void CompleteMasterJob() noexcept;
 void SetTimelineActors(std::map<void*, UnityApi::Ref> next);
 extern std::map<void*, UnityApi::Ref> timelineActors;  // EFF-EX body sculpt reads Timeline actors (TU5)
 bool IsDrivenBone(void* bone) noexcept;
+void TelemetryCounts(size_t& outRoots, size_t& outBindings) noexcept;
 bool StripFixedRootWriteFlagsForComponent(void* component, const char* tag, int32_t* ioLastStrippedTeam = nullptr) noexcept;
 void RunMagicaWithPreviewGuard(void* manager, void* info, void (*update)(void*, void*)) noexcept;
 }

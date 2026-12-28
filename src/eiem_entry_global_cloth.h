@@ -204,17 +204,43 @@ struct Api {
 using PerformInitFn=void(*)(void*,void*,void*);
 PerformInitFn originalPerformInit=nullptr;
 
+bool IsExcludedTransientPath(const std::string& p,bool excludeWidgets=true) noexcept {
+  if(p.empty())return false;
+  std::string lo=p;
+  for(char& c:lo)if(c>='A'&&c<='Z')c=char(c-'A'+'a');
+  return lo.find("abilityentity_")!=std::string::npos||
+         lo.find("/abilityentities/")!=std::string::npos||
+         lo.find("/effects/")!=std::string::npos||
+         lo.find("/fx/")!=std::string::npos||
+         lo.find("p_fx")!=std::string::npos||
+         lo.find("projectile")!=std::string::npos||
+         (excludeWidgets&&lo.find("att_widget_")!=std::string::npos);
+}
+
+// EFF-EX: the built-in weather package always carries global renderer rules, but none of them target
+// combat widgets. Only a real Mod's rules may switch upstream's widget exclusion (v2.0.40) off.
+bool ModHasGlobalRendererRules() noexcept {
+  if(!RuntimeControls::renderRules.hasGlobalRendererRules)return false;
+  for(const auto& [owner,rule]:RuntimeControls::renderRules.rendererRules)
+    if(owner&&rule&&rule->global&&owner->id.rfind("__EFF_EX_BuiltIn_",0)!=0)return true;
+  return false;
+}
+
 void PerformInit(void* self,void* path,void* info) {
   originalPerformInit(self,path,info);
   if(!api.performRoot||!RuntimeShapes::enabled||!RuntimeShapes::Main())return;
   if(RuntimeControls::globalCloths.empty()&&!RuntimeControls::renderRules.hasGlobalRendererRules)return;
   try {
+    auto logical=Models::NormalizeAssetPath(String(path));
+    // Short-lived combat/skill widgets (e.g. attachment/att_widget_*_postmodel) spawn repeatedly
+    // mid-fight and would otherwise trigger BeyondBoneCloth team builds & global ownerRevision rescans;
+    // still track them when a Mod explicitly defines global RendererRules so surface rules can match.
+    if(IsExcludedTransientPath(logical,!ModHasGlobalRendererRules()))return;
     if(performance.size()>=64){
       for(auto it=performance.begin();it!=performance.end();)
         if(!it->second.owner.Get()||!Alive(it->second.root.Get()))it=performance.erase(it);
         else ++it;
     }
-    auto logical=Models::NormalizeAssetPath(String(path));
     void* root=nullptr;
     il2cpp_field_get_value(self,api.performRoot,&root);
     if(!Alive(root))return;
@@ -1451,21 +1477,10 @@ void Reconcile(bool lifecycleChanged,bool overlayChanged=false) {
     }
     live.insert_or_assign(object,ModelSource{ref,std::move(effectiveOwner),std::move(logical),kind});
   };
-  const auto isExcludedClonePath=[](const std::string& p) noexcept -> bool {
-    if(p.empty())return false;
-    std::string lo=p;
-    for(char& c:lo)if(c>='A'&&c<='Z')c=char(c-'A'+'a');
-    return lo.find("abilityentity_")!=std::string::npos||
-           lo.find("/abilityentities/")!=std::string::npos||
-           lo.find("/effects/")!=std::string::npos||
-           lo.find("/fx/")!=std::string::npos||
-           lo.find("p_fx")!=std::string::npos||
-           lo.find("projectile")!=std::string::npos;
-  };
   for(const auto& [key,clone]:Models::liveControlledClones)
-    if(!isExcludedClonePath(clone.path))add(clone.root,clone.path,OwnerKind::Standalone);
+    if(!IsExcludedTransientPath(clone.path))add(clone.root,clone.path,OwnerKind::Standalone);
   for(const auto& [key,clone]:Models::liveMaterialClones)
-    if(!isExcludedClonePath(clone.path))add(clone.root,clone.path,OwnerKind::Standalone);
+    if(!IsExcludedTransientPath(clone.path))add(clone.root,clone.path,OwnerKind::Standalone);
   for(const auto& [key,model]:Models::liveHelperModels){
     if(model.classified&&!model.IsClothOrPoseCandidate())continue;
     auto hlp=model.helper.Get();
@@ -1485,7 +1500,7 @@ void Reconcile(bool lifecycleChanged,bool overlayChanged=false) {
       if(RuntimeShapes::api.name){
         try {
           const auto rootName=String(Call(RuntimeShapes::api.name,hRoot));
-          if(isExcludedClonePath(rootName))continue;
+          if(IsExcludedTransientPath(rootName))continue;
         }catch(...){}
       }
     }
@@ -1504,7 +1519,10 @@ void Reconcile(bool lifecycleChanged,bool overlayChanged=false) {
   for(auto it=performance.begin();it!=performance.end();){
     auto& source=it->second;
     if(!source.owner.Get()||!Alive(source.root.Get()))it=performance.erase(it);
-    else {add(source.root,source.path,source.kind,source.owner);++it;}
+    else {
+      if(!IsExcludedTransientPath(source.path))add(source.root,source.path,source.kind,source.owner);
+      ++it;
+    }
   }
   for(const auto& [key,part]:Models::liveParts)if(part.part.Get())
     add(part.root,part.path,part.model.handle?OwnerKind::World:OwnerKind::Standalone,part.model);
@@ -2457,7 +2475,7 @@ void MaintainAuthoredPhysics(bool enabled) noexcept {
         if(Alive(go))scanRoot(Ref::Make(go,true),tlAnim,{},OwnerKind::Timeline);
       }
       for(const auto& [k,perf]:performance)
-        if(perf.root.Get())scanRoot(perf.root,perf.owner,perf.path,OwnerKind::Performance);
+        if(perf.root.Get()&&!IsExcludedTransientPath(perf.path))scanRoot(perf.root,perf.owner,perf.path,OwnerKind::Performance);
       {
         const OwnerKind stageKind=RuntimeStage::HasActiveUIModel()?OwnerKind::Preview:OwnerKind::Standalone;
         struct StageAuthCtx { decltype(scanRoot)& fn; OwnerKind kind; } ctx{scanRoot,stageKind};
@@ -2859,6 +2877,10 @@ bool IsDrivenBone(void* bone) noexcept {
   if(it==boneToBinding.end()||!it->second)return false;
   const auto& b=*it->second;
   return b.ready&&!b.destroying&&!b.failed&&b.blend>0.f;
+}
+void TelemetryCounts(size_t& outRoots, size_t& outBindings) noexcept {
+  outRoots = roots.size();
+  outBindings = bindings.size();
 }
 
 void RunMagicaWithPreviewGuard(void* manager,void* info,void (*update)(void*,void*)) noexcept {

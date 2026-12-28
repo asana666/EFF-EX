@@ -127,6 +127,7 @@ struct State {
   bool hasInteractFaceRules = false;
   bool anyPointerConsumer = false;
   bool anyPointerUsesWheel = false;
+  bool anyPointerUsesOverUi = false;
   bool anySpringConsumer = false;
   bool anyLookAtMouseConsumer = false;
   std::string character;
@@ -184,6 +185,7 @@ extern bool hasMouseFaceRules;
 extern bool hasInteractFaceRules;
 extern uint64_t faceRuleRevision;
 extern bool anyPointerConsumer;
+extern bool anyPointerUsesOverUi;
 extern bool anySpringConsumer;
 extern bool anyLookAtMouseConsumer;
 extern RenderRules renderRules;
@@ -319,6 +321,7 @@ using RequestSwitchMaterial = SwitchMaterialLease (*)(const MaterialSwitchOwner&
 using IsSwitchMaterialWarmFn = bool (*)(const MaterialSwitchOwner&, const std::string&,
                                         const std::string&, bool, bool) noexcept;
 struct ModelVisibility {
+  Ref root;
   std::vector<Ref> renderers;
   int sampledFrame = -2;
   bool visible = false;
@@ -372,6 +375,9 @@ struct Bound {
     uint64_t failedControlsRev = ~uint64_t(0);
     bool pendingTarget = false, settled = false, prevWantVisible = false;
     bool scoped = false, waiting = false, slotChanged = false, holdingForSibling = false, deferredForInactive = false;
+    Ref bindingSource;
+    bool bindingPending = false;
+    ULONGLONG bindingRetryAt = 0;
     ULONGLONG failedAt = 0;
   };
   std::shared_ptr<LazyMaterial> lazyMaterial;
@@ -535,5 +541,20 @@ bool TryCachedWorldPresent(bool& outPresent) noexcept;
 namespace RuntimeAnimations {
 void Frame(double elapsed, int frame, bool focused);
 }
+
+namespace RuntimePerf {
+bool IsSampling() noexcept;
+bool IsAbTestRunning() noexcept;
+void ResetIfActive() noexcept;
+void BeginFrame(int frame, int64_t nowQpc, int64_t freq) noexcept;
+void AddBucketTicks(EiemPerf::Bucket bucket, int64_t ticks) noexcept;
+void EndFrame(int frame, int64_t nowQpc, bool modsHidden, bool inLoading, bool videoCg) noexcept;
+void RecordDemandLoad(uint64_t bundleHash, const std::string& modsSummary, double prepareMs,
+                      size_t openedHeaders, size_t preparedInputs, size_t materials,
+                      double headerReadMs = 0.0, double materialBuildMs = 0.0,
+                      double texturePrepMs = 0.0) noexcept;
+void HandleCommand(EiemControlPanel::Action action) noexcept;
+void PollSystemMemoryOffMainThread(bool force = false) noexcept;
+}  // namespace RuntimePerf
 
 }  // namespace Entry

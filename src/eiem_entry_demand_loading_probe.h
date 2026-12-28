@@ -1532,11 +1532,11 @@ void ApplyAppearance(InstalledGeneration& next){
 }
 std::shared_ptr<const InstalledGeneration> BuildInstalledGeneration(
     const std::shared_ptr<const std::vector<Package>>& expectedPackages={},unsigned textureMaxSize=0,
-    const EiemCharacterMods::Choices& choices={},bool legacyLuaPanels=false){
+    const EiemCharacterMods::Choices& choices={},bool legacyLuaPanels=false,bool allowModJunctions=false){
   auto begin=std::chrono::steady_clock::now();std::map<std::string,std::shared_ptr<N::Author>> next;auto graph=std::make_shared<std::vector<Package>>();std::vector<EiemMeshTargetDirectory::Target> selected;
   EiemDemandGenerationDiff::Snapshot snapshot;
   auto previous=std::atomic_load(&installedGeneration);
-  auto roots=DiscoverModRoots();
+  auto roots=DiscoverModRoots(allowModJunctions);
   struct PreparedMod {
     std::filesystem::path root;
     std::string mod;
@@ -1773,11 +1773,12 @@ std::shared_ptr<const InstalledGeneration> PrepareInstalledGeneration(
     const std::shared_ptr<const std::vector<Package>>& expectedPackages){
   auto current=CurrentInstalledGeneration();
   const auto config=settings.Get();
-  return BuildInstalledGeneration(expectedPackages,config.modTextureMaxSize,current?current->appearanceChoices:EiemCharacterMods::Choices{},config.legacyLuaPanels);
+  return BuildInstalledGeneration(expectedPackages,config.modTextureMaxSize,current?current->appearanceChoices:EiemCharacterMods::Choices{},config.legacyLuaPanels,config.allowModJunctions);
 }
 std::shared_ptr<const InstalledGeneration> PrepareInstalledGeneration(unsigned textureMaxSize){
   auto current=CurrentInstalledGeneration();
-  return BuildInstalledGeneration({},textureMaxSize,current?current->appearanceChoices:EiemCharacterMods::Choices{},settings.Get().legacyLuaPanels);
+  const auto config=settings.Get();
+  return BuildInstalledGeneration({},textureMaxSize,current?current->appearanceChoices:EiemCharacterMods::Choices{},config.legacyLuaPanels,config.allowModJunctions);
 }
 std::shared_ptr<const InstalledGeneration> PrepareHiddenGeneration(EiemCharacterMods::Choices choices){
   auto next=std::make_shared<InstalledGeneration>();next->serial=++installedGenerationSerial;
@@ -1793,7 +1794,13 @@ void PublishInstalledGeneration(std::shared_ptr<const InstalledGeneration> next)
   if(!next)return;
   bool anyModPhysics=false;
   for(const auto& row:next->authors){
-    if(row.second&&row.second->catalog&&row.second->catalog->HasPhysicsResources()){anyModPhysics=true;break;}
+    if(row.second&&row.second->catalog){
+      // Evict cross-Mod borrowedInput handles at publication time so neither the F10
+      // Prepare->Commit window nor Appearance Switch reuse can retain a donor Mod's
+      // stale DDS file handle across generations.
+      row.second->catalog->PrepareForReuse();
+      if(row.second->catalog->HasPhysicsResources())anyModPhysics=true;
+    }
   }
   PhysicsRuntime::SetHasModPhysicsGroups(anyModPhysics);
   EiemDemandTextureBuild::ClearVolatileDigests();
@@ -1877,7 +1884,7 @@ std::shared_ptr<const std::vector<Package>> ReadInstalledPackages(const EiemGlob
   EiemCharacterMods::Choices choices;
   try{choices=EiemCharacterMods::ReadChoices(gameDirectory/"plugin"/"eff_appearance.ini");}
   catch(const std::exception& error){Log("[EFF-APPEARANCE] settings=%s",error.what());}
-  auto next=BuildInstalledGeneration({},config.modTextureMaxSize,choices,config.legacyLuaPanels);
+  auto next=BuildInstalledGeneration({},config.modTextureMaxSize,choices,config.legacyLuaPanels,config.allowModJunctions);
   if(next&&next->packages){
     auto excluded=FindGlobalShortcutConflicts(*next->packages,config,"DEMAND-INIT-MOD-SKIP",next->standalone.get());
     if(!excluded.empty())next=ExcludeModsFromGeneration(next,excluded);

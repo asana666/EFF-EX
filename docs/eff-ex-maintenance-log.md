@@ -2,7 +2,7 @@
 
 > **用途**：記錄 EFF-EX 每次同步上游與修正時做了什麼、目前狀態、還沒做完的事。之後接手時（不論人或 AI）先讀這份，不需要重新翻對話。
 > 每次有新動作就更新「目前狀態」和「待辦」，並在「時間軸」最上面加一筆。
-> 最後更新：2026-12-22 18:25（台北時間）
+> 最後更新：2026-12-28 10:55（台北時間）
 
 ## 作業規則（使用者指定）
 
@@ -10,25 +10,29 @@
 - 一律用中文回答。
 - **改完直接推 GitHub `main`，不用等使用者實測**（2026-12-22 14:57 指定）。推之前仍要通過編譯檢查；每次修改各自一個 commit，方便單獨回退。
 - 出問題時用 `git revert` 回退該 commit 再推，不要用 force push 改寫歷史。
-- 限制：2026-12-22 時 Claude 的雲端環境沒有這個 repo 的推送權限（使用者的 GitHub 帳號尚未連結）。連結之前由使用者在自己電腦推送。
+- 分工（2026-12-22 15:02 起）：Claude 沒有這個 repo 的推送權限，由 Claude 改好、過編譯檢查、寫進使用者資料夾並附上提交指令；使用者推送；使用者說推了之後，Claude 比對 GitHub 與檢查過的版本。
+- **提交時不要弄掉子模組連結**：`EFF-Mod-Manager`、`tools/Blender`、`tools/AnimeStudio` 三個資料夾必須存在（空的也可以），否則 `git add -A` 會把連結當成刪除（`671ac98` 就是這樣掉的）。
 
-## 目前狀態（2026-12-22）
+## 目前狀態（2026-12-28）
 
 | 項目 | 狀態 |
 | --- | --- |
-| 版本 | **EFF-EX v1.1**（`VERSION` 第一行 1.1），上游基準 ssice-a/EFF **v2.0.37** |
-| GitHub `asana666/EFF-EX` main | `ffab3df` ＋ v1.1 版號提交（2026-12-22 發布 tag `v1.1`），上游基準 v2.0.37 |
-| 本機原始碼 | `C:\Users\asus\Desktop\EFF-EX\repo`（已編譯並實測 v2.0.37 合併版）。衣服疊圖功能已於 12-18 移除，只畫素體 |
+| 版本 | **EFF-EX v1.1**，上游基準 ssice-a/EFF **v2.0.43**（`994df12`） |
+| GitHub `asana666/EFF-EX` main | `671ac98`（物理與濕潤效果，2026-12-27）。v2.0.43 合併與清理等使用者推送 |
+| 本機原始碼 | 這次寫入 `C:\Users\admin\Desktop\EFF-EX-main`；另一台電腦的副本在 `C:\Users\asus\Desktop\EFF-EX\repo` |
 | 換行 | 使用者資料夾由 Windows git checkout，檔案是 **CRLF**。之後寫入檔案請維持 CRLF，避免整檔 diff |
-| 建置／實測 | v1.1（`ffab3df`）已於 2026-12-22 18:01 建置並部署至遊戲 `plugin\eff.dll`（12,195,840 bytes） |
-| 進行中 | 發布 **EFF-EX v1.1**（附 `examples/accessory_mods_reference/toys.ini` 與 `README.txt` 參考檔，不含資產） |
+| 建置／實測 | v2.0.43 合併版只做過交叉編譯與符號檢查，**還沒用 MSVC 建置，也沒有在遊戲裡測過** |
 | 已知限制 | 3D 烘焙接縫（正反面交界、脖子、大腿內側）會斷字或拉出殘影，整理工作延後（見待辦）。身體貼圖解析度上限，見「已知問題」 |
 
 ## 待辦
 
 - [x] **臉部疊圖變慢／不出現**：14:30 修正，使用者 14:48 確認正常。
 - [ ] **2026-12-22 12:50 的 6 項修正**：第 3 項（李芷妍衝刺）、第 4 項（自動對齊保留手調值）使用者已確認正常；第 1 項造成上一條的問題；磁碟快取的檔案數量尚未回報。
-- [ ] **併上游 v2.0.37**：已併入本機（15:00），等使用者建置實測。
+- [x] **併上游 v2.0.37**：2026-12-22 建置、實測並發布 v1.1。
+- [ ] **併上游 v2.0.43**：2026-12-28 已併入，等使用者推送、建置、實測（步驟見時間軸）。
+- [ ] **各分頁「仅看在场角色」**：2026-12-28 已加，等使用者實測（步驟見時間軸 10:55）。物理分頁沒有角色清單，等「角色名單」那一項做了再一起接上。
+- [ ] **下雨時「身體水痕」可能蓋掉淫紋發光**（使用者 12-28 決定延後）：`body_water_streaks` 預設開，會把皮膚 Shader 換成 `HGRP/CharacterNPR` 並關掉自發光，淫紋發光可能消失，塗鴉與牛奶也可能受影響。依程式碼推斷，未在遊戲驗證。暫時的做法：關掉「身體水痕」。
+- [ ] **胸部與臀部物理改成預設關閉＋角色名單**（使用者 12-28 決定延後）：目前預設對所有角色開啟，不能逐角色選，而且每幀多一次布料同步。只做成年角色。
 - [ ] **配飾掛 Mod 部件（伊冯玩具）**：
   - [x] 階段 1：`part:<pkg>/<Part>` 來源，蒙皮綁到目標角色自己的骨頭，沿用 Mod 的材質與形態鍵動畫（12:35）。
   - [x] 階段 2：每個角色的位置／旋轉／縮放，寫進每次掛載各自複製的網格綁定姿勢（12:35）。
@@ -47,11 +51,75 @@
   - 驗收：三種款式各重新烘焙一次，截圖脖子、身體兩側、大腿內側。
 - [ ] （之後再說）**B. UV 版型匯出**：輸出角色實際 UV 展開圖，讓使用者在上面直接畫，再用「自訂」以 UV 座標貼回，可完美對齊。每個身體模型、每種效果都要各畫一張。
 - [ ] （可選）身體貼圖只有 2048 時，把身體合成畫布最低提高到 4096（`kMinBody`）。代價見「已知問題」。
-- [ ] （可選）省資源，見「資源占用估算」：
-  - 淫紋發光 8192→4096，每個角色省約 64 MiB。
+- [ ] （可選）省資源，見「資源占用估算」（12-24 重新估算）：
+  - 淫紋發光貼圖自 12-21 起畫布是 4096，每個角色約 21 MiB（舊估算的 85 MiB 已過時），其中只有約 0.2% 有圖案。可用 `_EmissionMap` 的 tiling 只存有圖案的範圍，需要先在遊戲裡確認 Shader 支援。
+  - 淫紋的深色底會逼出一張身體合成圖（約 17～21 MiB）。可加「不畫底色」開關。
   - 合成後釋放快取，省 RAM。
 
 ## 時間軸（新的在上）
+
+### 2026-12-28 10:55 — 每個有角色清單的分頁都加上「★ 仅看在场角色」
+
+使用者要求：像原生 Mod 頁一樣，每個分頁都有這個開關，而且同步開關。**尚未在遊戲裡驗證。**
+
+- 材質、淫紋、身材、表情、掛飾五個分頁，在「編輯目標」那一列最後加上勾選框。它和原生 Mod 頁用同一個變數 `onlyLiveCharacters`，所以在任何一頁切換，其他頁都跟著變。
+- 行為和原生一致
+  - 在場角色加 ★ 並排在最前面。
+  - 目前選中的角色就算不在場也會保留在清單裡；「全局默认」永遠在。
+  - 沒有任何在場角色時不過濾，勾選框變灰。
+  - 不寫進設定檔，重開遊戲後回到關閉。
+- 剛切換上場、還沒掃描過的角色，也會直接出現在清單裡。
+- 在場名單改成面板開著時每秒檢查一次，有變才更新（`eiem_entry_controls.h` 的 `PanelCommands`）。上游只在打開面板時更新，面板開著換角色會看到舊名單。原生 Mod 頁也一起受惠。
+- 物理分頁沒有角色清單（設定對所有角色生效），所以沒有這個開關。
+- 「在場」的定義沿用原生：遊戲已載入的角色，包含小隊與介面模型，不只畫面上看得到的。
+- 驗證：8 個 TU 交叉編譯 0 錯誤，沒有新的未解析符號，非 COMDAT 重複定義 0。
+- 實測步驟
+  1. 在材質分頁勾選，切到身材、表情、掛飾、淫紋和 Mod 頁，都應該是勾選狀態；在 Mod 頁取消，其他頁也取消。
+  2. 勾選後打開「編輯目標」，只剩在場角色、目前選中的角色和「全局默认」。
+  3. 面板開著時換隊伍，約 1 秒內清單跟著更新。
+
+### 2026-12-28 10:40 — 併入上游 v2.0.38～v2.0.43（`994df12`），還原子模組連結，移除建置紀錄
+
+使用者 10:24 決定：下雨水痕與物理預設值兩點延後，先做合併與清理。以 `671ac98` 為底。**尚未在遊戲裡驗證。**
+
+- **上游主要內容**
+  - v2.0.38：延遲載入材質的參數與動畫註冊；INI 面板元件可靠右。
+  - v2.0.39：Mod 可用 INI 定義 3D 互動（滑鼠側鍵、鍵盤）；大場景互動與骨骼姿勢加速。
+  - v2.0.40：Ins 面板改版；效能監控頁與迷你效能視窗；戰鬥微卡頓修正（技能元件不再建立布料、衝刺殘影快照重複使用）。
+  - v2.0.41：修正 v2.0.40 面板在 AMD／錄影疊加層等環境卡死；可選的外部 Mod 資料夾連結（`allow_mod_junctions`，預設關）。
+  - v2.0.42：外觀 Mod 的快捷鍵（含 `[Animation*]`）只在角色出現在畫面上時有效。
+  - v2.0.43：修正大世界偶爾吃掉跳躍／攻擊輸入；延遲載入與合成穩定性；效能監控修正。
+- **衝突 9 處，5 個檔案**
+  - `README.md`、`README_EN.md`：保留 EFF-EX 自己的內容。
+  - `eiem_control_panel.h`：兩邊的 include 都保留。
+  - `eiem_entry_runtime_shapes.h`：變數變動時改用上游的「重新整理所有剩餘形態鍵」；`FrameTick` 保留 EFF-EX 四個呼叫，計入 Animation 的時間。
+  - `eiem_control_panel_win32.h`：採用上游新面板。EFF-EX 的 6 個工作室分頁改放在標題列下方（`DrawStudioNav`），設定頁改用上游標題列的按鈕；文字與底色經過 `StudioText`／`StudioFill`，淺色主題也看得清楚。
+- **自動合併後另外修的 3 處**
+  - 面板改成沒有輸入就休眠後，EFF-EX 分頁的延遲存檔、掃描結果、自動對齊狀態會等到滑鼠移動才更新。新增 `StudioWantsFrame`：有待存檔時或每 400 ms 重畫一次。
+  - `eiem_entry_global_cloth.h`：上游 v2.0.40 排除 `att_widget_*` 的條件是「沒有任何全域 Renderer 規則」，但內建的濕潤效果永遠帶有這種規則，等於把修正關掉。新增 `ModHasGlobalRendererRules`，只看真正的 Mod。
+  - `eiem_entry_controls.h`／`eiem_entry_accessory_parts.h`：v2.0.42 會讓「借用不在場角色 Mod 動畫的配飾」失去動畫快捷鍵。新增 `AccessoryPackageVisible`，配飾戴著而且看得到時，來源 Mod 的動畫快捷鍵照常有效。
+- **清理 `671ac98` 帶進來的問題**
+  - 還原三個被刪掉的子模組連結，指向上游 v2.0.43 的版本：`EFF-Mod-Manager` `12de7d4`、`tools/AnimeStudio` `0ea2cfe`、`tools/Blender` `44973f7`。
+  - `build_diag_v2.log`、`build_diag_v2.done`、`deploy_auto.log` 不再納入 git，並加入 `.gitignore`。舊提交裡仍看得到（內含本機路徑，沒有密碼）；不改寫歷史。
+  - `run_build_and_deploy.ps1`、`run_build_diag_v2.bat` 保留：另一台電腦在用，只適用那台的路徑。
+- 驗證
+  - 8 個 TU 交叉編譯 0 錯誤；新增的未解析符號都屬於 ImGui、標準函式庫或 Windows API；非 COMDAT 重複定義 0；疊圖邏輯測試通過。
+  - 與上游 v2.0.43 逐檔比對，差異只剩 EFF-EX 自己的修改。
+  - 沒有跑：MSVC 建置、上游的 smoke 測試、面板外觀、遊戲實測。
+- 實測步驟
+  1. 建置後按 Ins：6 個分頁、設定、效能頁都能切換；深色與淺色主題的字都看得清楚。
+  2. 在任一分頁拉滑桿後不動滑鼠，等幾秒，重開遊戲確認有存檔。
+  3. 臉部與身體疊圖、淫紋、愛心眼、配飾照常顯示。
+  4. 掛伊冯玩具但伊冯不在場：動畫會動，動畫快捷鍵有效。
+  5. 大世界戰鬥與衝刺：沒有新的卡頓，跳躍與攻擊不會漏按。
+- 出問題時：`git revert` 合併那個提交即可，清理是另一個提交。
+
+### 2026-12-27 22:47 — 使用者推送 `671ac98`「物理与湿润效果」（補記）
+
+不是 Claude 寫的，這裡依程式碼補記。
+
+- 新增「物理」分頁與 `eiem_physics_studio.h`；內建套件 `__EFF_EX_BuiltIn_Physics`（胸部與臀部物理，預設開）與 `__EFF_EX_BuiltIn_Weather`（下雨的濕潤與身體水痕，預設開）；`SyncBuiltInStudioVars`、`ApplyGluteBounce`、`WeatherConfig`。
+- 12-28 檢查：8 個 TU 交叉編譯 0 錯誤。發現的問題：水痕可能蓋掉淫紋發光、物理沒有逐角色選擇（兩點延後，見待辦）；刪掉三個子模組連結、帶入建置紀錄（10:40 已處理）。
 
 ### 2026-12-22 15:00 — 併入上游 v2.0.37（`331e17f`）
 
@@ -498,6 +566,7 @@ EFF-EX 模組與所在編譯單元（分割建置）：
 | 身材調整、全域骨骼掛件 | `eiem_entry_body_sculpt.h`、`eiem_entry_global_attachments.h` | TU5 `eff_runtime_demand` |
 | 疊圖合成的 BC7 磁碟快取（容量上限、背景寫檔） | `eiem_composite_disk_cache.h`（由 `eiem_entry_ex_materials.h` 使用） | TU6 `eff_runtime_surface` |
 | 配飾 Mod 部件（`part:` 來源的載入、蒙皮、綁定姿勢微調） | `eiem_entry_accessory_parts.h`（介面在 `entry_stage_api.h`） | TU8 `eff_runtime_stage` |
+| 胸臀物理與濕潤效果（內建套件） | `eiem_physics_studio.h`、`eiem_entry_controls.h`（`SyncBuiltInStudioVars`）、`eiem_entry_global_cloth.h`（`ApplyGluteBounce`）、`eiem_global_materials.h`（`WeatherConfig`） | TU4／5／6 |
 | 場上角色掃描器 | `eiem_entry_character_scanner.h`（header-only，inline） | TU5／6／7 共用 |
 | Ins 面板頁 | `eiem_control_panel_win32.h` | TU4 |
 
@@ -520,6 +589,9 @@ EFF-EX 模組與所在編譯單元（分割建置）：
 - `eiem_control_program.h`：`globalMaterials`、`globalBoneSculpts`、`globalBoneAttachments`，以及 Transition 本地 `file:*.dds`。
 - `eiem_entry_stage.h`：`Api` 多 4 個欄位（`setMeshBindPoses`、`matrixClass`、`getSkinRootBone`、`getSkinningRoot`）與綁定；檔尾 include `eiem_entry_accessory_parts.h`。配飾依賴 Stage 的 `AuthorPartMeshLoad`、`authorPartMeshQueue`、`RequestAuthorMemoryBundle`、`AdvanceAuthorBundles`，上游改這些時要一起檢查。
 - `entry_stage_api.h`：檔尾的配飾介面。
+- `eiem_entry_controls.h` 的 `PollControls`：`isRendered` 多了 `AccessoryPackageVisible`。
+- `eiem_entry_global_cloth.h` 的 `PerformInit`：排除戰鬥元件時用 `ModHasGlobalRendererRules`，不要改回 `hasGlobalRendererRules`。
+- `eiem_control_panel_win32.h`：`DrawStudioNav`、`StudioText`／`StudioFill`、`StudioWantsFrame`、`SortStudioTargets`／`DrawStudioLiveToggle`（共用 `onlyLiveCharacters`），以及 `showSettings`／`showPerf` 蓋住目前分頁的判斷順序。
 - `eiem_dds_texture.h`：新增 `MipBytesAny`、`ParseAny`、`LimitSizeAny`（只新增，不改上游函式）。
 - `eiem_global_settings.h`：接受 `auto_mipmap_single_dds`、`mod_texture_streaming`、`lazy_load_hidden_parts`，但不做任何事。
 - `eiem_efmi_bridge.h`：只有 `%APPDATA%\XXMI Launcher\EFMI\Mods` 存在才寫出。

@@ -1,3 +1,81 @@
+# EFF v2.0.43
+
+- **Open-World Zero-Intercept 3D Pointer & Input Capture Hardening**:
+  - Restricts `GameInputInterceptor` game-input swallowing strictly to UI Preview (`AllowsGameInputCapture`) and prevents unmodified `LMB`/`RMB` triggers from firing in locked open-world crosshair mode (`AllowsOpenWorldCrosshairTrigger`), eliminating open-world jump/attack input loss while preserving full UI Preview drag capture and side-button/modifier open-world interaction.
+  - Hardens `WM_INPUT` button-up masking (only eating Win32 UP packets for actually swallowed buttons, leaving mouse inputs untouched during keyboard drags), clears stale capture bits on scene/loading transitions and owner release, adds a stationary software-cursor center latch (`prevSoftwareCursor`) eliminating 9x9 viewport-center flicker, improves UI Preview camera framing & miss-cache invalidation (`HasAnyActiveUIModel`, origin + torso probes, `uiSig`/`mainCam` keys), and fixes bone-B liveness rescans and multi-character spring root priority.
+- **Demand Loading, Composition & Lazy/Compositor Stability ([#35](https://github.com/ssice-a/EFF/issues/35), [#26](https://github.com/ssice-a/EFF/issues/26))**:
+  - Preserves `materialTracks`, `material.*` program bindings, `effects`, and ternary expression (`clamp`/`lerp`/`smoothstep`) third-operand variable prefixes/visibility across `EiemComposedPackage::Compose` and `RuntimeVisibility`, preventing animated hidden parts from being misclassified as lazy parts (fixing [#35](https://github.com/ssice-a/EFF/issues/35)), and fixes `__EFF_LAZY_<scope>` attachment child path stripping.
+  - Keeps cross-Mod borrowed shared textures alive across `TrimUnusedAssetCaches()` via `RootUsage::usedTextures`, resets author catalogs via `PrepareForReuse()` before publishing new generations, restores lazy manifest retention for native dependency trees and unresolved-target tracking, and prevents `carrierOnly` bundles from poisoning `fastPreparedGroups`.
+  - Fixes `UnwrappedBaseMaterial` empty-slot dash vanish handling, different-shader `_VFXInstance` override yielding, `pureBlockAnim` guards for `animFloats`/`animVecs`, synchronous lazy-load failure retry backoff, deferred initial reveal during active dash overrides, `ApplyOutputs` deferred-LOD and cross-package blendshape starvation, whole-model visibility registration, mesh-less `animationAnchor` hotkey gating, and `GlobalBonePose` `story_active`/`stage_active` idle gating.
+- **Performance Monitor Telemetry, A/B F11 Parity & MiniHUD Recovery ([#36](https://github.com/ssice-a/EFF/issues/36))**:
+  - Persists Format 3 mesh vertex/blendshape telemetry across `TrimUnusedAssetCaches()`, skips unbuilt pre-warm DDS textures, deduplicates cross-Mod VRAM by `CAB#PathID` before `contentHash`, and upgrades `CollectAuthorTelemetry` to tri-state `AuthorTelemetryStatus` (`Ok`/`NotFound`/`LockBusy`) so disabled Mods properly clear to zero while transient lock contention preserves deduplicated totals (fixing [#36](https://github.com/ssice-a/EFF/issues/36)).
+  - Fixes companion-animation `visibleRenderers` and `faceRules`/`springs` `activeInScene` counters, blocks physical `F10`/`F11` during 3-second A/B tests with exact `WaitingHide` cancel parity, stops off-main-thread memory/DXGI polling on shutdown, and triggers device recovery/WARP fallback on MiniHUD staging readback failures or timeouts.
+
+Download `EFF_v2.0.43_dll.zip` for Windows x64. Keep your existing `plugin/eff.ini` and Mods when upgrading.
+
+# EFF v2.0.42
+
+- **3D Interaction Software-Cursor & Virtual-Drag Regression Fix**:
+  - Queries `UnityEngine.Cursor::get_lockState()` and `get_visible()` via IL2CPP icall in `RuntimePointer` (`ClassifyPointerCursor`) so unlocked custom software cursors (where Win32 `CURSOR_SHOWING` is false while `CursorLockMode` is `None`/`Confined`) continue casting rays and dragging from actual pointer coordinates `(clientPt.x, clientPt.y)` instead of being misclassified as locked screen-center crosshairs — fixing `v2.0.39`–`v2.0.41` regressions on `require_cursor=false` / `cursor_mode=any` 3D interaction Mods (such as `do=pull` and `on=interact.drag` setups).
+  - Fixes virtual-cursor dragging in locked crosshair mode by removing the unreachable `cur.cursorVisible` guard on the `cur.dx/cur.dy` fallback and adding a passive `pointerObserveRawDrag` channel in `GameInputInterceptor` so `WM_INPUT` relative mouse deltas are collected even when `capture=none` or when a game manually re-centers an unlocked hidden cursor.
+  - Adds `interactive=%zu` count to `[GLOBAL-BONE-POSE-BIND]` and opt-in `detailed=1` `[POINTER-INTERACT]` state-transition diagnostics (`hover_enter` / `press` / `drag_first` / `release`).
+- **Strict On-Screen Visibility Gate for Appearance Mod Hotkeys**:
+  - Upgrades `RuntimeShapes::ShortcutModelRendered` with active-camera resolution (`ResolveActiveScreenCamera`) and near-plane-clipped 3D world-AABB viewport projection (`IsWorldAabbOnScreen` using `Renderer::get_bounds_Injected` with safe root-transform fallback for fully hidden outfits), isolating Character Overview (`UIModels`) from Open World squad members and eliminating off-screen shadow-cascade and `authorSuppressed` false positives.
+  - Extends `PollControls` so `[Animation*]` hotkeys (`animationKeys`) obey the same on-screen visibility gate for appearance Mods while leaving standalone logic/stage Mods unaffected, backed by new cursor-classification, viewport-projection, and animation-hotkey regression tests in `control_program_smoke` and `control_panel_smoke`.
+
+Download `EFF_v2.0.42_dll.zip` for Windows x64. Keep your existing `plugin/eff.ini` and Mods when upgrading.
+
+# EFF v2.0.41
+
+- **Ins Control Panel Cross-GPU / AMD / Overlay Freeze Fix**:
+  - Restores `D3D_DRIVER_TYPE_WARP` (pure-CPU SIMD offscreen D3D11 -> GDI readback) as the primary backend in `EiemControlPanel::Window::Run`, eliminating freezes and GPU driver deadlocks introduced in `v2.0.40` when opening the `Ins` panel on AMD GPUs (Adrenalin / AFMF / Anti-Lag), Vulkan backends, RTSS / ReShade overlays, dual-GPU laptops, and Proton, while retaining hardware D3D11 strictly as a fallback if WARP fails.
+  - Adds bounded `D3D11_MAP_FLAG_DO_NOT_WAIT` staging readback polling (`MapStagingRead`, 250 ms timeout + `GetDeviceRemovedReason` check) for both the main panel and Mini Perf HUD hardware fallback paths, adds `stage=device-created` diagnostics, and locks default `driver=warp` selection into `control_panel_smoke --graphics-recovery`.
+  - Moves `DxgiVramSampler` (`CreateDXGIFactory1` / `EnumAdapters1` / `QueryVideoMemoryInfo`) and `K32GetProcessMemoryInfo` off the Unity main thread onto the non-Unity Win32 poller thread (zero idle cost when sampling is off) and prefers the GPU adapter reporting active process `CurrentUsage` on hybrid-GPU systems.
+- **Opt-In Top-Level NTFS Junction Support for External Mod Libraries ([#33](https://github.com/ssice-a/EFF/pull/33))**:
+  - Adds `[Compatibility] allow_mod_junctions=false` (opt-in, off by default) in `plugin/eff.ini` allowing direct top-level NTFS directory junctions under `plugin/mods/` to point to single Mod roots on local fixed drives (including across drives), while rejecting symlinks, volume mounts, non-fixed drives, chained reparse points, recursive child discovery, and reparse points inside Mod resources, deduplicating by volume/file ID with preference for ordinary folders.
+  - Hardens `JunctionTarget` to accept trailing-backslash substitute names emitted by external Mod managers (while keeping hidden-target and bare-drive-root rejection intact), emits `[MOD-JUNCTION-SKIP]` diagnostics for rejected top-level links when enabled, and wires `build_mod_junction_smoke.cmd` into the release regression suite. Thanks to [io445636597](https://github.com/io445636597) for PR #33.
+
+Download `EFF_v2.0.41_dll.zip` for Windows x64. Keep your existing `plugin/eff.ini` and Mods when upgrading.
+
+# EFF v2.0.40
+
+- **Frameless Glass Control Panel UI Refactor**:
+  - Refactors the `Ins` control panel with a frameless glass layout (`eiem_panel_theme.h`, `eiem_panel_widgets.h`), pinned non-scrolling header bar, responsive two-column sidebar (`width >= 940`, default `980x680`) with compact fallback, Obsidian Dark and Frosted Light glass themes, adjustable panel opacity and font scaling (`12–28px` with dynamic toolbar folding), hardware-first D3D11 rendering with 2-strike WARP fallback, and a 60 FPS frame-paced event-driven UI loop.
+- **Performance & Stutter Attribution Center + Mini Perf HUD**:
+  - Adds a zero-idle-cost Level 0/1/2 `RuntimePerf` monitor (`eiem_entry_perf_monitor.h`, `eiem_panel_perf_view.h`, `eiem_perf_types.h`) inside the `Ins` panel along with an optional translucent, click-through Mini Perf HUD (auto-hides on Alt-Tab and persists across restarts).
+  - Tracks total frame time vs. `effMs` with 8-bucket QPC timing (`Anim`, `Controls`, `Shapes`, `Bones`, `Cloth`, `Stage`, `DemandIo`, `Surface`), 240-frame dual curves, 4-quadrant automatic stutter attribution (`Healthy`, `EffCpuHotspot`, `ModGpuVramHeavy`, `GameOrExternalBottleneck`), DXGI VRAM and process memory (`K32GetProcessMemoryInfo`), Unity Texture Streaming (`current` / `target` / `budget` plus `Texture.nonStreamingTextureMemory` starvation detection so normal 95%–100% open-world streaming cache fill never triggers false warnings), and zero-disk-I/O Format 3 `Catalog` post-cap Mod VRAM, texture, 4K/8K/1-Mip, and loaded mesh vertex telemetry.
+  - Includes a 3-second automated `F11` Mod hide/restore A/B causal stutter test (with cancel and scene-loading parity protection), 3-phase on-demand load breakdown, collapsible leak baseline diff and hitch snapshots, and off-main-thread TXT & JSON diagnostic report export.
+- **Combat Micro-Stutter Fixes**:
+  - Filters transient combat skill and VFX entities (`att_widget_*`, `abilityentity_*`, `/effects/`, `/fx/`, `p_fx`, `projectile`) in `RuntimeGlobalCloth::IsExcludedTransientPath` before `performance` registration or `ownerRevision` bumps, eliminating spurious `BeyondBoneCloth` builds during combat skills.
+  - Adds a bounded LRU ref-counted immutable afterimage `snapshotPool` (max 12 entries total / 2 per source, generation-evicted on `F10`/`F11`) to `RuntimeShapes`, eliminating repeated per-dash CPU mesh clones and destroys during dash afterimages.
+
+Download `EFF_v2.0.40_dll.zip` for Windows x64. Keep your existing `plugin/eff.ini` and Mods when upgrading.
+
+# EFF v2.0.39
+
+- **INI-Driven 3D Character Interaction Triggers & Open-World Support**:
+  - Removes hardcoded open-world `EventSystem.IsPointerOverGameObject()` ray-blocking and hardcoded story blocking in `RuntimePointer`, handing scene and UI gating back to Mod INI rules via `allow_in=world|ui|story|all` (default `world, ui`), `block_over_ui=false|true|auto` (default `false`), and `when=` / `enabled=` expressions that can read `$var`, `game.in_world` / `game.in_ui` / `game.in_combat` / `game.in_boss_fight` / `game.in_cutscene` / `game.weather.*`, `mouse.*`, and `interact.*` ([INI rule syntax](https://github.com/ssice-a/EFF/blob/v2.0.39/docs/ini-rule-syntax.md)).
+  - Adds unified `key=` / `trigger=` chord triggers on `[Interact*]` supporting all 5 mouse buttons (`MOUSE1`–`MOUSE5` / `SIDE1` / `SIDE2` / `X1` / `X2` / `XBUTTON1` / `XBUTTON2`) and arbitrary keyboard VKs (`A`–`Z`, `F1`–`F24`, etc., with `Ctrl`/`Shift`/`Alt`/`Win` modifiers), plus expanded `button=` side-button aliases and read-only `mouse.xmb1`, `mouse.xmb2`, `mouse.over_ui`, and `game.in_world` queries.
+  - Extends `GameInputInterceptor` to 5-button mouse + 256-bit keyboard VK capture (`WM_XBUTTON*` returning `TRUE` to suppress browser Back/Forward, `RI_MOUSE_BUTTON_4/5_*`, `WM_KEYDOWN/SYSKEYDOWN/CHAR/KEYUP`, and `RIM_TYPEKEYBOARD`), and adds hidden-cursor crosshair 3D raycasting + `WM_INPUT` relative-delta virtual-cursor dragging (`cursor_mode=cursor|crosshair|any`, `drag_sensitivity=`) so side-button and keyboard triggers produce exact 3D drag positions in open world while cleanly freezing camera orbit.
+  - Tightens trigger matching with `modifier_match=auto|exact|loose` (default `auto` strictly rejecting extraneous `Ctrl`/`Shift`/`Win` while tolerating Endfield's `Alt`-to-reveal-cursor), `max_hit_distance=`, and multi-key overlapping handle arbitration (`bestHover` + `bestPress` + per-VK capture).
+- **Large-Scene 3D Interaction & Bone-Pose Performance Optimization**:
+  - Replaces full per-revision hierarchy rescans and whole-skeleton GCHandle caching with an incremental persistent `rootCache`, lazy per-root bone binding budgeted to at most 2 scans/frame (using direct `Transform::get_childCount` / `GetChild` icalls and storing only matched bone weak refs), root-first ray-vs-sphere broad-phase culling using moving torso/pelvis probes, per-root frame bone-transform memoization, and pre-raycast handle/combat/modifier early-outs that skip Unity camera/ray/UI queries completely when no handle can fire.
+  - Adds compile-time `pointerTokenMask` tracking to `BonePoseRule` and `GlobalBonePoseRule` so non-mouse bone-pose and cloth-chain rules are no longer woken up on routine cursor movement.
+
+Download `EFF_v2.0.39_dll.zip` for Windows x64. Keep your existing `plugin/eff.ini` and Mods when upgrading.
+
+# EFF v2.0.38
+
+- **Lazy-Loaded Material Parameter & Animation Track Registration ([#31](https://github.com/ssice-a/EFF/pull/31))**:
+  - Registers material parameter sliders and animation tracks after asynchronous `LazyMaterial` slot handoff completes and model readiness is reached, with 2-second retry scheduling on transient registration errors and source-matched cleanup (`ForgetLazySource`) so releasing an old lease never interrupts a subsequent owner's animation or dissolve.
+  - Hardens F10 control-revision reloads during active external material overrides (re-arming `bindingPending` and waking lazy renderers once the override clears), prevents `RuntimeMaterials::Register` from short-circuiting on `transient` dissolve entries or mismatched base materials, unifies deferred track registration across both scoped and non-scoped lazy materials, and keeps `RestoreLazySlot` dissolve cleanup and `material_scope` change re-requests safe.
+- **INI Control Panel Right Alignment ([#32](https://github.com/ssice-a/EFF/pull/32))**:
+  - Adds optional `align=left|right` (default `left`) to `[UI*]` `button` and `checkbox` controls (including auto-inferred boolean checkboxes), allowing two-column rows inside collapsible groups to align cleanly with the group header's right edge while falling back to left-aligned wrapping when space is tight ([INI control program](https://github.com/ssice-a/EFF/blob/v2.0.38/docs/ini-control-program.md)).
+- **Format 3 INI & Blender Submodule Sync**:
+  - Fixes Format 3 INI section-shortening collisions and updates the pinned `tools/Blender` exporter submodule.
+
+Download `EFF_v2.0.38_dll.zip` for Windows x64. Keep your existing `plugin/eff.ini` and Mods when upgrading.
+
 # EFF v2.0.37
 
 - **Map-Loading & Non-Hit Bundle Hot-Path Acceleration**:

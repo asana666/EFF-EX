@@ -1,6 +1,10 @@
 #pragma once
 #include "eiem_control_panel.h"
 #include "eiem_gui_images.h"
+#include "eiem_panel_theme.h"
+#include "eiem_panel_widgets.h"
+#include "eiem_panel_perf_view.h"
+#include "eiem_version.h"
 #include "../deps/imgui/imgui.h"
 #include "../deps/imgui/imgui_impl_win32.h"
 #include "../deps/imgui/imgui_impl_dx11.h"
@@ -85,11 +89,17 @@ class Window {
     pendingTooltip|=!show&&ImGui::IsItemHovered(flags);
     return show;
   }
-  UINT width=604,height=640;
+  UINT width=980,height=680;
   std::exception_ptr pendingError;
   bool layoutsDrawn=false,regionApplied=false;
-  bool english=false,showSettings=false;
-  enum class StudioPage { Mods = 0, Materials = 1, Tattoo = 2, Body = 3, Face = 4, Attach = 5, Physics = 6, Settings = 7 };
+  bool english=false,showSettings=false,showPerf=false;
+  EiemPanelTheme::Mode themeMode=EiemPanelTheme::Mode::Dark;
+  float themeOpacity=0.96f;
+  EiemPanelTheme::Palette palette=EiemPanelTheme::BuildPalette(EiemPanelTheme::Mode::Dark,0.96f);
+  bool themeDirty=true;
+  // EFF-EX studio pages. Settings and Perf stay upstream's header toggles (showSettings / showPerf) and
+  // cover the current page while they are on.
+  enum class StudioPage { Mods = 0, Materials = 1, Tattoo = 2, Body = 3, Face = 4, Attach = 5, Physics = 6 };
   StudioPage studioPage=StudioPage::Mods;
   // T1 Materials state
   EiemGlobalMaterials::Config matCfg;
@@ -139,6 +149,26 @@ class Window {
   char newGamePrefabPath[256]={};
   char attachPartFilter[96]={};  // EFF-EX: Mod Part accessory picker filter
   float fontSize=17.f,appliedFontSize=0.f;
+  bool miniHudEnabled=false;
+  int miniHudCorner=1; // 0=TopLeft, 1=TopRight, 2=BottomLeft, 3=BottomRight
+  float headerHeightPx=42.f;
+  float headerControlsLeftX=980.f;
+  bool allowHeaderCaptionDrag=true;
+  EiemPanelPerfView::UiState perfUi{};
+  std::shared_ptr<const EiemPerf::PerfSnapshot> perfView;
+  // Independent click-through translucent Mini Perf HUD surface (lazy-created only when enabled)
+  static constexpr UINT kHudWidth=320, kHudHeight=88;
+  HWND hudHwnd=nullptr;
+  ImGuiContext* hudGui=nullptr;
+  bool hudBackendInit=false, hudRendererReady=false, hudShown=false;
+  Ptr<ID3D11Texture2D> hudSurface, hudReadback;
+  Ptr<ID3D11RenderTargetView> hudTarget;
+  std::vector<uint32_t> hudPixels;
+  uint64_t hudLastPerfVer=0;
+  int hudLastThemeMode=-1, hudLastCorner=-1;
+  float hudLastOpacity=-1.f;
+  bool hudLastEnglish=false;
+  RECT hudLastGameRect{};
   int savedAudioMixMode=1;
   double savedAudioMaxDist=20.0;
   bool savedStandInCloth=true;
@@ -165,7 +195,7 @@ class Window {
   bool effectsIncludeBundledExplicit=false;
   bool restoreCharacter=false,restoreTab=false;
   ULONGLONG nextCharacterRestoreAt=0;
-  UINT insWidth=604,insHeight=640;
+  UINT insWidth=980,insHeight=680;
   ULONGLONG saveLayoutAt=0;
   std::vector<RECT> appliedRegion;
   const char* Localized(const char* chinese,const char* translated) const {
@@ -209,8 +239,8 @@ class Window {
           panel.selectedTab=tab=="author"?"parameters":tab;panel.restoreTab=true;
         }
       }
-      if(strcmp(line,"Settings=1")==0){panel.showSettings=true;panel.studioPage=StudioPage::Settings;}
-      if(strcmp(line,"Settings=0")==0){panel.showSettings=false;if(panel.studioPage==StudioPage::Settings)panel.studioPage=StudioPage::Mods;}
+      if(strcmp(line,"Settings=1")==0)panel.showSettings=true;
+      if(strcmp(line,"Settings=0")==0)panel.showSettings=false;
       int mixMode=1;
       if(sscanf(line,"StageAudioMixMode=%d",&mixMode)==1&&mixMode>=0&&mixMode<=2){
         panel.savedAudioMixMode=mixMode;panel.hasSavedAudioMixMode=true;
@@ -227,15 +257,31 @@ class Window {
       if(sscanf(line,"FontSize=%f",&parsedFont)==1&&std::isfinite(parsedFont)&&parsedFont>=12.f&&parsedFont<=28.f){
         panel.fontSize=std::round(parsedFont*2.f)*0.5f;
       }
+      if(strcmp(line,"Theme=light")==0){panel.themeMode=EiemPanelTheme::Mode::Light;panel.themeDirty=true;}
+      if(strcmp(line,"Theme=dark")==0){panel.themeMode=EiemPanelTheme::Mode::Dark;panel.themeDirty=true;}
+      float parsedOpacity=0.96f;
+      if(sscanf(line,"Opacity=%f",&parsedOpacity)==1&&std::isfinite(parsedOpacity)&&parsedOpacity>=0.72f&&parsedOpacity<=1.0f){
+        panel.themeOpacity=parsedOpacity;panel.themeDirty=true;
+      }
+      int parsedHud=0;
+      if(sscanf(line,"MiniHud=%d",&parsedHud)==1&&(parsedHud==0||parsedHud==1)){
+        panel.miniHudEnabled=(parsedHud!=0);
+      }
+      int parsedCorner=1;
+      if(sscanf(line,"MiniHudCorner=%d",&parsedCorner)==1&&parsedCorner>=0&&parsedCorner<=3){
+        panel.miniHudCorner=parsedCorner;
+      }
     };
     handler.WriteAllFn=[](ImGuiContext*,ImGuiSettingsHandler* settings,ImGuiTextBuffer* output){
       const auto& panel=*static_cast<Window*>(settings->UserData);
       std::string hex;
       constexpr char digits[]="0123456789abcdef";
       for(unsigned char c:panel.savedCharacter){hex.push_back(digits[c>>4]);hex.push_back(digits[c&15]);}
-      output->appendf("[EFF][Ins]\nSize=%u,%u\nLanguage=%s\nCharacterHex=%s\nTab=%s\nSettings=%d\nFontSize=%.1f\n",
+      output->appendf("[EFF][Ins]\nSize=%u,%u\nLanguage=%s\nCharacterHex=%s\nTab=%s\nSettings=%d\nFontSize=%.1f\nTheme=%s\nOpacity=%.2f\nMiniHud=%d\nMiniHudCorner=%d\n",
                       panel.insWidth,panel.insHeight,panel.english?"en":"zh-CN",hex.c_str(),
-                      panel.selectedTab.c_str(),int(panel.showSettings),panel.fontSize);
+                      panel.selectedTab.c_str(),int(panel.showSettings),panel.fontSize,
+                      panel.themeMode==EiemPanelTheme::Mode::Light?"light":"dark",
+                      panel.themeOpacity,int(panel.miniHudEnabled),panel.miniHudCorner);
       if(panel.hasSavedAudioMixMode)output->appendf("StageAudioMixMode=%d\n",panel.savedAudioMixMode);
       if(panel.hasSavedAudioMaxDist)output->appendf("StageAudioMaxDist=%.2f\n",panel.savedAudioMaxDist);
       if(panel.hasSavedStandInCloth)output->appendf("StageStandInCloth=%d\n",int(panel.savedStandInCloth));
@@ -267,6 +313,7 @@ class Window {
     if(hasSavedAudioMixMode)submitInit(Action::AudioMixMode,double(savedAudioMixMode));
     if(hasSavedAudioMaxDist)submitInit(Action::AudioMaxDist,savedAudioMaxDist);
     if(hasSavedStandInCloth)submitInit(Action::StageStandInClothToggle,savedStandInCloth?1.0:0.0);
+    store.miniHudEnabled.store(miniHudEnabled,std::memory_order_relaxed);
     store.Report("stage=gui-settings-loaded bytes="+std::to_string(data.size()));
   }
   void SaveGuiSettings(){
@@ -284,13 +331,11 @@ class Window {
     if(authorOnly==value)return;
     if(IsZoomed(hwnd))ShowWindow(hwnd,SW_RESTORE);
     authorOnly=value;
-    const auto exStyle=DWORD(GetWindowLongPtrW(hwnd,GWL_EXSTYLE));
     const DWORD visible=DWORD(GetWindowLongPtrW(hwnd,GWL_STYLE))&WS_VISIBLE;
     const DWORD style=visible|(authorOnly?WS_POPUP:insStyle);
     SetWindowLongPtrW(hwnd,GWL_STYLE,style);
-    RECT outer{0,0,LONG(insWidth),LONG(insHeight)};
-    AdjustWindowRectExForDpi(&outer,style,FALSE,exStyle,GetDpiForWindow(hwnd));
-    SetWindowPos(hwnd,HWND_TOPMOST,0,0,outer.right-outer.left,outer.bottom-outer.top,
+    // Frameless Ins uses WM_NCCALCSIZE=0 so client rect equals outer rect in both modes.
+    SetWindowPos(hwnd,HWND_TOPMOST,0,0,int(insWidth),int(insHeight),
       SWP_NOMOVE|SWP_NOACTIVATE|SWP_FRAMECHANGED);
     if(!authorOnly)SetWindowRgn(hwnd,nullptr,TRUE);
     regionApplied=false;
@@ -391,18 +436,28 @@ class Window {
     }
     ImGui::End();
   }
-  void ApplyFontSize(float px){
+  void ApplyThemeAndFont(float px){
     const float clamped=std::clamp(std::round(px*2.f)*0.5f,12.f,28.f);
     fontSize=clamped;
+    palette=EiemPanelTheme::BuildPalette(themeMode,themeOpacity);
+    if(hwnd){
+      const BOOL dark=(themeMode==EiemPanelTheme::Mode::Dark)?TRUE:FALSE;
+      DwmSetWindowAttribute(hwnd,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof(dark));
+    }
     if(!gui)return;
-    auto& style=ImGui::GetStyle();
-    const float s=clamped/17.f;
-    style.FontSizeBase=clamped;
-    style.WindowPadding={std::round(18.f*s),std::round(18.f*s)};
-    style.ItemSpacing={std::round(10.f*s),std::round(10.f*s)};
-    style.FramePadding={std::round(9.f*s),std::round(6.f*s)};
-    style.ScrollbarSize=std::max(10.f,std::round(14.f*s));
+    ImGui::SetCurrentContext(gui);
+    EiemPanelTheme::ApplyImGuiStyle(palette,clamped);
     appliedFontSize=clamped;
+    themeDirty=false;
+  }
+  void ApplyFontSize(float px){ ApplyThemeAndFont(px); }
+  void SyncPerfSampleLevel(bool gameReady,bool videoCg) noexcept {
+    uint8_t lvl=0;
+    if(!videoCg&&gameReady){
+      if(store.open.load(std::memory_order_relaxed)&&showPerf)lvl=2;
+      else if(miniHudEnabled)lvl=1;
+    }
+    store.perfSampleLevel.store(lvl,std::memory_order_relaxed);
   }
   void WrappedTooltip(const char* text) const {
     if(!text||!*text)return;
@@ -443,9 +498,20 @@ class Window {
     }
     return false;
   }
-  static bool CheckboxWrapped(const char* id,const char* label,bool* value){
+  static void AlignControlRight(float width){
+    const float space=ImGui::GetContentRegionAvail().x-width;
+    if(space>0.f)ImGui::SetCursorPosX(ImGui::GetCursorPosX()+space);
+  }
+  static bool CheckboxWrapped(const char* id,const char* label,bool* value,bool alignRight=false){
     const float avail=ImGui::GetContentRegionAvail().x;
-    if(CalcCheckboxWidth(label)<=avail){
+    float width=CalcCheckboxWidth(label);
+    if(alignRight){
+      // The wrapped layout reserves extra space. Match the native checkbox bounds instead.
+      const float text=ImGui::CalcTextSize(label,nullptr,true).x;
+      width=ImGui::GetFrameHeight()+(text>0.f?ImGui::GetStyle().ItemInnerSpacing.x+text:0.f);
+    }
+    if(width<=avail){
+      if(alignRight)AlignControlRight(width);
       std::string full=std::string(label)+"##"+id;
       return ImGui::Checkbox(full.c_str(),value);
     }
@@ -465,16 +531,46 @@ class Window {
     auto* self=reinterpret_cast<Window*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
     if(msg==WM_NCCREATE){self=static_cast<Window*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);self->hwnd=hwnd;SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));}
     if(!self)return DefWindowProcW(hwnd,msg,wp,lp);
+    if(msg==WM_NCCALCSIZE&&wp==TRUE&&!self->authorOnly){
+      if(IsZoomed(hwnd)){
+        auto* params=reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
+        const UINT dpi=GetDpiForWindow(hwnd);
+        const int pad=GetSystemMetricsForDpi(SM_CXSIZEFRAME,dpi)+GetSystemMetricsForDpi(SM_CXPADDEDBORDER,dpi);
+        params->rgrc[0].left+=pad;
+        params->rgrc[0].top+=pad;
+        params->rgrc[0].right-=pad;
+        params->rgrc[0].bottom-=pad;
+      }
+      return 0;
+    }
     if(msg==WM_GETMINMAXINFO){
-      RECT minimum{0,0,420,320};
-      AdjustWindowRectExForDpi(&minimum,DWORD(GetWindowLongPtrW(hwnd,GWL_STYLE)),FALSE,DWORD(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)),GetDpiForWindow(hwnd));
-      auto info=reinterpret_cast<MINMAXINFO*>(lp);info->ptMinTrackSize={minimum.right-minimum.left,minimum.bottom-minimum.top};return 0;
+      auto info=reinterpret_cast<MINMAXINFO*>(lp);
+      info->ptMinTrackSize={420,320};
+      return 0;
     }
     if(msg==WM_NCHITTEST&&!self->authorOnly){
-      auto hit=DefWindowProcW(hwnd,msg,wp,lp);if(hit!=HTCLIENT||IsZoomed(hwnd))return hit;
-      POINT p{static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))};ScreenToClient(hwnd,&p);RECT client{};GetClientRect(hwnd,&client);
-      if(p.x>=client.right-self->GripSize()&&p.y>=client.bottom-self->GripSize())return HTBOTTOMRIGHT;
-      return hit;
+      POINT p{static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))};
+      ScreenToClient(hwnd,&p);
+      RECT client{};GetClientRect(hwnd,&client);
+      if(!IsZoomed(hwnd)){
+        const int grip=self->GripSize();
+        const int edge=4;
+        if(p.x>=client.right-grip&&p.y>=client.bottom-grip)return HTBOTTOMRIGHT;
+        const bool left=p.x<edge, right=p.x>=client.right-edge;
+        const bool top=p.y<edge, bottom=p.y>=client.bottom-edge;
+        if(top&&left)return HTTOPLEFT;
+        if(top&&right)return HTTOPRIGHT;
+        if(bottom&&left)return HTBOTTOMLEFT;
+        if(left)return HTLEFT;
+        if(right)return HTRIGHT;
+        if(top)return HTTOP;
+        if(bottom)return HTBOTTOM;
+      }
+      // Custom glass header bar drag zone (only when no popup/custom overlay covers it)
+      if(self->allowHeaderCaptionDrag&&p.y>=0&&p.y<LONG(self->headerHeightPx)&&p.x<LONG(self->headerControlsLeftX)){
+        return HTCAPTION;
+      }
+      return HTCLIENT;
     }
     // The native move/resize loop owns message dispatch until the drag ends.
     // Keep rendering here on the UI thread, including swap-chain resizing.
@@ -507,8 +603,230 @@ class Window {
   void Graphics(D3D_DRIVER_TYPE driver) {
     store.Report(std::string("stage=device-create backend=gdi driver=")+DriverName(driver));
     Check(D3D11CreateDevice(nullptr,driver,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&context),"device-create");
+    store.Report(std::string("stage=device-created backend=gdi driver=")+DriverName(driver));
+  }
+  HRESULT MapStagingRead(ID3D11Texture2D* staging,D3D11_MAPPED_SUBRESOURCE& mapped,ULONGLONG timeoutMs=250ULL) noexcept {
+    if(!context||!staging)return E_POINTER;
+    // WARP runs in-process on CPU RAM with zero GPU queue wait; HARDWARE uses bounded
+    // DO_NOT_WAIT polling so a stalled GPU driver or overlay hook can never hang forever.
+    if(graphicsDriver==D3D_DRIVER_TYPE_WARP){
+      return context->Map(staging,0,D3D11_MAP_READ,0,&mapped);
+    }
+    context->Flush();
+    const ULONGLONG deadline=GetTickCount64()+timeoutMs;
+    for(;;){
+      const HRESULT hr=context->Map(staging,0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&mapped);
+      if(hr!=DXGI_ERROR_WAS_STILL_DRAWING)return hr;
+      if(device){
+        const HRESULT removed=device->GetDeviceRemovedReason();
+        if(FAILED(removed))return removed;
+      }
+      if(GetTickCount64()>=deadline)return DXGI_ERROR_WAS_STILL_DRAWING;
+      Sleep(1);
+    }
+  }
+  void ReleaseMiniHudGraphics() noexcept {
+    if(hudGui){
+      ImGui::SetCurrentContext(hudGui);
+      if(hudBackendInit){ImGui_ImplDX11_Shutdown();hudBackendInit=false;}
+      hudRendererReady=false;
+    }
+    if(gui)ImGui::SetCurrentContext(gui);
+    hudTarget.Reset();hudReadback.Reset();hudSurface.Reset();
+  }
+  void DestroyMiniHud() noexcept {
+    ReleaseMiniHudGraphics();
+    if(hudGui){ImGui::DestroyContext(hudGui);hudGui=nullptr;}
+    if(gui)ImGui::SetCurrentContext(gui);
+    if(hudHwnd){DestroyWindow(hudHwnd);hudHwnd=nullptr;}
+    hudShown=false;
+    hudLastPerfVer=0;
+    hudLastOpacity=-1.f;
+  }
+  void HideMiniHud() noexcept {
+    if(hudHwnd&&hudShown){ShowWindow(hudHwnd,SW_HIDE);hudShown=false;}
+  }
+  bool EnsureMiniHudReady() {
+    if(!device||!context)return false;
+    if(!hudHwnd){
+      WNDCLASSW wc{};wc.lpfnWndProc=DefWindowProcW;wc.hInstance=GetModuleHandleW(nullptr);
+      wc.lpszClassName=L"EFF_MiniPerfHud";
+      RegisterClassW(&wc);
+      hudHwnd=CreateWindowExW(
+          WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE,
+          wc.lpszClassName,L"EFF HUD",WS_POPUP,
+          0,0,int(kHudWidth),int(kHudHeight),nullptr,nullptr,wc.hInstance,nullptr);
+      if(!hudHwnd)return false;
+    }
+    if(!hudGui){
+      hudGui=ImGui::CreateContext();
+      ImGui::SetCurrentContext(hudGui);
+      auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.LogFilename=nullptr;
+      io.DisplaySize={float(kHudWidth),float(kHudHeight)};
+      char windows[MAX_PATH]{};GetWindowsDirectoryA(windows,MAX_PATH);
+      const char* fontCandidates[]={"/Fonts/msyh.ttc","/Fonts/msyh.ttf","/Fonts/simhei.ttf","/Fonts/segoeui.ttf"};
+      for(const char* rel:fontCandidates){
+        auto fontPath=std::string(windows)+rel;
+        if(std::filesystem::is_regular_file(std::filesystem::u8path(fontPath))){
+          io.Fonts->AddFontFromFileTTF(fontPath.c_str(),15.f);
+          break;
+        }
+      }
+      if(gui)ImGui::SetCurrentContext(gui);
+    }
+    if(!hudRendererReady){
+      ImGui::SetCurrentContext(hudGui);
+      try{
+        if(!hudBackendInit){
+          if(!ImGui_ImplDX11_Init(device.Get(),context.Get())){
+            if(gui)ImGui::SetCurrentContext(gui);
+            return false;
+          }
+          hudBackendInit=true;
+        }
+        hudRendererReady=ImGui_ImplDX11_CreateDeviceObjects();
+      }catch(...){
+        if(hudBackendInit){ImGui_ImplDX11_Shutdown();hudBackendInit=false;}
+        hudRendererReady=false;
+        if(gui)ImGui::SetCurrentContext(gui);
+        throw;
+      }
+      if(gui)ImGui::SetCurrentContext(gui);
+      if(!hudRendererReady)return false;
+    }
+    if(!hudTarget){
+      D3D11_TEXTURE2D_DESC desc{};
+      desc.Width=kHudWidth;desc.Height=kHudHeight;desc.MipLevels=1;desc.ArraySize=1;
+      desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;desc.SampleDesc.Count=1;
+      desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+      if(FAILED(device->CreateTexture2D(&desc,nullptr,&hudSurface)))return false;
+      if(FAILED(device->CreateRenderTargetView(hudSurface.Get(),nullptr,&hudTarget)))return false;
+      desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+      if(FAILED(device->CreateTexture2D(&desc,nullptr,&hudReadback)))return false;
+      hudPixels.resize(size_t(kHudWidth)*kHudHeight);
+    }
+    return true;
+  }
+  void TickMiniHud(HWND game,bool videoCg) {
+    struct CtxGuard {
+      ImGuiContext* restore;
+      ~CtxGuard(){ if(restore)ImGui::SetCurrentContext(restore); }
+    } ctxGuard{gui};
+    HWND fg=GetForegroundWindow();
+    const bool appFocused=(fg==game||fg==hwnd);
+    const bool want=miniHudEnabled&&!videoCg&&IsWindow(game)&&!IsIconic(game)&&appFocused&&device&&context;
+    if(!want){HideMiniHud();return;}
+    if(!EnsureMiniHudReady()){
+      HideMiniHud();
+      if(device&&FAILED(device->GetDeviceRemovedReason()))
+        throw std::runtime_error("stage=hud-device-removed");
+      return;
+    }
+    RECT gr{};
+    if(!GetClientRect(game,&gr))return;
+    POINT tl{gr.left,gr.top},br{gr.right,gr.bottom};
+    ClientToScreen(game,&tl);ClientToScreen(game,&br);
+    RECT screenGame{tl.x,tl.y,br.x,br.y};
+    const uint64_t curVer=store.PerfVersion();
+    const bool rectChanged=!EqualRect(&screenGame,&hudLastGameRect);
+    const bool visualChanged=!hudShown||curVer!=hudLastPerfVer||
+                             int(themeMode)!=hudLastThemeMode||
+                             miniHudCorner!=hudLastCorner||english!=hudLastEnglish||
+                             std::fabs(themeOpacity-hudLastOpacity)>0.005f;
+    if(!rectChanged&&!visualChanged)return;
+    hudLastGameRect=screenGame;
+    const int margin=14;
+    int hx=screenGame.left+margin, hy=screenGame.top+margin;
+    if(miniHudCorner==1||miniHudCorner==3)hx=std::max<int>(screenGame.left+margin,screenGame.right-int(kHudWidth)-margin);
+    if(miniHudCorner==2||miniHudCorner==3)hy=std::max<int>(screenGame.top+margin,screenGame.bottom-int(kHudHeight)-margin);
+    if(visualChanged){
+      auto snap=store.ReadPerf();
+      ImGui::SetCurrentContext(hudGui);
+      auto& io=ImGui::GetIO();
+      io.DisplaySize={float(kHudWidth),float(kHudHeight)};
+      io.DeltaTime=0.25f;
+      ImGui_ImplDX11_NewFrame();
+      ImGui::NewFrame();
+      EiemPanelPerfView::DrawMiniPerfHud(snap.get(),palette,english,float(kHudWidth),float(kHudHeight));
+      ImGui::Render();
+      D3D11_VIEWPORT vp{0.f,0.f,float(kHudWidth),float(kHudHeight),0.f,1.f};
+      context->RSSetViewports(1,&vp);
+      const float clear[4]={0,0,0,0};
+      auto* rt=hudTarget.Get();
+      context->OMSetRenderTargets(1,&rt,nullptr);
+      context->ClearRenderTargetView(rt,clear);
+      ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+      context->OMSetRenderTargets(0,nullptr,nullptr);
+      context->CopyResource(hudReadback.Get(),hudSurface.Get());
+      D3D11_MAPPED_SUBRESOURCE mapped{};
+      const HRESULT mapHr=MapStagingRead(hudReadback.Get(),mapped);
+      if(FAILED(mapHr)){
+        if(gui)ImGui::SetCurrentContext(gui);
+        if(FAILED(device->GetDeviceRemovedReason()))
+          throw std::runtime_error("stage=hud-readback-device-removed");
+        if(mapHr==DXGI_ERROR_WAS_STILL_DRAWING)
+          throw std::runtime_error("stage=hud-readback-timeout");
+        throw std::runtime_error("stage=hud-readback-map");
+      }
+      if(mapped.pData&&mapped.RowPitch>=kHudWidth*4){
+        // ImGui_ImplDX11 outputs already-premultiplied BGRA on a (0,0,0,0) cleared RT;
+        // clamp RGB <= A for UpdateLayeredWindow contract without double-premultiplying.
+        const auto* src=static_cast<const unsigned char*>(mapped.pData);
+        for(UINT y=0;y<kHudHeight;++y){
+          const auto* row=reinterpret_cast<const uint32_t*>(src+size_t(y)*mapped.RowPitch);
+          auto* dst=hudPixels.data()+size_t(y)*kHudWidth;
+          for(UINT x=0;x<kHudWidth;++x){
+            const uint32_t px=row[x];
+            const uint32_t a=(px>>24)&0xFFu;
+            const uint32_t r=std::min((px>>16)&0xFFu,a);
+            const uint32_t g=std::min((px>>8)&0xFFu,a);
+            const uint32_t b=std::min(px&0xFFu,a);
+            dst[x]=(a<<24)|(r<<16)|(g<<8)|b;
+          }
+        }
+      }
+      context->Unmap(hudReadback.Get(),0);
+      if(gui)ImGui::SetCurrentContext(gui);
+      HDC screenDc=GetDC(nullptr);
+      if(screenDc){
+        HDC memDc=CreateCompatibleDC(screenDc);
+        if(memDc){
+          BITMAPINFO bi{};
+          bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+          bi.bmiHeader.biWidth=LONG(kHudWidth);
+          bi.bmiHeader.biHeight=-LONG(kHudHeight);
+          bi.bmiHeader.biPlanes=1;
+          bi.bmiHeader.biBitCount=32;
+          bi.bmiHeader.biCompression=BI_RGB;
+          void* bits=nullptr;
+          HBITMAP bmp=CreateDIBSection(memDc,&bi,DIB_RGB_COLORS,&bits,nullptr,0);
+          if(bmp&&bits){
+            std::memcpy(bits,hudPixels.data(),hudPixels.size()*sizeof(uint32_t));
+            HGDIOBJ old=SelectObject(memDc,bmp);
+            POINT ptDst{hx,hy};
+            SIZE sz{LONG(kHudWidth),LONG(kHudHeight)};
+            POINT ptSrc{0,0};
+            BLENDFUNCTION bf{AC_SRC_OVER,0,BYTE(std::clamp(int(std::lround(themeOpacity*255.f)),180,255)),AC_SRC_ALPHA};
+            UpdateLayeredWindow(hudHwnd,screenDc,&ptDst,&sz,memDc,&ptSrc,0,&bf,ULW_ALPHA);
+            SelectObject(memDc,old);
+          }
+          if(bmp)DeleteObject(bmp);
+          DeleteDC(memDc);
+        }
+        ReleaseDC(nullptr,screenDc);
+      }
+      if(!hudShown){ShowWindow(hudHwnd,SW_SHOWNOACTIVATE);hudShown=true;}
+      hudLastPerfVer=curVer;
+      hudLastThemeMode=int(themeMode);
+      hudLastCorner=miniHudCorner;
+      hudLastOpacity=themeOpacity;
+      hudLastEnglish=english;
+    }else{
+      SetWindowPos(hudHwnd,HWND_TOPMOST,hx,hy,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
+    }
   }
   void ReleaseGraphics() {
+    ReleaseMiniHudGraphics();
     custom.clear();
     customImages.Clear();
     if(gui)ImGui::SetCurrentContext(gui);
@@ -539,7 +857,7 @@ class Window {
     context->OMSetRenderTargets(0,nullptr,nullptr);
     context->CopyResource(readback.Get(),surface.Get());
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    const auto result=context->Map(readback.Get(),0,D3D11_MAP_READ,0,&mapped);
+    const auto result=MapStagingRead(readback.Get(),mapped);
     struct Unmap {
       ID3D11DeviceContext* context;
       ID3D11Texture2D* texture;
@@ -595,12 +913,12 @@ class Window {
     ImGui::PopID();
     return typed||changed;
   }
-  void Parameter(const EiemDirectory::Package& p,const EiemControlProgram::Parameter& d,const std::string& type,const std::string& label){
+  void Parameter(const EiemDirectory::Package& p,const EiemControlProgram::Parameter& d,const std::string& type,const std::string& label,bool alignRight=false){
     double actual=Playback(p.id).effective.at(d.variable);
     const bool readOnly=d.IsReadOnly();
     double value=readOnly?actual:view->values.at(p.id).at(d.variable);
     ImGui::BeginDisabled(readOnly);bool changed=false;
-    if(type=="checkbox"||(type.empty()&&d.type==EiemControlProgram::Type::Boolean)){bool b=value!=0;changed=CheckboxWrapped(d.variable.c_str(),label.c_str(),&b);value=b?1:0;}
+    if(type=="checkbox"||(type.empty()&&d.type==EiemControlProgram::Type::Boolean)){bool b=value!=0;changed=CheckboxWrapped(d.variable.c_str(),label.c_str(),&b,alignRight);value=b?1:0;}
     else if(type=="number"){ImGui::TextWrapped("%s",label.c_str());ImGui::SetNextItemWidth(-1);changed=ImGui::InputDouble("##value",&value,0,0,"%.6g");}
     else changed=SliderWithNumber(label.c_str(),value,d.softMin,d.softMax,"%.4g",Action::Value,p.id,d.variable);
     if(d.type==EiemControlProgram::Type::Integer)value=std::round(value);
@@ -2071,13 +2389,27 @@ class Window {
     auto children=[&](){auto f=program.children.find(id);if(f==program.children.end()||f->second.empty())return;
       const float minColWidth=std::max(110.f,fontSize*6.5f);
       const bool useTable=u.type=="row"&&f->second.size()>1&&ImGui::GetContentRegionAvail().x>=minColWidth*float(f->second.size());
-      if(useTable){if(ImGui::BeginTable("##row",int(f->second.size()),ImGuiTableFlags_SizingStretchSame)){for(const auto& child:f->second){ImGui::TableNextColumn();ProgramNode(p,child);}ImGui::EndTable();}}
+      if(useTable){
+        // Framed headers extend by half the window padding. Include that margin
+        // in the outer row so the last control stays inside its table clip rect.
+        const auto& last=program.ui.at(f->second.back());
+        const bool matchHeader=last.alignRight&&!u.parent.empty()&&program.ui.at(u.parent).type=="group"&&ImGui::TableGetColumnCount()==0;
+        const float width=matchHeader?ImGui::GetContentRegionAvail().x+std::floor(ImGui::GetStyle().WindowPadding.x*0.5f):0.f;
+        if(ImGui::BeginTable("##row",int(f->second.size()),ImGuiTableFlags_SizingStretchSame,{width,0.f})){
+          for(const auto& child:f->second){ImGui::TableNextColumn();ProgramNode(p,child);}
+          ImGui::EndTable();
+        }
+      }
       else for(const auto& child:f->second)ProgramNode(p,child);};
     if(u.type=="group"){if(ImGui::CollapsingHeader(u.label.c_str(),u.expanded?ImGuiTreeNodeFlags_DefaultOpen:0))children();}
     else if(u.type=="row")children();
     else if(u.type=="tabs"){if(ImGui::BeginTabBar("##tabs",ImGuiTabBarFlags_FittingPolicyScroll)){children();ImGui::EndTabBar();}}
     else if(u.type=="tab"){if(ImGui::BeginTabItem(u.label.c_str())){children();ImGui::EndTabItem();}}
-    else if(u.type=="button"){if(ImGui::Button(u.label.c_str()))Send(Action::InvokeAction,p.id,u.action);Item(Action::InvokeAction,p.id,u.action);}
+    else if(u.type=="button"){
+      if(u.alignRight)AlignControlRight(ImGui::CalcTextSize(u.label.c_str(),nullptr,true).x+2.f*ImGui::GetStyle().FramePadding.x);
+      if(ImGui::Button(u.label.c_str()))Send(Action::InvokeAction,p.id,u.action);
+      Item(Action::InvokeAction,p.id,u.action);
+    }
     else if(u.type=="dropdown"){
       const auto& param=program.parameters.at(u.variable);
       const int current=int(std::llround(view->values.at(p.id).at(u.variable)));
@@ -2409,7 +2741,7 @@ class Window {
       }
     }
     else if(u.type=="text"){if(u.variable.empty())ImGui::TextWrapped("%s",u.label.c_str());else ImGui::TextWrapped("%s: %.6g",u.label.c_str(),values.at(u.variable));}
-    else Parameter(p,program.parameters.at(u.variable),u.type,u.label);
+    else Parameter(p,program.parameters.at(u.variable),u.type,u.label,u.alignRight);
     ImGui::EndDisabled();ImGui::PopID();return true;
   }
   void ProgramParameters(const EiemDirectory::Package& p){
@@ -2852,75 +3184,257 @@ class Window {
       ImGui::PopID();
     }
   }
+  void ToggleWideCompactLayout() {
+    if(!hwnd||authorOnly)return;
+    if(IsZoomed(hwnd))ShowWindow(hwnd,SW_RESTORE);
+    const bool toWide=(width<940);
+    UINT nextW=toWide?980u:640u;
+    UINT nextH=toWide?std::max<UINT>(680u,height):640u;
+    HMONITOR mon=MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};mi.cbSize=sizeof(mi);
+    if(mon&&GetMonitorInfoW(mon,&mi)){
+      const UINT workW=UINT(std::max<LONG>(420,mi.rcWork.right-mi.rcWork.left-32));
+      const UINT workH=UINT(std::max<LONG>(320,mi.rcWork.bottom-mi.rcWork.top-32));
+      nextW=std::min(nextW,workW);
+      nextH=std::min(nextH,workH);
+    }
+    insWidth=nextW;insHeight=nextH;
+    SetWindowPos(hwnd,nullptr,0,0,int(nextW),int(nextH),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+    saveLayoutAt=GetTickCount64()+300;
+  }
+  void SubmitGlobalAction(Action act) {
+    Command cmd{};
+    cmd.revision=view?view->revision:0;
+    cmd.scope=view?view->scope:0;
+    cmd.action=act;
+    store.Submit(std::move(cmd));
+  }
   void Settings(){
-    ImGui::TextWrapped("%s",Localized(u8"界面语言","Interface language"));
-    bool nextEnglish=english;
-    if(ImGui::RadioButton(u8"中文 (Chinese)",!english))nextEnglish=false;
-    Item(Action::BrowseCharacter,"settings","zh-CN");
-    FlowSameLine(CalcRadioWidth("English"));
-    if(ImGui::RadioButton("English",english))nextEnglish=true;
-    Item(Action::BrowseCharacter,"settings","en");
-    if(english!=nextEnglish){
-      english=nextEnglish;
-      cachedActionsSnap=nullptr;
-      cachedAllStageActionsSnap=nullptr;
-      cachedAllStageActions.clear();
-      UpdateWindowTitle();
-      saveLayoutAt=GetTickCount64();
-    }
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-    ImGui::TextWrapped("%s",Localized(u8"界面字体大小","Interface font size"));
-    struct FontPreset { const char* zh; const char* en; float px; };
-    const FontPreset presets[]={
-      {u8"小 (14)","Small (14)",14.f},
-      {u8"标准 (17)","Default (17)",17.f},
-      {u8"大 (20)","Large (20)",20.f},
-      {u8"特大 (24)","XL (24)",24.f},
-    };
-    float nextFont=fontSize;
-    for(size_t i=0;i<std::size(presets);++i){
-      const char* lbl=Localized(presets[i].zh,presets[i].en);
-      if(i>0)FlowSameLine(CalcButtonWidth(lbl));
-      const bool active=std::fabs(fontSize-presets[i].px)<0.3f;
-      if(active){
-        ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(0.22f,0.44f,0.68f,1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(0.28f,0.54f,0.80f,1.0f));
+    using namespace EiemPanelWidgets;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,palette.cardBg);
+    ImGui::PushStyleColor(ImGuiCol_Border,palette.borderSubtle);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding,9.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{14.f,12.f});
+    if(ImGui::BeginChild("##settings_lang_card",{0.f,0.f},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY)){
+      ImGui::TextColored(palette.accent,"%s",Localized(u8"界面语言 / Language","Interface Language"));
+      bool nextEnglish=english;
+      if(ImGui::RadioButton(u8"中文 (Chinese)",!english))nextEnglish=false;
+      Item(Action::BrowseCharacter,"settings","zh-CN");
+      FlowSameLine(CalcRadioWidth("English"));
+      if(ImGui::RadioButton("English",english))nextEnglish=true;
+      Item(Action::BrowseCharacter,"settings","en");
+      if(english!=nextEnglish){
+        english=nextEnglish;
+        cachedActionsSnap=nullptr;
+        cachedAllStageActionsSnap=nullptr;
+        cachedAllStageActions.clear();
+        UpdateWindowTitle();
+        saveLayoutAt=GetTickCount64();
       }
-      if(ImGui::Button(lbl))nextFont=presets[i].px;
-      if(active)ImGui::PopStyleColor(2);
     }
-    const char* minusLbl=" - ";
-    const char* plusLbl=" + ";
-    const char* resetFontLbl=Localized(u8"恢复默认","Reset");
-    if(ImGui::Button(minusLbl))nextFont=std::max(12.f,nextFont-1.f);
-    ImGui::SameLine();
-    const float trailingW=CalcButtonWidth(plusLbl)+CalcButtonWidth(resetFontLbl)+2.f*ImGui::GetStyle().ItemSpacing.x;
-    const float sliderW=std::max(110.f,ImGui::GetContentRegionAvail().x-trailingW);
-    ImGui::SetNextItemWidth(sliderW);
-    ImGui::SliderFloat("##font_size",&nextFont,12.f,28.f,"%.1f px");
-    FlowSameLine(CalcButtonWidth(plusLbl));
-    if(ImGui::Button(plusLbl))nextFont=std::min(28.f,nextFont+1.f);
-    FlowSameLine(CalcButtonWidth(resetFontLbl));
-    if(ImGui::Button(resetFontLbl))nextFont=17.f;
-    nextFont=std::clamp(std::round(nextFont*2.f)*0.5f,12.f,28.f);
-    if(std::fabs(nextFont-fontSize)>0.01f){
-      fontSize=nextFont;
-      saveLayoutAt=GetTickCount64()+500;
-    }
-    TextDisabledWrapped(Localized(
-        u8"预览：终末地 EFF 面板排版与字体缩放 123.45 / Preview AaBbCc",
-        "Preview: Endfield EFF layout & font scaling 123.45 / 预览文字"));
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
 
     ImGui::Spacing();
-    ImGui::Separator();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,palette.cardBg);
+    ImGui::PushStyleColor(ImGuiCol_Border,palette.borderSubtle);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding,9.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{14.f,12.f});
+    if(ImGui::BeginChild("##settings_theme_card",{0.f,0.f},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY)){
+      ImGui::TextColored(palette.accent,"%s",Localized(u8"视觉主题与透明浮窗","Visual Theme & Mini HUD"));
+      const bool isDark=(themeMode==EiemPanelTheme::Mode::Dark);
+      if(DrawNavPill(Localized(u8"曜石深灰 (Dark)##thm_dark","Obsidian Dark##thm_dark"),isDark,palette)){
+        themeMode=EiemPanelTheme::Mode::Dark;themeDirty=true;saveLayoutAt=GetTickCount64()+300;
+      }
+      FlowSameLine(CalcButtonWidth(Localized(u8"磨砂浅银 (Light)","Frosted Light")));
+      if(DrawNavPill(Localized(u8"磨砂浅银 (Light)##thm_light","Frosted Light##thm_light"),!isDark,palette)){
+        themeMode=EiemPanelTheme::Mode::Light;themeDirty=true;saveLayoutAt=GetTickCount64()+300;
+      }
+      ImGui::Spacing();
+      float opacityPct=themeOpacity*100.f;
+      ImGui::TextWrapped("%s",Localized(u8"浮窗不透明度 (Mini HUD)","Mini HUD Glass Opacity"));
+      ImGui::SetNextItemWidth(-1);
+      if(ImGui::SliderFloat("##hud_opacity",&opacityPct,72.f,100.f,"%.0f%%")){
+        themeOpacity=std::clamp(opacityPct/100.f,0.72f,1.0f);
+        themeDirty=true;
+        saveLayoutAt=GetTickCount64()+400;
+      }
+      ImGui::Spacing();
+      bool nextHud=miniHudEnabled;
+      if(CheckboxWrapped("mini_hud_chk",Localized(u8"启用角落轻量性能浮窗 (Mini Perf HUD，鼠标穿透)","Enable corner Mini Perf HUD (click-through overlay)"),&nextHud)){
+        miniHudEnabled=nextHud;
+        store.miniHudEnabled.store(miniHudEnabled,std::memory_order_relaxed);
+        saveLayoutAt=GetTickCount64()+300;
+      }
+      if(miniHudEnabled){
+        const char* corners[]={
+          Localized(u8"左上角","Top-Left"),
+          Localized(u8"右上角（推荐）","Top-Right (Default)"),
+          Localized(u8"左下角","Bottom-Left"),
+          Localized(u8"右下角","Bottom-Right"),
+        };
+        ImGui::SetNextItemWidth(220.f);
+        if(ImGui::Combo(Localized(u8"浮窗位置##hud_corner","HUD Corner##hud_corner"),&miniHudCorner,corners,4)){
+          saveLayoutAt=GetTickCount64()+300;
+        }
+      }
+      ImGui::Spacing();
+      const char* layBtn=(width>=940)?Localized(u8"切换紧凑单栏 (640×640)","Switch to Compact (640x640)")
+                                     :Localized(u8"展开宽屏双栏 (980×680)","Expand to 2-Column Wide (980x680)");
+      if(DrawAccentButton(layBtn,palette,false))ToggleWideCompactLayout();
+      FlowSameLine(CalcButtonWidth(Localized(u8"F10 热重载 Mod","F10 Reload Mods")));
+      if(DrawAccentButton(Localized(u8"F10 热重载 Mod","F10 Reload Mods"),palette,false))
+        SubmitGlobalAction(Action::TriggerReload);
+      const bool hiddenNow=store.modsHidden.load(std::memory_order_relaxed);
+      const char* togBtn=hiddenNow?Localized(u8"F11 恢复全部 Mod","F11 Restore Mods")
+                                  :Localized(u8"F11 隐藏全部 Mod","F11 Hide All Mods");
+      FlowSameLine(CalcButtonWidth(togBtn));
+      if(DrawNavPill(togBtn,hiddenNow,palette))SubmitGlobalAction(Action::TriggerToggleMods);
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,palette.cardBg);
+    ImGui::PushStyleColor(ImGuiCol_Border,palette.borderSubtle);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding,9.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{14.f,12.f});
+    if(ImGui::BeginChild("##settings_font_card",{0.f,0.f},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY)){
+      ImGui::TextColored(palette.accent,"%s",Localized(u8"界面字体大小","Interface Font Size"));
+      struct FontPreset { const char* zh; const char* en; float px; };
+      const FontPreset presets[]={
+        {u8"小 (14)","Small (14)",14.f},
+        {u8"标准 (17)","Default (17)",17.f},
+        {u8"大 (20)","Large (20)",20.f},
+        {u8"特大 (24)","XL (24)",24.f},
+      };
+      float nextFont=fontSize;
+      for(size_t i=0;i<std::size(presets);++i){
+        const char* lbl=Localized(presets[i].zh,presets[i].en);
+        if(i>0)FlowSameLine(CalcButtonWidth(lbl));
+        const bool active=std::fabs(fontSize-presets[i].px)<0.3f;
+        if(DrawNavPill(lbl,active,palette))nextFont=presets[i].px;
+      }
+      const char* minusLbl=" - ";
+      const char* plusLbl=" + ";
+      const char* resetFontLbl=Localized(u8"恢复默认","Reset");
+      if(ImGui::Button(minusLbl))nextFont=std::max(12.f,nextFont-1.f);
+      ImGui::SameLine();
+      const float trailingW=CalcButtonWidth(plusLbl)+CalcButtonWidth(resetFontLbl)+2.f*ImGui::GetStyle().ItemSpacing.x;
+      const float sliderW=std::max(110.f,ImGui::GetContentRegionAvail().x-trailingW);
+      ImGui::SetNextItemWidth(sliderW);
+      ImGui::SliderFloat("##font_size",&nextFont,12.f,28.f,"%.1f px");
+      FlowSameLine(CalcButtonWidth(plusLbl));
+      if(ImGui::Button(plusLbl))nextFont=std::min(28.f,nextFont+1.f);
+      FlowSameLine(CalcButtonWidth(resetFontLbl));
+      if(ImGui::Button(resetFontLbl))nextFont=17.f;
+      nextFont=std::clamp(std::round(nextFont*2.f)*0.5f,12.f,28.f);
+      if(std::fabs(nextFont-fontSize)>0.01f){
+        fontSize=nextFont;
+        saveLayoutAt=GetTickCount64()+500;
+      }
+      TextDisabledWrapped(Localized(
+          u8"预览：终末地 EFF 面板排版与字体缩放 123.45 / Preview AaBbCc",
+          "Preview: Endfield EFF layout & font scaling 123.45 / 预览文字"));
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+
     ImGui::Spacing();
     if(!store.logDirectory.empty())
       ImGui::TextLinkOpenURL(Localized(u8"打开日志目录","Open log folder"),store.logDirectory.c_str());
-    ImGui::TextLinkOpenURL(Localized(u8"报告问题","Report an issue"),
+    ImGui::SameLine();
+    ImGui::TextLinkOpenURL(Localized(u8"报告问题 / GitHub Issues","Report an issue"),
       "https://github.com/ssice-a/EFF/issues/new?template=runtime-bug.yml");
+  }
+  // The studio pages were coloured for a dark panel. On the light theme text is darkened and fills are
+  // turned pastel so both stay readable.
+  ImVec4 StudioText(const ImVec4& c) const {
+    return themeMode==EiemPanelTheme::Mode::Light?ImVec4(c.x*0.48f,c.y*0.48f,c.z*0.48f,c.w):c;
+  }
+  ImVec4 StudioFill(const ImVec4& c) const {
+    return themeMode==EiemPanelTheme::Mode::Light?ImVec4(c.x*0.42f+0.58f,c.y*0.42f+0.58f,c.z*0.42f+0.58f,c.w):c;
+  }
+  // The UI loop sleeps while nothing changes. The studio pages also depend on results that arrive without a
+  // window message (scans, auto-align status) and on their delayed saves, so they ask for a frame themselves.
+  // Studio target lists follow the Mods page: in-scene characters first with a star, and the same
+  // "in-scene only" switch (onlyLiveCharacters), so toggling it on one page changes every page.
+  bool SortStudioTargets(std::vector<std::string>& list,std::set<std::string>& seen) const {
+    if(view)for(const auto& id:view->liveCharacters)
+      if(id!="minghe"&&EiemGlobalMaterials::KnownCharacterZhName(id)&&seen.insert(id).second)list.push_back(id);
+    const auto split=std::stable_partition(list.begin(),list.end(),
+      [&](const std::string& id){return IsCharacterLive(id);});
+    return split!=list.begin();
+  }
+  bool StudioTargetListed(const std::string& id,const std::string& selected,bool hasLive) const {
+    return !onlyLiveCharacters||!hasLive||id==selected||IsCharacterLive(id);
+  }
+  std::string StudioTargetText(const std::string& id,const std::string& label) const {
+    return IsCharacterLive(id)?std::string(u8"★ ")+label:label;
+  }
+  void DrawStudioLiveToggle(bool hasLive){
+    const char* label=Localized(u8"★ 仅看在场角色","★ In-Scene Only");
+    FlowSameLine(CalcCheckboxWidth(label));
+    ImGui::BeginDisabled(!hasLive);
+    CheckboxWrapped("studio_only_live",label,&onlyLiveCharacters);
+    ImGui::EndDisabled();
+  }
+  bool StudioWantsFrame(ULONGLONG now,ULONGLONG lastFrame) const {
+    for(const ULONGLONG at:{saveMatAt,saveBodyAt,saveFaceAt,saveAttachAt,savePhysicsAt})
+      if(at&&now>=at)return true;
+    if(!shown||!store.open)return false;
+    const bool live=globalScanNoticeUntil!=0||(studioPage!=StudioPage::Mods&&!showSettings&&!showPerf);
+    return live&&now-lastFrame>=400;
+  }
+  void DrawStudioNav() {
+    using EiemPanelWidgets::DrawNavPill;
+    bool first=true;
+    auto navBtn=[&](const char* label,StudioPage target){
+      if(!first)FlowSameLine(CalcButtonWidth(label));
+      first=false;
+      const bool covered=showSettings||showPerf;
+      const bool activePage=!covered&&studioPage==target;
+      if(!DrawNavPill(label,activePage,palette))return;
+      studioPage=(activePage&&target!=StudioPage::Mods)?StudioPage::Mods:target;
+      showSettings=showPerf=false;
+      if(studioPage==StudioPage::Materials||studioPage==StudioPage::Tattoo)store.globalMaterials.RequestScan();
+      else if(studioPage==StudioPage::Body)store.bodySculpt.RequestScan();
+      else if(studioPage==StudioPage::Face)store.faceStudio.RequestScan();
+      else if(studioPage==StudioPage::Attach)store.globalAttachments.RequestScan();
+      saveLayoutAt=GetTickCount64()+500;
+    };
+    navBtn(Localized(u8"Mod###nav-mods","Mods###nav-mods"),StudioPage::Mods);
+    navBtn(Localized(u8"材质###nav-mat","Mat###nav-mat"),StudioPage::Materials);
+    navBtn(Localized(u8"淫纹###nav-tattoo","Tattoo###nav-tattoo"),StudioPage::Tattoo);
+    navBtn(Localized(u8"身材###nav-body","Body###nav-body"),StudioPage::Body);
+    navBtn(Localized(u8"表情###nav-face","Face###nav-face"),StudioPage::Face);
+    navBtn(Localized(u8"挂饰###nav-att","Attach###nav-att"),StudioPage::Attach);
+    navBtn(Localized(u8"物理###nav-phys","Phys###nav-phys"),StudioPage::Physics);
+    const char* scanLbl=Localized(u8"扫描角色###scan-all-chars","Scan Chars###scan-all-chars");
+    FlowSameLine(CalcButtonWidth(scanLbl));
+    if(EiemPanelWidgets::DrawAccentButton(scanLbl,palette,false)){
+      store.globalMaterials.RequestScan();
+      store.bodySculpt.RequestScan();
+      store.faceStudio.RequestScan();
+      store.globalAttachments.RequestScan();
+      globalScanNotice=Localized(u8"已全场景扫描角色（同步刷新 材质 / 身材 / 表情 / 挂饰）",
+                                 "Global scene character scan triggered (Materials / Body / Face / Attach)");
+      globalScanNoticeUntil=GetTickCount64()+3000;
+    }
+    if(globalScanNoticeUntil&&GetTickCount64()>=globalScanNoticeUntil)globalScanNoticeUntil=0;
+    if(!globalScanNotice.empty()&&globalScanNoticeUntil){
+      auto bcat=store.bodySculpt.ReadCatalog();
+      if(bcat&&!bcat->detectedCharacters.empty()){
+        ImGui::TextColored(palette.good,Localized(u8"%s · 已发现 %zu 名角色","%s · Found %zu chars"),
+                           globalScanNotice.c_str(),bcat->detectedCharacters.size());
+      }else{
+        ImGui::TextColored(palette.good,"%s",globalScanNotice.c_str());
+      }
+    }
+    ImGui::Separator();
   }
   void CommitGlobalMaterials(bool immediateSave=false){
     store.globalMaterials.WriteConfig(matCfg);
@@ -2952,6 +3466,7 @@ class Window {
     if(catalog)for(const auto& cid:catalog->detectedCharacters)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
     for(const auto& [cid,prof]:matCfg.perChar)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
     if(!selectedMatTarget.empty()&&charSeen.insert(selectedMatTarget).second)charList.push_back(selectedMatTarget);
+    const bool hasLiveTargets=SortStudioTargets(charList,charSeen);
 
     bool topChanged=false,profChanged=false;
     int firstEnableAlignSlot=-1;
@@ -2984,10 +3499,11 @@ class Window {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(Localized(u8"编辑目标","Target"));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(245);
-    if(ImGui::BeginCombo("##mat-target",targetLabel(selectedMatTarget).c_str())){
+    ImGui::SetNextItemWidth(265);
+    if(ImGui::BeginCombo("##mat-target",StudioTargetText(selectedMatTarget,targetLabel(selectedMatTarget)).c_str())){
       for(const auto& cid:charList){
-        if(ImGui::Selectable(targetLabel(cid).c_str(),selectedMatTarget==cid)){
+        if(!StudioTargetListed(cid,selectedMatTarget,hasLiveTargets))continue;
+        if(ImGui::Selectable(StudioTargetText(cid,targetLabel(cid)).c_str(),selectedMatTarget==cid)){
           selectedMatTarget=cid;
           matTargetAutoPicked=true;
         }
@@ -3031,6 +3547,7 @@ class Window {
       matNotice=Localized(u8"已重置全部角色与全局材质","Reset all characters and global");
       matNoticeUntil=GetTickCount64()+2500;
     }
+    DrawStudioLiveToggle(hasLiveTargets);
 
     if(catalog){
       ImGui::TextDisabled(Localized(u8"已发现 %zu 个角色 · %zu 个着色器 · %zu 个渲染器 · 反射=%s",
@@ -3041,7 +3558,7 @@ class Window {
       ImGui::TextDisabled("%s",Localized(u8"正在等待游戏主线程扫描角色材质…","Waiting for game thread to scan live shaders..."));
     }
     if(!matNotice.empty()&&GetTickCount64()<matNoticeUntil){
-      ImGui::TextColored({0.45f,0.92f,0.62f,1.f},"%s",matNotice.c_str());
+      ImGui::TextColored(StudioText({0.45f,0.92f,0.62f,1.f}),"%s",matNotice.c_str());
     }
     ImGui::Separator();
     // Working copy of active profile; written back only when changed so unselected characters stay clean!
@@ -3117,10 +3634,10 @@ class Window {
         }
         ImGui::Separator();
         ImGui::TextDisabled("%s",Localized(u8"身体即时叠图：牛奶 / 涂鸦 / 自订 独立启用与参数","Body Live Overlay: Independent Milk / Graffiti / Custom"));
-        ImGui::TextColored({0.55f,0.92f,0.85f,1.f},"%s",Localized(u8"支持一键 3D 网格自动对准小腹，亦可手动微调（仅支持纯 EFF Mod）","Supports 3D Mesh Auto-Align Belly + manual tuning (Pure EFF Mod only)"));
+        ImGui::TextColored(StudioText({0.55f,0.92f,0.85f,1.f}),"%s",Localized(u8"支持一键 3D 网格自动对准小腹，亦可手动微调（仅支持纯 EFF Mod）","Supports 3D Mesh Auto-Align Belly + manual tuning (Pure EFF Mod only)"));
         auto drawBodyLayerControls=[&](const char* idTag,EiemGlobalMaterials::QuickStudio::BodyOverlayLayer& ly,int alignSlot){
           ImGui::PushID(idTag);
-          ImGui::PushStyleColor(ImGuiCol_Button,{0.16f,0.52f,0.68f,1.f});
+          ImGui::PushStyleColor(ImGuiCol_Button,StudioFill({0.16f,0.52f,0.68f,1.f}));
           const char* btnLabel=(alignSlot==2)
               ?Localized(u8"一键 3D 网格自动贴合全身涂鸦","Auto-Align Body Graffiti (3D Bake)")
               :((alignSlot==1)
@@ -3136,10 +3653,10 @@ class Window {
             auto [aseq,amsg]=store.globalMaterials.ReadAutoAlignStatus();
             if(aseq>0&&!amsg.empty()&&store.globalMaterials.ReadAutoAlignStatusSlot()==alignSlot){
               ImGui::SameLine();
-              ImGui::TextColored({0.55f,0.95f,0.75f,1.f},"%s",amsg.c_str());
+              ImGui::TextColored(StudioText({0.55f,0.95f,0.75f,1.f}),"%s",amsg.c_str());
             }else if(!ly.bakedTex.empty()){
               ImGui::SameLine();
-              ImGui::TextColored({0.45f,0.92f,0.72f,1.f},"%s",Localized(u8"(3D 已烘焙)","(3D Baked)"));
+              ImGui::TextColored(StudioText({0.45f,0.92f,0.72f,1.f}),"%s",Localized(u8"(3D 已烘焙)","(3D Baked)"));
             }
           }
           if(ImGui::SliderFloat(Localized(u8"叠图浓淡","Opacity"),&ly.alpha,0.05f,1.5f,"%.2f"))changed=true;
@@ -3173,7 +3690,7 @@ class Window {
           for(int d=0;d<3;++d){
             ImGui::SameLine();
             const bool active=(q.bodyMilkDensity==d);
-            if(active)ImGui::PushStyleColor(ImGuiCol_Button,{0.24f,0.62f,0.48f,1.f});
+            if(active)ImGui::PushStyleColor(ImGuiCol_Button,StudioFill({0.24f,0.62f,0.48f,1.f}));
             if(ImGui::SmallButton(denLabels[d])&&q.bodyMilkDensity!=d){
               q.bodyMilkDensity=d;
               changed=true;
@@ -3199,7 +3716,7 @@ class Window {
           for(int s=0;s<3;++s){
             ImGui::SameLine();
             const bool active=(q.bodyGraffitiStyle==s);
-            if(active)ImGui::PushStyleColor(ImGuiCol_Button,{0.24f,0.62f,0.48f,1.f});
+            if(active)ImGui::PushStyleColor(ImGuiCol_Button,StudioFill({0.24f,0.62f,0.48f,1.f}));
             if(ImGui::SmallButton(grafLabels[s])&&q.bodyGraffitiStyle!=s){
               q.bodyGraffitiStyle=s;
               changed=true;
@@ -3275,9 +3792,9 @@ class Window {
         if(q.hairOverlayEnabled){
           const bool wasHairMilk=q.hairOverlayMilk;
           if(wasHairMilk){
-            ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(0.18f,0.52f,0.88f,1.f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(0.24f,0.60f,0.96f,1.f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive,ImVec4(0.14f,0.44f,0.78f,1.f));
+            ImGui::PushStyleColor(ImGuiCol_Button,StudioFill({0.18f,0.52f,0.88f,1.f}));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,StudioFill({0.24f,0.60f,0.96f,1.f}));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive,StudioFill({0.14f,0.44f,0.78f,1.f}));
           }
           if(ImGui::Button(wasHairMilk?Localized(u8"[开] 牛奶###hair-milk","[ON] Milk###hair-milk"):Localized(u8"牛奶###hair-milk","Milk###hair-milk"))){
             q.hairOverlayMilk=!q.hairOverlayMilk;
@@ -3537,6 +4054,7 @@ class Window {
     if(catalog)for(const auto& cid:catalog->detectedCharacters)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
     for(const auto& [cid,prof]:matCfg.perChar)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
     if(!selectedMatTarget.empty()&&charSeen.insert(selectedMatTarget).second)charList.push_back(selectedMatTarget);
+    const bool hasLiveTargets=SortStudioTargets(charList,charSeen);
 
     auto resetProfileTattoo=[](EiemGlobalMaterials::Profile& prof){
       auto& g=prof.quick;
@@ -3586,10 +4104,11 @@ class Window {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(Localized(u8"编辑目标","Target"));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(245);
-    if(ImGui::BeginCombo("##tat-target",targetLabel(selectedMatTarget).c_str())){
+    ImGui::SetNextItemWidth(265);
+    if(ImGui::BeginCombo("##tat-target",StudioTargetText(selectedMatTarget,targetLabel(selectedMatTarget)).c_str())){
       for(const auto& cid:charList){
-        if(ImGui::Selectable(targetLabel(cid).c_str(),selectedMatTarget==cid)){
+        if(!StudioTargetListed(cid,selectedMatTarget,hasLiveTargets))continue;
+        if(ImGui::Selectable(StudioTargetText(cid,targetLabel(cid)).c_str(),selectedMatTarget==cid)){
           selectedMatTarget=cid;
           matTargetAutoPicked=true;
         }
@@ -3639,8 +4158,9 @@ class Window {
       matNotice=Localized(u8"已重置全部角色与全局的淫纹设置","Reset all characters and global womb tattoos");
       matNoticeUntil=GetTickCount64()+2500;
     }
+    DrawStudioLiveToggle(hasLiveTargets);
     if(!matNotice.empty()&&GetTickCount64()<matNoticeUntil){
-      ImGui::TextColored({0.45f,0.92f,0.62f,1.f},"%s",matNotice.c_str());
+      ImGui::TextColored(StudioText({0.45f,0.92f,0.62f,1.f}),"%s",matNotice.c_str());
     }
     ImGui::Separator();
 
@@ -3654,7 +4174,7 @@ class Window {
     auto& q=workProf.quick;
     bool& changed=profChanged;
 
-    ImGui::TextColored({0.98f,0.58f,0.92f,1.f},"%s",Localized(u8"淫纹（仅支持纯 EFF Mod，不支持 EFMI 桥接）","Womb Tattoo (Pure EFF Mod Only, No EFMI Bridge)"));
+    ImGui::TextColored(StudioText({0.98f,0.58f,0.92f,1.f}),"%s",Localized(u8"淫纹（仅支持纯 EFF Mod，不支持 EFMI 桥接）","Womb Tattoo (Pure EFF Mod Only, No EFMI Bridge)"));
     if(ImGui::Checkbox(Localized(u8"启用淫纹###glow-tat-en","Enable Womb Tattoo###glow-tat-en"),&q.glowEnabled)){
       changed=true;
       if(q.glowEnabled&&!matCfg.masterEnabled){matCfg.masterEnabled=true;topChanged=true;}
@@ -3666,7 +4186,7 @@ class Window {
       for(int pid=1;pid<=11;++pid){
         if(pid>1&&pid!=7)ImGui::SameLine();
         const bool sel=(q.glowPattern==pid);
-        if(sel)ImGui::PushStyleColor(ImGuiCol_Button,{0.78f,0.22f,0.62f,1.f});
+        if(sel)ImGui::PushStyleColor(ImGuiCol_Button,StudioFill({0.78f,0.22f,0.62f,1.f}));
         char lbl[16];
         std::snprintf(lbl,sizeof(lbl),"#%d###gtp%d",pid,pid);
         if(ImGui::SmallButton(lbl)){
@@ -3678,7 +4198,7 @@ class Window {
       ImGui::SameLine();
       {
         const bool sel=(q.glowPattern==0);
-        if(sel)ImGui::PushStyleColor(ImGuiCol_Button,{0.78f,0.22f,0.62f,1.f});
+        if(sel)ImGui::PushStyleColor(ImGuiCol_Button,StudioFill({0.78f,0.22f,0.62f,1.f}));
         if(ImGui::SmallButton(Localized(u8"自订###gtp0","Custom###gtp0"))){
           q.SwitchGlowPattern(0);
           changed=true;
@@ -3768,7 +4288,7 @@ class Window {
             }
           }
           ImGui::Spacing();
-          ImGui::PushStyleColor(ImGuiCol_Button,{0.58f,0.22f,0.52f,1.f});
+          ImGui::PushStyleColor(ImGuiCol_Button,StudioFill({0.58f,0.22f,0.52f,1.f}));
           if(ImGui::Button(Localized(u8"套用颜色与发光至全部图案###gt-apply-vis-all","Apply Color & Glow to All Patterns###gt-apply-vis-all"))){
             q.ApplyGlowVisualToAllSlots();
             changed=true;
@@ -3784,7 +4304,7 @@ class Window {
             changed=true;
             firstEnableAlignSlot=0;
           }
-          ImGui::PushStyleColor(ImGuiCol_Button,{0.16f,0.52f,0.68f,1.f});
+          ImGui::PushStyleColor(ImGuiCol_Button,StudioFill({0.16f,0.52f,0.68f,1.f}));
           if(ImGui::Button(Localized(u8"一键自动对准小腹 (3D 网格)###gt-auto-align","Auto-Align Belly (3D Mesh)###gt-auto-align"))){
             store.globalMaterials.RequestAutoAlignBelly(selectedMatTarget,0);
           }
@@ -3793,7 +4313,7 @@ class Window {
             auto [aseq,amsg]=store.globalMaterials.ReadAutoAlignStatus();
             if(aseq>0&&!amsg.empty()&&store.globalMaterials.ReadAutoAlignStatusSlot()==0){
               ImGui::SameLine();
-              ImGui::TextColored({0.55f,0.95f,0.75f,1.f},"%s",amsg.c_str());
+              ImGui::TextColored(StudioText({0.55f,0.95f,0.75f,1.f}),"%s",amsg.c_str());
             }
           }
           if(ImGui::SliderFloat(Localized(u8"水平偏移 (OX)###gt-ox","Offset X###gt-ox"),&q.glowOffsetX,-0.50f,0.50f,"%.3f"))changed=true;
@@ -3803,7 +4323,7 @@ class Window {
           if(ImGui::SliderFloat(Localized(u8"旋转角度###gt-rot","Rotate (°)###gt-rot"),&q.glowRotate,-180.f,180.f,"%.1f"))changed=true;
           if(ImGui::Checkbox(Localized(u8"垂直翻转###gt-flip","Flip Y###gt-flip"),&q.glowFlipY))changed=true;
           ImGui::Spacing();
-          ImGui::PushStyleColor(ImGuiCol_Button,{0.20f,0.48f,0.62f,1.f});
+          ImGui::PushStyleColor(ImGuiCol_Button,StudioFill({0.20f,0.48f,0.62f,1.f}));
           if(ImGui::Button(Localized(u8"套用位置与大小至全部图案###gt-apply-pos-all","Apply Position & Size to All Patterns###gt-apply-pos-all"))){
             q.ApplyGlowTransformToAllSlots();
             changed=true;
@@ -3863,6 +4383,7 @@ class Window {
     if(catalog)for(const auto& cid:catalog->detectedCharacters)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
     for(const auto& [cid,prof]:bodyCfg.perChar)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
     if(!selectedBodyTarget.empty()&&charSeen.insert(selectedBodyTarget).second)charList.push_back(selectedBodyTarget);
+    const bool hasLiveTargets=SortStudioTargets(charList,charSeen);
 
     bool topChanged=false,profChanged=false;
     if(ImGui::Checkbox(Localized(u8"启用身材覆写","Enable Body Sculpt"),&bodyCfg.masterEnabled))topChanged=true;
@@ -3894,10 +4415,11 @@ class Window {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(Localized(u8"编辑目标","Target"));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(245);
-    if(ImGui::BeginCombo("##body-target",targetLabel(selectedBodyTarget).c_str())){
+    ImGui::SetNextItemWidth(265);
+    if(ImGui::BeginCombo("##body-target",StudioTargetText(selectedBodyTarget,targetLabel(selectedBodyTarget)).c_str())){
       for(const auto& cid:charList){
-        if(ImGui::Selectable(targetLabel(cid).c_str(),selectedBodyTarget==cid)){
+        if(!StudioTargetListed(cid,selectedBodyTarget,hasLiveTargets))continue;
+        if(ImGui::Selectable(StudioTargetText(cid,targetLabel(cid)).c_str(),selectedBodyTarget==cid)){
           selectedBodyTarget=cid;bodyTargetAutoPicked=true;
         }
       }
@@ -3934,6 +4456,7 @@ class Window {
       bodyNotice=Localized(u8"已恢复全部角色原生身材","All targets restored");
       bodyNoticeUntil=GetTickCount64()+2500;
     }
+    DrawStudioLiveToggle(hasLiveTargets);
 
     if(catalog){
       const EiemBodySculpt::CharacterBones* selRig=nullptr;
@@ -3947,7 +4470,7 @@ class Window {
           dispName.c_str(),selRig->bustBones,selRig->gluteBones,
           selRig->hasWaist?"OK":"-",selRig->hasLegs?"OK":"-");
         if(selRig->bustBones==0){
-          ImGui::TextColored({1.f,0.78f,0.35f,1.f},"%s",
+          ImGui::TextColored(StudioText({1.f,0.78f,0.35f,1.f}),"%s",
             Localized(u8"提示：该角色骨架不含胸骨（如男性/无胸骨角色），胸部滑杆对该角色不生效；切换目标或点「套用至全局」即可编辑其他角色。",
                       "Note: This rig has no breast bones; switch target or click Apply Global for other characters."));
         }
@@ -3959,7 +4482,7 @@ class Window {
       ImGui::TextDisabled("%s",Localized(u8"正在等待游戏主线程扫描角色骨骼…","Waiting for game thread to scan live bones..."));
     }
     if(!bodyNotice.empty()&&GetTickCount64()<bodyNoticeUntil){
-      ImGui::TextColored({0.45f,0.92f,0.62f,1.f},"%s",bodyNotice.c_str());
+      ImGui::TextColored(StudioText({0.45f,0.92f,0.62f,1.f}),"%s",bodyNotice.c_str());
     }
     ImGui::Separator();
 
@@ -4056,7 +4579,7 @@ class Window {
                 changed=true;
               }
               ImGui::SameLine();
-              if(!b.semanticTag.empty())ImGui::TextColored({0.45f,0.90f,1.f,1.f},"[%s] %s",b.semanticTag.c_str(),b.name.c_str());
+              if(!b.semanticTag.empty())ImGui::TextColored(StudioText({0.45f,0.90f,1.f,1.f}),"[%s] %s",b.semanticTag.c_str(),b.name.c_str());
               else ImGui::Text("%s  (%s)",b.name.c_str(),b.parentName.c_str());
               if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",b.relPath.c_str());
               ImGui::PopID();
@@ -4132,6 +4655,7 @@ class Window {
     if(catalog)for(const auto& cid:catalog->detectedCharacters)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
     for(const auto& [cid,prof]:faceCfg.perChar)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
     if(!selectedFaceTarget.empty()&&charSeen.insert(selectedFaceTarget).second)charList.push_back(selectedFaceTarget);
+    const bool hasLiveTargets=SortStudioTargets(charList,charSeen);
 
     bool topChanged=false,profChanged=false;
     if(ImGui::Checkbox(Localized(u8"启用表情覆写","Enable Expression Studio"),&faceCfg.masterEnabled))topChanged=true;
@@ -4156,10 +4680,11 @@ class Window {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(Localized(u8"编辑目标","Target"));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(245);
-    if(ImGui::BeginCombo("##face-target",targetLabel(selectedFaceTarget).c_str())){
+    ImGui::SetNextItemWidth(265);
+    if(ImGui::BeginCombo("##face-target",StudioTargetText(selectedFaceTarget,targetLabel(selectedFaceTarget)).c_str())){
       for(const auto& cid:charList){
-        if(ImGui::Selectable(targetLabel(cid).c_str(),selectedFaceTarget==cid)){
+        if(!StudioTargetListed(cid,selectedFaceTarget,hasLiveTargets))continue;
+        if(ImGui::Selectable(StudioTargetText(cid,targetLabel(cid)).c_str(),selectedFaceTarget==cid)){
           selectedFaceTarget=cid;faceTargetAutoPicked=true;
         }
       }
@@ -4196,6 +4721,7 @@ class Window {
       faceNotice=Localized(u8"已恢复全部角色原生表情","All targets restored");
       faceNoticeUntil=GetTickCount64()+2500;
     }
+    DrawStudioLiveToggle(hasLiveTargets);
 
     const EiemFaceStudio::CharacterFaceInfo* activeInfo=nullptr;
     if(catalog&&!catalog->characters.empty()){
@@ -4210,7 +4736,7 @@ class Window {
       ImGui::TextDisabled("%s",Localized(u8"点击上方「扫描角色表情」捕获当前角色面捕通道与形态键…","Click 'Scan Live Faces' to discover facial controls..."));
     }
     if(!faceNotice.empty()&&GetTickCount64()<faceNoticeUntil){
-      ImGui::TextColored({0.45f,0.92f,0.62f,1.f},"%s",faceNotice.c_str());
+      ImGui::TextColored(StudioText({0.45f,0.92f,0.62f,1.f}),"%s",faceNotice.c_str());
     }
     ImGui::Separator();
 
@@ -4279,7 +4805,8 @@ class Window {
             changed=true;
           }
           if(workProf.faceOverlayEnabled){
-            auto toggleBtn=[&](const char* labelOn,const char* labelOff,bool& flag,const ImVec4& activeCol){
+            auto toggleBtn=[&](const char* labelOn,const char* labelOff,bool& flag,const ImVec4& darkCol){
+              const ImVec4 activeCol=StudioFill(darkCol);
               const bool wasOn=flag;
               if(wasOn){
                 ImGui::PushStyleColor(ImGuiCol_Button,activeCol);
@@ -4611,6 +5138,7 @@ class Window {
     if(catalog)for(const auto& cid:catalog->detectedCharacters)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
     for(const auto& [cid,prof]:attachCfg.perChar)if(!cid.empty()&&charSeen.insert(cid).second)charList.push_back(cid);
     if(!selectedAttachTarget.empty()&&charSeen.insert(selectedAttachTarget).second)charList.push_back(selectedAttachTarget);
+    const bool hasLiveTargets=SortStudioTargets(charList,charSeen);
 
     bool topChanged=false,profChanged=false;
     if(ImGui::Checkbox(Localized(u8"启用跨体型挂饰","Enable Global Attachments"),&attachCfg.masterEnabled))topChanged=true;
@@ -4650,10 +5178,11 @@ class Window {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(Localized(u8"编辑目标","Target"));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(245);
-    if(ImGui::BeginCombo("##attach-target",targetLabel(selectedAttachTarget).c_str())){
+    ImGui::SetNextItemWidth(265);
+    if(ImGui::BeginCombo("##attach-target",StudioTargetText(selectedAttachTarget,targetLabel(selectedAttachTarget)).c_str())){
       for(const auto& cid:charList){
-        if(ImGui::Selectable(targetLabel(cid).c_str(),selectedAttachTarget==cid)){
+        if(!StudioTargetListed(cid,selectedAttachTarget,hasLiveTargets))continue;
+        if(ImGui::Selectable(StudioTargetText(cid,targetLabel(cid)).c_str(),selectedAttachTarget==cid)){
           selectedAttachTarget=cid;attachTargetAutoPicked=true;
         }
       }
@@ -4687,6 +5216,7 @@ class Window {
       attachNotice=Localized(u8"正在扫描身体网格并自动对齐全部部件...","Scanning body mesh & aligning all parts...");
       attachNoticeUntil=GetTickCount64()+3000;
     }
+    DrawStudioLiveToggle(hasLiveTargets);
     static const char* kAlignZonesZh[]={u8"对齐区域: 自动识别",u8"对齐区域: 胯下玩具",u8"对齐区域: 双胸乳钉",u8"对齐区域: 背部翅膀",u8"对齐区域: 颈部项圈",u8"对齐区域: 头部饰品",u8"对齐区域: 四肢环饰"};
     static const char* kAlignZonesEn[]={"Zone: Auto","Zone: Crotch","Zone: Dual Breast","Zone: Back/Wings","Zone: Neck","Zone: Head","Zone: Limb"};
     if(attachAlignZoneIdx<0||attachAlignZoneIdx>=IM_ARRAYSIZE(kAlignZonesZh))attachAlignZoneIdx=0;
@@ -4702,17 +5232,17 @@ class Window {
         "Live Mounted=%zu · Pending=%zu · Manual Import Only"),
         catalog->activeMounted,catalog->pendingCount);
       if(catalog->failedCount>0&&!catalog->lastError.empty()){
-        ImGui::TextColored({1.f,0.58f,0.38f,1.f},Localized(u8"加载失败(%zu): %s","Failed(%zu): %s"),
+        ImGui::TextColored(StudioText({1.f,0.58f,0.38f,1.f}),Localized(u8"加载失败(%zu): %s","Failed(%zu): %s"),
           catalog->failedCount,catalog->lastError.c_str());
       }
     }
     if(!attachNotice.empty()&&GetTickCount64()<attachNoticeUntil){
-      ImGui::TextColored({0.45f,0.92f,0.62f,1.f},"%s",attachNotice.c_str());
+      ImGui::TextColored(StudioText({0.45f,0.92f,0.62f,1.f}),"%s",attachNotice.c_str());
     }
     if(!attachCfg.masterEnabled){
       bool anyRules=attachCfg.global.HasAnyActive();
       for(const auto& [cid,prof]:attachCfg.perChar)anyRules=anyRules||prof.HasAnyActive();
-      if(anyRules)ImGui::TextColored({1.f,0.72f,0.30f,1.f},"%s",Localized(
+      if(anyRules)ImGui::TextColored(StudioText({1.f,0.72f,0.30f,1.f}),"%s",Localized(
         u8"「启用跨体型挂饰」未勾选：下面的挂饰都不会生效","\"Enable Global Attachments\" is off: none of the rules below will mount"));
     }
     ImGui::Separator();
@@ -4829,7 +5359,7 @@ class Window {
       const bool validSrc=EiemGlobalAttachments::IsValidSource(r.source);
       const bool partSrc=EiemGlobalAttachments::IsValidModPartSource(r.source);
       if(!validSrc){
-        ImGui::TextColored({1.f,0.45f,0.45f,1.f},Localized(u8"[无效路径] %s","[Invalid] %s"),r.label.empty()?r.source.c_str():r.label.c_str());
+        ImGui::TextColored(StudioText({1.f,0.45f,0.45f,1.f}),Localized(u8"[无效路径] %s","[Invalid] %s"),r.label.empty()?r.source.c_str():r.label.c_str());
       }else{
         ImGui::Text("%s",r.label.empty()?r.source.c_str():r.label.c_str());
       }
@@ -4853,7 +5383,7 @@ class Window {
       if(ImGui::InputText(Localized(u8"骨骼","Bone"),bBuf,sizeof(bBuf))){r.bonePath=bBuf;changed=true;}
       if(ImGui::InputText(Localized(u8"来源","Source"),sBuf,sizeof(sBuf))){r.source=sBuf;changed=true;}
       const bool isDualBreast=partSrc&&catalog&&catalog->dualBreastParts.count(r.source)!=0;
-      if(isDualBreast)ImGui::TextColored({0.55f,0.85f,1.f,1.f},"%s",Localized(
+      if(isDualBreast)ImGui::TextColored(StudioText({0.55f,0.85f,1.f,1.f}),"%s",Localized(
         u8"对称双胸模式：X=左右胸距(对称扩缩)，Y/Z=前后上下，缩放各绕自身乳头中心(不变形)",
         "Symmetric Dual-Breast: X=symmetric spacing, Y/Z=depth/height, Scale pivots per nipple"));
       else if(partSrc)ImGui::TextDisabled("%s",Localized(u8"部件配饰：位置为身体空间偏移(米)，旋转缩放以部件中心为轴",
@@ -4919,7 +5449,7 @@ class Window {
       physNoticeUntil=GetTickCount64()+2500;
     }
     if(!physNotice.empty()&&GetTickCount64()<physNoticeUntil){
-      ImGui::TextColored({0.45f,0.92f,0.62f,1.f},"%s",physNotice.c_str());
+      ImGui::TextColored(StudioText({0.45f,0.92f,0.62f,1.f}),"%s",physNotice.c_str());
     }
     ImGui::Separator();
 
@@ -4976,7 +5506,7 @@ class Window {
       if(ImGui::BeginTabItem(Localized(u8"臀部走路摇###phys-bounce","Glute Walk Bounce###phys-bounce"))){
         auto& bn=physCfg.bounce;
         if(!physCfg.glute.enabled){
-          ImGui::TextColored({1.0f,0.75f,0.30f,1.f},"%s",Localized(
+          ImGui::TextColored(StudioText({1.0f,0.75f,0.30f,1.f}),"%s",Localized(
               u8"提示：请先在「臀部惯性物理」页启用臀摇，走路摇才会驱动臀部骨骼。",
               "Note: Enable Glute Inertia Physics first for Walk Bounce to drive glute bones."));
         }
@@ -5044,74 +5574,249 @@ class Window {
       }
     }
   }
+  void DrawHeaderBar() {
+    using namespace EiemPanelWidgets;
+    const auto& style=ImGui::GetStyle();
+    const float btnH=ImGui::GetFrameHeight();
+    headerHeightPx=std::max(38.f,btnH+16.f);
+    // Keep header telemetry fresh whenever sampling is active; clear when idle so stale FPS never freezes.
+    perfView=(store.perfSampleLevel.load(std::memory_order_relaxed)!=0)?store.ReadPerf():nullptr;
+
+    ImGui::SetNextWindowPos({0.f,0.f});
+    ImGui::SetNextWindowSize({float(width),headerHeightPx});
+    ImGui::SetNextWindowBgAlpha(1.f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg,palette.headerBg);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0.f,0.f});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0.f);
+    ImGui::Begin("##eff_header_bar",nullptr,
+        ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings|
+        ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoFocusOnAppearing);
+    auto* dl=ImGui::GetWindowDrawList();
+    dl->AddRectFilled({0.f,0.f},{float(width),headerHeightPx},U32(palette.headerBg));
+    dl->AddLine({0.f,headerHeightPx-1.f},{float(width),headerHeightPx-1.f},U32(palette.border),1.f);
+    // Subtle top accent hairline
+    dl->AddRectFilled({0.f,0.f},{float(width),2.f},U32(WithAlpha(palette.accent,0.72f)));
+
+    const float padX=style.WindowPadding.x;
+    const float yCenter=(headerHeightPx-btnH)*0.5f;
+
+    // Right compact glass toolbar — dynamically drop optional pills based on actual scaled widths
+    const bool hiddenNow=store.modsHidden.load(std::memory_order_relaxed);
+    const bool abActive=perfView&&(
+        perfView->abTest.phase==EiemPerf::AbPhase::SamplingOn||
+        perfView->abTest.phase==EiemPerf::AbPhase::WaitingHide||
+        perfView->abTest.phase==EiemPerf::AbPhase::SamplingOff||
+        perfView->abTest.phase==EiemPerf::AbPhase::WaitingRestore);
+    const char* f10Lbl="F10";
+    const char* f11Lbl=hiddenNow?Localized(u8"恢复##f11","Show##f11"):Localized(u8"隐藏##f11","Hide##f11");
+    const char* layoutLbl=(width>=940)?Localized(u8"单栏##lay","1-Col##lay"):Localized(u8"双栏##lay","2-Col##lay");
+    const char* langLbl=english?"ZH":"EN";
+    const char* themeLbl=(themeMode==EiemPanelTheme::Mode::Dark)?Localized(u8"浅","L"):Localized(u8"暗","D");
+    const char* hudLbl="HUD";
+    const char* perfLbl=showPerf?Localized(u8"返回###perf","Back###perf"):Localized(u8"性能###perf","Perf###perf");
+    const char* settingsLbl=showSettings?Localized(u8"返回###settings","Back###settings")
+                                        :Localized(u8"设置###settings","Settings###settings");
+    const char* closeLbl="X##close_panel";
+
+    const float sp=6.f;
+    auto btnW=[&](const char* lbl){return ImGui::CalcTextSize(lbl,nullptr,true).x+2.f*style.FramePadding.x;};
+    const float coreRightW=btnW(perfLbl)+sp+btnW(settingsLbl)+sp+btnW(closeLbl);
+    const float extrasW=btnW(layoutLbl)+sp+btnW(langLbl)+sp+btnW(themeLbl)+sp+btnW(hudLbl)+sp;
+    const float fkeysW=btnW(f10Lbl)+sp+btnW(f11Lbl)+sp;
+    const float brandMinW=ImGui::CalcTextSize(u8"◆ EFF").x+16.f;
+
+    bool showExtras=(padX+brandMinW+extrasW+coreRightW+padX<=float(width));
+    bool showQuickFKeys=showExtras&&(padX+brandMinW+fkeysW+extrasW+coreRightW+padX<=float(width));
+    float totalRightW=coreRightW+(showExtras?extrasW:0.f)+(showQuickFKeys?fkeysW:0.f);
+
+    const float startX=std::max(padX+brandMinW,float(width)-padX-totalRightW);
+    headerControlsLeftX=startX-6.f;
+
+    // Left brand + status pills (clipped strictly before toolbar startX)
+    const float leftClipR=std::max(padX+40.f,headerControlsLeftX-4.f);
+    ImGui::PushClipRect({0.f,0.f},{leftClipR,headerHeightPx},true);
+    ImGui::SetCursorPos({padX,(headerHeightPx-ImGui::GetTextLineHeight())*0.5f});
+    ImGui::TextColored(palette.accent,"%s",u8"◆ EFF");
+    const float afterBrandX=ImGui::GetItemRectMax().x;
+    if(afterBrandX+72.f<leftClipR){
+      ImGui::SameLine(0.f,6.f);
+      ImGui::TextColored(palette.textMuted,"v%s",EIEM_VERSION);
+    }
+    if(hiddenNow&&ImGui::GetItemRectMax().x+90.f<leftClipR){
+      ImGui::SameLine(0.f,8.f);
+      ImGui::SetCursorPosY((headerHeightPx-(ImGui::GetTextLineHeight()+4.f))*0.5f);
+      DrawPillBadge(Localized(u8"F11 已隐藏","Hidden (F11)"),palette.warnSoft,palette.warn);
+    }else if(perfView&&perfView->currentFps>1.f&&ImGui::GetItemRectMax().x+135.f<leftClipR){
+      char miniStat[48];
+      std::snprintf(miniStat,sizeof(miniStat),"%.0f FPS · %.2fms",perfView->currentFps,perfView->effAvgMs);
+      ImGui::SameLine(0.f,8.f);
+      ImGui::SetCursorPosY((headerHeightPx-(ImGui::GetTextLineHeight()+4.f))*0.5f);
+      const ImVec4 sc=EiemPanelPerfView::VerdictColor(perfView->verdict,palette);
+      DrawPillBadge(miniStat,EiemPanelPerfView::VerdictSoftBg(perfView->verdict,palette),sc);
+    }
+    ImGui::PopClipRect();
+
+    ImGui::SetCursorPos({startX,yCenter});
+
+    if(showQuickFKeys){
+      ImGui::BeginDisabled(abActive);
+      if(DrawNavPill(f10Lbl,false,palette))SubmitGlobalAction(Action::TriggerReload);
+      if(TooltipHovered())WrappedTooltip(Localized(u8"热重载全部 Mod 配置与资源 (等同 F10)","Hot-reload all Mod configs & assets (F10)"));
+      ImGui::SameLine(0.f,sp);
+
+      if(DrawNavPill(f11Lbl,hiddenNow,palette))SubmitGlobalAction(Action::TriggerToggleMods);
+      if(TooltipHovered())WrappedTooltip(Localized(u8"一键临时隐藏 / 恢复全部 Mod (等同 F11)","Temporarily hide / restore all Mods (F11)"));
+      ImGui::EndDisabled();
+      ImGui::SameLine(0.f,sp);
+    }
+
+    if(showExtras){
+      if(DrawNavPill(layoutLbl,width>=940,palette))ToggleWideCompactLayout();
+      if(TooltipHovered())WrappedTooltip(Localized(u8"一键切换宽屏双栏侧栏 (980×680) / 紧凑单栏 (640×640)",
+                                                   "Toggle 2-column wide layout (980x680) / compact layout (640x640)"));
+      ImGui::SameLine(0.f,sp);
+
+      if(DrawNavPill(langLbl,false,palette)){
+        english=!english;
+        cachedActionsSnap=nullptr;cachedAllStageActionsSnap=nullptr;cachedAllStageActions.clear();
+        UpdateWindowTitle();saveLayoutAt=GetTickCount64()+300;
+      }
+      if(TooltipHovered())WrappedTooltip(Localized(u8"切换界面语言 (中 / EN)","Switch language (ZH / EN)"));
+      ImGui::SameLine(0.f,sp);
+
+      if(DrawNavPill(themeLbl,false,palette)){
+        themeMode=(themeMode==EiemPanelTheme::Mode::Dark)?EiemPanelTheme::Mode::Light:EiemPanelTheme::Mode::Dark;
+        themeDirty=true;saveLayoutAt=GetTickCount64()+300;
+      }
+      if(TooltipHovered())WrappedTooltip(Localized(u8"切换曜石深色 / 磨砂浅色主题","Toggle Obsidian Dark / Frosted Light theme"));
+      ImGui::SameLine(0.f,sp);
+
+      if(DrawNavPill(hudLbl,miniHudEnabled,palette)){
+        miniHudEnabled=!miniHudEnabled;
+        store.miniHudEnabled.store(miniHudEnabled,std::memory_order_relaxed);
+        saveLayoutAt=GetTickCount64()+300;
+      }
+      if(TooltipHovered())WrappedTooltip(Localized(u8"开关角落轻量性能浮窗 (Mini Perf HUD)","Toggle corner Mini Perf HUD overlay"));
+      ImGui::SameLine(0.f,sp);
+    }
+
+    if(DrawNavPill(perfLbl,showPerf,palette)){
+      showPerf=!showPerf;
+      if(showPerf)showSettings=false;
+    }
+    Item(Action::BrowseCharacter,"perf");
+    if(TooltipHovered())WrappedTooltip(Localized(u8"性能与卡顿归因中心（帧时曲线 / 3秒F11对比 / Mod排行 / 泄漏检测）",
+                                                 "Performance & Stutter Attribution Center (frametime graph / 3s A/B test / Mod ledger)"));
+    ImGui::SameLine(0.f,sp);
+
+    if(DrawNavPill(settingsLbl,showSettings,palette)){
+      showSettings=!showSettings;
+      if(showSettings)showPerf=false;
+      saveLayoutAt=GetTickCount64()+500;
+    }
+    Item(Action::BrowseCharacter,"settings");
+    ImGui::SameLine(0.f,sp);
+
+    if(DrawDangerButton(closeLbl,palette)){
+      store.Close();StopHold();
+    }
+    if(TooltipHovered())WrappedTooltip(Localized(u8"关闭控制面板 (Ins / Esc)","Close panel (Ins / Esc)"));
+
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor();
+  }
+  void ExportPerfReportOnUiThread(const EiemPerf::PerfSnapshot& snap) {
+    try{
+      std::filesystem::path dir=!store.logDirectory.empty()
+          ?std::filesystem::u8path(store.logDirectory)
+          :(!store.guiSettingsPath.empty()?store.guiSettingsPath.parent_path():std::filesystem::current_path());
+      SYSTEMTIME lt{};
+      GetLocalTime(&lt);
+      char stamp[64];
+      std::snprintf(stamp,sizeof(stamp),"eff_perf_report_%04u%02u%02u_%02u%02u%02u",
+                    lt.wYear,lt.wMonth,lt.wDay,lt.wHour,lt.wMinute,lt.wSecond);
+      const auto txtPath=dir/(std::string(stamp)+".txt");
+      const auto jsonPath=dir/(std::string(stamp)+".json");
+      EiemFileIo::WriteTextAtomic(txtPath,EiemPerf::FormatReportText(snap,EIEM_VERSION));
+      EiemFileIo::WriteTextAtomic(jsonPath,EiemPerf::FormatReportJson(snap,EIEM_VERSION));
+      perfUi.lastExportPath=txtPath.u8string();
+      perfUi.lastExportError.clear();
+      store.Report("stage=perf-export txt="+perfUi.lastExportPath);
+    }catch(const std::exception& e){
+      perfUi.lastExportPath.clear();
+      perfUi.lastExportError=e.what();
+    }
+  }
+  void DrawPerfPage() {
+    perfView=store.ReadPerf();
+    EiemPanelPerfView::Callbacks cb;
+    cb.sendPerfAction=[&](Action act){
+      Command cmd{};
+      cmd.revision=view?view->revision:0;
+      cmd.scope=view?view->scope:0;
+      cmd.action=act;
+      store.Submit(std::move(cmd));
+    };
+    cb.exportReport=[&](const EiemPerf::PerfSnapshot& snap){
+      ExportPerfReportOnUiThread(snap);
+    };
+    cb.locateMod=[&](const std::string& charGroup,const std::string& modId){
+      showPerf=false;showSettings=false;studioPage=StudioPage::Mods;
+      parameterPackage=modId;
+      if(!view||!view->characters)return;
+      std::string target=charGroup;
+      if(target.empty()||!view->characters->count(target)){
+        for(const auto& [gid,grp]:*view->characters){
+          for(const auto& m:grp.members){
+            if(view->graph&&m.package<view->graph->size()&&view->graph->at(m.package).id==modId){
+              target=gid;break;
+            }
+          }
+          if(!target.empty()&&view->characters->count(target))break;
+        }
+      }
+      if(!target.empty()&&view->characters->count(target)){
+        StopHold();restoreCharacter=false;
+        Send(Action::BrowseCharacter,{},target);
+      }
+    };
+    cb.disableCharAppearance=[&](const std::string& charGroup){
+      if(!charGroup.empty()&&store.requestAppearance&&!store.modsHidden.load()){
+        Send(Action::Appearance,{},charGroup,0);
+      }
+    };
+    cb.soloModAppearance=[&](const std::string& charGroup,const std::string& modId){
+      if(!charGroup.empty()&&!modId.empty()&&store.requestAppearance&&!store.modsHidden.load()){
+        Send(Action::Appearance,modId,charGroup,0);
+      }
+    };
+    cb.restoreCharAppearance=[&](const std::string& charGroup){
+      if(!charGroup.empty()&&store.requestAppearance&&!store.modsHidden.load()){
+        Send(Action::Appearance,{},charGroup,1);
+      }
+    };
+    cb.setMiniHud=[&](bool on){
+      miniHudEnabled=on;
+      store.miniHudEnabled.store(on,std::memory_order_relaxed);
+      saveLayoutAt=GetTickCount64()+300;
+    };
+    EiemPanelPerfView::DrawPerfDashboard(perfView.get(),palette,perfUi,cb,english,
+                                         miniHudEnabled,bool(store.requestAppearance));
+  }
   void Draw() {
 #ifdef EIEM_PANEL_TEST
     testItems.clear();
 #endif
-    ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({float(width),float(height)});
+    DrawHeaderBar();
+    const float bodyH=std::max(1.f,float(height)-headerHeightPx);
+    ImGui::SetNextWindowPos({0.f,headerHeightPx});ImGui::SetNextWindowSize({float(width),bodyH});
     ImGui::SetNextWindowBgAlpha(1.f);
     ImGui::Begin("EFF controls",nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings);
-    // Top studio mode bar (Mods / Materials / Body / Face / Attach / Settings)
-    auto navBtn=[&](const char* label,StudioPage target,bool requestScanOnEnter){
-      const bool activePage=(studioPage==target);
-      if(activePage){
-        ImGui::PushStyleColor(ImGuiCol_Button,{0.25f,0.52f,0.82f,1.f});
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{0.30f,0.60f,0.92f,1.f});
-      }
-      if(ImGui::Button(label)){
-        studioPage=(activePage&&target!=StudioPage::Mods)?StudioPage::Mods:target;
-        showSettings=(studioPage==StudioPage::Settings);
-        if(requestScanOnEnter){
-          if(studioPage==StudioPage::Materials||studioPage==StudioPage::Tattoo)store.globalMaterials.RequestScan();
-          else if(studioPage==StudioPage::Body)store.bodySculpt.RequestScan();
-          else if(studioPage==StudioPage::Face)store.faceStudio.RequestScan();
-          else if(studioPage==StudioPage::Attach)store.globalAttachments.RequestScan();
-        }
-        saveLayoutAt=GetTickCount64()+500;
-      }
-      if(activePage)ImGui::PopStyleColor(2);
-    };
-    navBtn(Localized(u8"Mod###nav-mods","Mods###nav-mods"),StudioPage::Mods,false);
-    FlowSameLine(CalcButtonWidth(Localized(u8"材质","Mat")));
-    navBtn(Localized(u8"材质###nav-mat","Mat###nav-mat"),StudioPage::Materials,true);
-    FlowSameLine(CalcButtonWidth(Localized(u8"淫纹","Tattoo")));
-    navBtn(Localized(u8"淫纹###nav-tattoo","Tattoo###nav-tattoo"),StudioPage::Tattoo,true);
-    FlowSameLine(CalcButtonWidth(Localized(u8"身材","Body")));
-    navBtn(Localized(u8"身材###nav-body","Body###nav-body"),StudioPage::Body,true);
-    FlowSameLine(CalcButtonWidth(Localized(u8"表情","Face")));
-    navBtn(Localized(u8"表情###nav-face","Face###nav-face"),StudioPage::Face,true);
-    FlowSameLine(CalcButtonWidth(Localized(u8"挂饰","Attach")));
-    navBtn(Localized(u8"挂饰###nav-att","Attach###nav-att"),StudioPage::Attach,true);
-    FlowSameLine(CalcButtonWidth(Localized(u8"物理","Phys")));
-    navBtn(Localized(u8"物理###nav-phys","Phys###nav-phys"),StudioPage::Physics,false);
-    FlowSameLine(CalcButtonWidth(Localized(u8"设置","Settings")));
-    navBtn(Localized(u8"设置###settings","Settings###settings"),StudioPage::Settings,false);
-    Item(Action::BrowseCharacter,"settings");
-    FlowSameLine(CalcButtonWidth(Localized(u8"扫描角色","Scan Chars")));
-    ImGui::PushStyleColor(ImGuiCol_Button,{0.18f,0.52f,0.44f,1.f});
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{0.24f,0.64f,0.54f,1.f});
-    if(ImGui::Button(Localized(u8"扫描角色###scan-all-chars","Scan Chars###scan-all-chars"))){
-      store.globalMaterials.RequestScan();
-      store.bodySculpt.RequestScan();
-      store.faceStudio.RequestScan();
-      store.globalAttachments.RequestScan();
-      globalScanNotice=Localized(u8"已全场景扫描角色（同步刷新 材质 / 身材 / 表情 / 挂饰）",
-                                 "Global scene character scan triggered (Materials / Body / Face / Attach)");
-      globalScanNoticeUntil=GetTickCount64()+3000;
-    }
-    ImGui::PopStyleColor(2);
-    if(!globalScanNotice.empty()&&GetTickCount64()<globalScanNoticeUntil){
-      auto bcat=store.bodySculpt.ReadCatalog();
-      if(bcat&&!bcat->detectedCharacters.empty()){
-        ImGui::TextColored({0.42f,0.92f,0.68f,1.f},Localized(u8"%s · 已发现 %zu 名角色","%s · Found %zu chars"),
-                           globalScanNotice.c_str(),bcat->detectedCharacters.size());
-      }else{
-        ImGui::TextColored({0.42f,0.92f,0.68f,1.f},"%s",globalScanNotice.c_str());
-      }
-    }
-    if(store.modsHidden.load())ImGui::TextWrapped("%s",Localized(u8"所有 Mod 已临时隐藏","All Mods are temporarily hidden"));
+    DrawStudioNav();
     std::pair<std::string,std::string> nextHold;
-    if(studioPage==StudioPage::Settings)Settings();
+    if(showSettings)Settings();
+    else if(showPerf)DrawPerfPage();
     else if(studioPage==StudioPage::Materials)GlobalMaterialsView();
     else if(studioPage==StudioPage::Tattoo)WombTattooView();
     else if(studioPage==StudioPage::Body)BodySculptView();
@@ -5136,7 +5841,7 @@ class Window {
       const Cat currentCat=EiemCharacterMods::CategoryOf(character);
       lastGroupByCategory[currentCat]=character;
 
-      // Top-level 6-category navigation bar (only non-empty categories shown).
+      // Top-level 6-category pill navigation bar (only non-empty categories shown).
       if(byCat.size()>1){
         bool firstCat=true;
         for(Cat cat:kCatOrder){
@@ -5151,11 +5856,7 @@ class Window {
           if(!firstCat)FlowSameLine(CalcButtonWidth(btnLbl));
           firstCat=false;
           const bool selected=(cat==currentCat);
-          if(selected){
-            ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(0.22f,0.44f,0.68f,1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(0.28f,0.54f,0.80f,1.0f));
-          }
-          if(ImGui::Button(btnLbl)&&!selected){
+          if(EiemPanelWidgets::DrawNavPill(btnLbl,selected,palette)&&!selected){
             std::string nextId;
             if(auto lastIt=lastGroupByCategory.find(cat);lastIt!=lastGroupByCategory.end()&&groups.count(lastIt->second))
               nextId=lastIt->second;
@@ -5167,135 +5868,226 @@ class Window {
             StopHold();restoreCharacter=false;Send(Action::BrowseCharacter,{},nextId);
           }
           Item(Action::BrowseCharacter,"cat",std::to_string(int(cat)));
-          if(selected)ImGui::PopStyleColor(2);
         }
         ImGui::Separator();
       }
 
-      // Secondary target selector (shown for multi-target categories: Characters / Weapons / Other).
       const bool singleBucketCat=(currentCat==Cat::Actions||currentCat==Cat::Effects||currentCat==Cat::Functions);
+      const bool useWideSplit=!singleBucketCat&&width>=940;
+      const float sidebarW=236.f, splitGap=12.f;
+      const float splitTopY=ImGui::GetCursorPosY();
+
+      auto drawBatchCharButtons=[&](bool compactSidebar){
+        if(currentCat!=Cat::Characters)return;
+        const auto appChoices=store.Appearance();
+        size_t totalCharApp=0,disabledCharApp=0;
+        for(const auto& [cid,cg]:groups){
+          if(!EiemCharacterMods::IsCharacterOrNpcGroup(cid))continue;
+          const bool hasBase=std::any_of(cg.members.begin(),cg.members.end(),
+              [](const EiemCharacterMods::Member& m){return m.appearance;});
+          if(!hasBase)continue;
+          ++totalCharApp;
+          if(appChoices){
+            if(auto it=appChoices->find(cid);it!=appChoices->end()&&it->second.empty())
+              ++disabledCharApp;
+          }
+        }
+        if(totalCharApp==0)return;
+        const auto appStatus=store.appearanceStatus.load();
+        const bool busy=(appStatus==AppearanceStatus::Pending||!store.requestAllCharactersAppearance||store.modsHidden.load());
+        ImGui::BeginDisabled(busy);
+        if(disabledCharApp<totalCharApp){
+          const char* offLbl=Localized(u8"关闭所有角色 Mod","Disable All Character Mods");
+          if(!compactSidebar)FlowSameLine(CalcButtonWidth(offLbl,true));
+          ImGui::PushStyleColor(ImGuiCol_Button,palette.btnDangerBg);
+          ImGui::PushStyleColor(ImGuiCol_ButtonHovered,palette.btnDangerHover);
+          if(compactSidebar?ImGui::Button(offLbl,{-1,0}):ImGui::SmallButton(offLbl))
+            Send(Action::AppearanceAllCharacters,{},{},0);
+          ImGui::PopStyleColor(2);
+          Item(Action::AppearanceAllCharacters,"","disable_all_characters");
+          if(TooltipHovered())WrappedTooltip(Localized(
+              u8"一键将所有角色（含 NPC）恢复原版外观（仅关闭角色与 NPC 外观 Mod，不影响动作、武器、特效与全局功能 Mod），并保存至 eff_appearance.ini。",
+              "Switch every character and NPC to Original appearance in one click (character/NPC skin Mods only; keeps Actions, Weapons, Effects & Global Functions)."));
+        }
+        if(disabledCharApp>0){
+          const char* onLbl=Localized(u8"恢复角色 Mod","Restore Character Mods");
+          if(!compactSidebar)FlowSameLine(CalcButtonWidth(onLbl,true));
+          ImGui::PushStyleColor(ImGuiCol_Button,EiemPanelTheme::WithAlpha(palette.good,0.82f));
+          ImGui::PushStyleColor(ImGuiCol_ButtonHovered,palette.good);
+          if(compactSidebar?ImGui::Button(onLbl,{-1,0}):ImGui::SmallButton(onLbl))
+            Send(Action::AppearanceAllCharacters,{},{},1);
+          ImGui::PopStyleColor(2);
+          Item(Action::AppearanceAllCharacters,"","restore_all_characters");
+          if(TooltipHovered())WrappedTooltip(Localized(
+              u8"恢复已关闭的角色与 NPC 外观 Mod（优先恢复关闭前各角色所选的外观）。",
+              "Restore disabled character and NPC appearance Mods (restores previous per-character selections when available)."));
+        }
+        ImGui::EndDisabled();
+        if(disabledCharApp>0){
+          char stBuf[96];
+          std::snprintf(stBuf,sizeof(stBuf),
+                        Localized(u8"已关闭 %zu/%zu 个角色外观 Mod","%zu/%zu character Mods disabled"),
+                        disabledCharApp,totalCharApp);
+          TextDisabledWrapped(stBuf);
+        }
+      };
+
       if(!singleBucketCat){
         const auto& catIds=byCat[currentCat];
         const bool hasLiveChars=(currentCat==Cat::Characters)&&std::any_of(catIds.begin(),catIds.end(),
             [&](const std::string& id){return IsCharacterLive(id);});
-        if(catIds.size()>4||hasLiveChars){
-          if(catIds.size()>4){
-            const bool hasSearch=scopeFilter[0]!='\0';
-            const float clearW=hasSearch?(CalcButtonWidth("X",true)+ImGui::GetStyle().ItemSpacing.x):0.f;
-            const char* liveLbl=Localized(u8"★ 仅看在场","★ In-Scene");
-            const float liveW=hasLiveChars?(CalcCheckboxWidth(liveLbl)+ImGui::GetStyle().ItemSpacing.x):0.f;
-            const float avail=ImGui::GetContentRegionAvail().x;
-            const bool sameLineLive=hasLiveChars&&(avail-clearW-liveW>=150.f);
-            ImGui::SetNextItemWidth(std::max(100.f,avail-clearW-(sameLineLive?liveW:0.f)));
-            ImGui::InputTextWithHint("##scope_filter",
-                Localized(u8"搜索中文名 / 代号 / Mod 名...","Search name / ID / Mod..."),
-                scopeFilter,sizeof(scopeFilter));
-            if(hasSearch){ImGui::SameLine();if(ImGui::SmallButton("X##scope_clr"))scopeFilter[0]='\0';}
-            if(hasLiveChars){
-              if(sameLineLive)ImGui::SameLine();
-              CheckboxWrapped("only_live",liveLbl,&onlyLiveCharacters);
-            }
-          }else if(hasLiveChars){
-            CheckboxWrapped("only_live",Localized(u8"★ 仅看在场角色","★ In-Scene Only"),&onlyLiveCharacters);
-          }
-        }
         std::vector<std::string> sortedIds=catIds;
         std::stable_sort(sortedIds.begin(),sortedIds.end(),[&](const std::string& a,const std::string& b){
           const bool la=IsCharacterLive(a),lb=IsCharacterLive(b);
           if(la!=lb)return la>lb;
           return GroupDisplayLabel(a)<GroupDisplayLabel(b);
         });
-        const char* scopeTitle=currentCat==Cat::Characters?Localized(u8"角色","Character")
-            :currentCat==Cat::Weapons?Localized(u8"武器","Weapon")
-            :Localized(u8"目标","Target");
-        ImGui::TextUnformatted(scopeTitle);
-        if(currentCat==Cat::Characters){
-          const auto appChoices=store.Appearance();
-          size_t totalCharApp=0,disabledCharApp=0;
-          for(const auto& [cid,cg]:groups){
-            if(!EiemCharacterMods::IsCharacterOrNpcGroup(cid))continue;
-            const bool hasBase=std::any_of(cg.members.begin(),cg.members.end(),
-                [](const EiemCharacterMods::Member& m){return m.appearance;});
-            if(!hasBase)continue;
-            ++totalCharApp;
-            if(appChoices){
-              if(auto it=appChoices->find(cid);it!=appChoices->end()&&it->second.empty())
-                ++disabledCharApp;
-            }
-          }
-          if(totalCharApp>0){
-            const auto appStatus=store.appearanceStatus.load();
-            const bool busy=(appStatus==AppearanceStatus::Pending||!store.requestAllCharactersAppearance||store.modsHidden.load());
-            ImGui::BeginDisabled(busy);
-            if(disabledCharApp<totalCharApp){
-              const char* offLbl=Localized(u8"关闭所有角色 Mod","Disable All Character Mods");
-              FlowSameLine(CalcButtonWidth(offLbl,true));
-              ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(0.55f,0.22f,0.22f,1.0f));
-              ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(0.68f,0.28f,0.28f,1.0f));
-              if(ImGui::SmallButton(offLbl))Send(Action::AppearanceAllCharacters,{},{},0);
-              ImGui::PopStyleColor(2);
-              Item(Action::AppearanceAllCharacters,"","disable_all_characters");
-              if(TooltipHovered())WrappedTooltip(Localized(
-                  u8"一键将所有角色（含 NPC）恢复原版外观（仅关闭角色与 NPC 外观 Mod，不影响动作、武器、特效与全局功能 Mod），并保存至 eff_appearance.ini。",
-                  "Switch every character and NPC to Original appearance in one click (character/NPC skin Mods only; keeps Actions, Weapons, Effects & Global Functions)."));
-            }
-            if(disabledCharApp>0){
-              const char* onLbl=Localized(u8"恢复角色 Mod","Restore Character Mods");
-              FlowSameLine(CalcButtonWidth(onLbl,true));
-              ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(0.20f,0.48f,0.34f,1.0f));
-              ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(0.26f,0.58f,0.42f,1.0f));
-              if(ImGui::SmallButton(onLbl))Send(Action::AppearanceAllCharacters,{},{},1);
-              ImGui::PopStyleColor(2);
-              Item(Action::AppearanceAllCharacters,"","restore_all_characters");
-              if(TooltipHovered())WrappedTooltip(Localized(
-                  u8"恢复已关闭的角色与 NPC 外观 Mod（优先恢复关闭前各角色所选的外观）。",
-                  "Restore disabled character and NPC appearance Mods (restores previous per-character selections when available)."));
-            }
-            ImGui::EndDisabled();
-            if(disabledCharApp>0){
-              char stBuf[96];
-              std::snprintf(stBuf,sizeof(stBuf),
-                            Localized(u8"已关闭 %zu/%zu 个角色外观 Mod","%zu/%zu character Mods disabled"),
-                            disabledCharApp,totalCharApp);
-              TextDisabledWrapped(stBuf);
-            }
-          }
-        }
-        ImGui::SetNextItemWidth(-1);
-        std::string curPreview=(IsCharacterLive(character)?std::string(u8"★ "):std::string{})+GroupDisplayLabel(character);
-        if(const auto& cg=groups.at(character);cg.members.size()>1)
-          curPreview+="  ["+std::to_string(cg.members.size())+"]";
-        const bool opened=ImGui::BeginCombo("##character",curPreview.c_str());
-        Item(Action::BrowseCharacter,"");
-        if(opened){
-          size_t shownItems=0;
-          for(const auto& id:sortedIds){
-            const bool isLive=IsCharacterLive(id);
-            if(onlyLiveCharacters&&hasLiveChars&&!isLive&&id!=character)continue;
-            const std::string disp=GroupDisplayLabel(id);
-            if(scopeFilter[0]!='\0'){
-              bool match=ContainsInsensitive(disp,scopeFilter)||ContainsInsensitive(id,scopeFilter);
-              if(!match){
-                for(const auto& m:groups.at(id).members){
-                  if(ContainsInsensitive(Label(view->graph->at(m.package)),scopeFilter)){match=true;break;}
+        const char* scopeTitle=currentCat==Cat::Characters?Localized(u8"角色列表","Characters")
+            :currentCat==Cat::Weapons?Localized(u8"武器列表","Weapons")
+            :Localized(u8"目标列表","Targets");
+
+        if(useWideSplit){
+          const float sideH=std::max(180.f,ImGui::GetContentRegionAvail().y);
+          ImGui::PushStyleColor(ImGuiCol_ChildBg,palette.sidebarBg);
+          ImGui::PushStyleColor(ImGuiCol_Border,palette.borderSubtle);
+          ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding,10.f);
+          ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{10.f,10.f});
+          if(ImGui::BeginChild("##eff_sidebar",{sidebarW,sideH},ImGuiChildFlags_Borders)){
+            ImGui::TextColored(palette.accent,"%s (%zu)",scopeTitle,sortedIds.size());
+            Item(Action::BrowseCharacter,"");
+            const bool hasSearch=scopeFilter[0]!='\0';
+            const float clearW=hasSearch?(CalcButtonWidth("X",true)+ImGui::GetStyle().ItemSpacing.x):0.f;
+            ImGui::SetNextItemWidth(std::max(80.f,ImGui::GetContentRegionAvail().x-clearW));
+            ImGui::InputTextWithHint("##scope_filter",
+                Localized(u8"搜索角色 / 代号 / Mod...","Search name / ID / Mod..."),
+                scopeFilter,sizeof(scopeFilter));
+            if(hasSearch){ImGui::SameLine();if(ImGui::SmallButton("X##scope_clr"))scopeFilter[0]='\0';}
+            if(hasLiveChars)CheckboxWrapped("only_live",Localized(u8"★ 仅看在场角色","★ In-Scene Only"),&onlyLiveCharacters);
+            drawBatchCharButtons(true);
+            ImGui::Separator();
+
+            size_t shownItems=0;
+            for(const auto& id:sortedIds){
+              const bool isLive=IsCharacterLive(id);
+              if(onlyLiveCharacters&&hasLiveChars&&!isLive&&id!=character)continue;
+              const std::string disp=GroupDisplayLabel(id);
+              if(scopeFilter[0]!='\0'){
+                bool match=ContainsInsensitive(disp,scopeFilter)||ContainsInsensitive(id,scopeFilter);
+                if(!match){
+                  for(const auto& m:groups.at(id).members){
+                    if(ContainsInsensitive(Label(view->graph->at(m.package)),scopeFilter)){match=true;break;}
+                  }
                 }
+                if(!match)continue;
               }
-              if(!match)continue;
+              ++shownItems;
+              ImGui::PushID(id.c_str());
+              const bool sel=(id==character);
+              const size_t cnt=groups.at(id).members.size();
+              const float rowH=std::max(28.f,ImGui::GetTextLineHeight()+10.f);
+              const float rowW=ImGui::GetContentRegionAvail().x;
+              const ImVec2 pos=ImGui::GetCursorScreenPos();
+              if(ImGui::InvisibleButton("##target_card",{rowW,rowH})&&!sel){
+                StopHold();restoreCharacter=false;Send(Action::BrowseCharacter,{},id);
+              }
+              Item(Action::BrowseCharacter,id);
+              const bool hov=ImGui::IsItemHovered();
+              auto* dl=ImGui::GetWindowDrawList();
+              const ImVec4 bg=sel?palette.accentSoft:(hov?palette.cardBgHover:ImVec4(0,0,0,0));
+              if(bg.w>0.01f)dl->AddRectFilled(pos,{pos.x+rowW,pos.y+rowH},EiemPanelWidgets::U32(bg),7.f);
+              if(sel){
+                dl->AddRectFilled({pos.x,pos.y+4.f},{pos.x+3.5f,pos.y+rowH-4.f},EiemPanelWidgets::U32(palette.accent),2.f);
+              }
+              const float dotX=pos.x+12.f, dotY=pos.y+rowH*0.5f;
+              dl->AddCircleFilled({dotX,dotY},isLive?3.6f:2.6f,
+                                  EiemPanelWidgets::U32(isLive?palette.good:EiemPanelTheme::WithAlpha(palette.textMuted,0.45f)));
+              char cntBuf[16];
+              std::snprintf(cntBuf,sizeof(cntBuf),"%zu",cnt);
+              const ImVec2 cntSz=ImGui::CalcTextSize(cntBuf);
+              const float cntX=pos.x+rowW-cntSz.x-8.f;
+              dl->AddText({cntX,pos.y+(rowH-cntSz.y)*0.5f},EiemPanelWidgets::U32(sel?palette.accent:palette.textMuted),cntBuf);
+              dl->PushClipRect({pos.x+21.f,pos.y},{std::max(pos.x+24.f,cntX-6.f),pos.y+rowH},true);
+              dl->AddText({pos.x+21.f,pos.y+(rowH-ImGui::GetTextLineHeight())*0.5f},
+                          EiemPanelWidgets::U32(sel?palette.textPrimary:palette.textSecondary),disp.c_str());
+              dl->PopClipRect();
+              ImGui::PopID();
             }
-            ++shownItems;
-            ImGui::PushID(id.c_str());
-            std::string itemLabel=(isLive?std::string(u8"★ "):std::string{})+disp;
-            if(const auto& mg=groups.at(id);mg.members.size()>1)
-              itemLabel+="  ["+std::to_string(mg.members.size())+"]";
-            if(ImGui::Selectable(itemLabel.c_str(),id==character)&&id!=character){
-              StopHold();restoreCharacter=false;Send(Action::BrowseCharacter,{},id);
-            }
-            Item(Action::BrowseCharacter,id);
-            if(id==character)ImGui::SetItemDefaultFocus();
-            ImGui::PopID();
+            if(shownItems==0)TextDisabledWrapped(Localized(u8"无匹配项","No matching targets"));
           }
-          if(shownItems==0)TextDisabledWrapped(Localized(u8"无匹配项","No matching targets"));
-          ImGui::EndCombo();
+          ImGui::EndChild();
+          ImGui::PopStyleVar(2);
+          ImGui::PopStyleColor(2);
+
+          // Position right workspace directly inside "EFF controls" (preserving ##character-tabs ID!).
+          ImGui::SetCursorPos({ImGui::GetStyle().WindowPadding.x+sidebarW+splitGap,splitTopY});
+          ImGui::Indent(sidebarW+splitGap);
+          ImGui::TextColored(palette.textPrimary,"%s%s",
+                             IsCharacterLive(character)?u8"★ ":"",GroupDisplayLabel(character).c_str());
+          ImGui::SameLine();
+          char modCntBuf[32];
+          std::snprintf(modCntBuf,sizeof(modCntBuf),Localized(u8"%zu 个 Mod","%zu Mods"),groups.at(character).members.size());
+          EiemPanelWidgets::DrawPillBadge(modCntBuf,palette.cyanSoft,palette.cyan);
+        }else{
+          if(catIds.size()>4||hasLiveChars){
+            if(catIds.size()>4){
+              const bool hasSearch=scopeFilter[0]!='\0';
+              const float clearW=hasSearch?(CalcButtonWidth("X",true)+ImGui::GetStyle().ItemSpacing.x):0.f;
+              const char* liveLbl=Localized(u8"★ 仅看在场","★ In-Scene");
+              const float liveW=hasLiveChars?(CalcCheckboxWidth(liveLbl)+ImGui::GetStyle().ItemSpacing.x):0.f;
+              const float avail=ImGui::GetContentRegionAvail().x;
+              const bool sameLineLive=hasLiveChars&&(avail-clearW-liveW>=150.f);
+              ImGui::SetNextItemWidth(std::max(100.f,avail-clearW-(sameLineLive?liveW:0.f)));
+              ImGui::InputTextWithHint("##scope_filter",
+                  Localized(u8"搜索中文名 / 代号 / Mod 名...","Search name / ID / Mod..."),
+                  scopeFilter,sizeof(scopeFilter));
+              if(hasSearch){ImGui::SameLine();if(ImGui::SmallButton("X##scope_clr"))scopeFilter[0]='\0';}
+              if(hasLiveChars){
+                if(sameLineLive)ImGui::SameLine();
+                CheckboxWrapped("only_live",liveLbl,&onlyLiveCharacters);
+              }
+            }else if(hasLiveChars){
+              CheckboxWrapped("only_live",Localized(u8"★ 仅看在场角色","★ In-Scene Only"),&onlyLiveCharacters);
+            }
+          }
+          ImGui::TextUnformatted(currentCat==Cat::Characters?Localized(u8"角色","Character")
+              :currentCat==Cat::Weapons?Localized(u8"武器","Weapon"):Localized(u8"目标","Target"));
+          drawBatchCharButtons(false);
+          ImGui::SetNextItemWidth(-1);
+          std::string curPreview=(IsCharacterLive(character)?std::string(u8"★ "):std::string{})+GroupDisplayLabel(character);
+          if(const auto& cg=groups.at(character);cg.members.size()>1)
+            curPreview+="  ["+std::to_string(cg.members.size())+"]";
+          const bool opened=ImGui::BeginCombo("##character",curPreview.c_str());
+          Item(Action::BrowseCharacter,"");
+          if(opened){
+            size_t shownItems=0;
+            for(const auto& id:sortedIds){
+              const bool isLive=IsCharacterLive(id);
+              if(onlyLiveCharacters&&hasLiveChars&&!isLive&&id!=character)continue;
+              const std::string disp=GroupDisplayLabel(id);
+              if(scopeFilter[0]!='\0'){
+                bool match=ContainsInsensitive(disp,scopeFilter)||ContainsInsensitive(id,scopeFilter);
+                if(!match){
+                  for(const auto& m:groups.at(id).members){
+                    if(ContainsInsensitive(Label(view->graph->at(m.package)),scopeFilter)){match=true;break;}
+                  }
+                }
+                if(!match)continue;
+              }
+              ++shownItems;
+              ImGui::PushID(id.c_str());
+              std::string itemLabel=(isLive?std::string(u8"★ "):std::string{})+disp;
+              if(const auto& mg=groups.at(id);mg.members.size()>1)
+                itemLabel+="  ["+std::to_string(mg.members.size())+"]";
+              if(ImGui::Selectable(itemLabel.c_str(),id==character)&&id!=character){
+                StopHold();restoreCharacter=false;Send(Action::BrowseCharacter,{},id);
+              }
+              Item(Action::BrowseCharacter,id);
+              if(id==character)ImGui::SetItemDefaultFocus();
+              ImGui::PopID();
+            }
+            if(shownItems==0)TextDisabledWrapped(Localized(u8"无匹配项","No matching targets"));
+            ImGui::EndCombo();
+          }
         }
       }
       const auto& group=groups.at(character);
@@ -5392,7 +6184,15 @@ class Window {
           Item(Action::BrowseCharacter,"tab",id);
           if(show){
             if(!restoreTab&&selectedTab!=id){selectedTab=id;saveLayoutAt=GetTickCount64()+500;}
-            draw();ImGui::EndTabItem();
+            if(useWideSplit){
+              if(ImGui::BeginChild("##eff_tab_body",{0.f,std::max(120.f,ImGui::GetContentRegionAvail().y)},ImGuiChildFlags_None)){
+                draw();
+              }
+              ImGui::EndChild();
+            }else{
+              draw();
+            }
+            ImGui::EndTabItem();
           }
         };
         auto drawParametersTab=[&]{
@@ -5486,6 +6286,7 @@ class Window {
         ImGui::EndTabBar();
         if(applyRestoredTab)restoreTab=false;
       }
+      if(useWideSplit)ImGui::Unindent(sidebarW+splitGap);
     }else if(!store.modsHidden.load())ImGui::TextWrapped("%s",Localized(u8"没有已启用的 Mod","No enabled Mods"));
     if(nextHold!=std::make_pair(holdPackage,holdName)){
       StopHold();
@@ -5523,10 +6324,12 @@ class Window {
 public:
   explicit Window(Store& store):store(store){}
   ~Window(){
+    store.perfSampleLevel.store(0,std::memory_order_relaxed);
     if(gui){
       ImGui::SetCurrentContext(gui);
       if(saveLayoutAt||(shown&&layoutsDrawn))SaveGuiSettings();
     }
+    DestroyMiniHud();
     Visible(false);store.window=nullptr;store.editingText=false;ReleaseGraphics();
     if(gui){if(win32Ready)ImGui_ImplWin32_Shutdown();ImGui::DestroyContext(gui);gui=nullptr;}
     if(hwnd)DestroyWindow(hwnd);
@@ -5553,14 +6356,14 @@ public:
     WNDCLASSW wc{};wc.lpfnWndProc=Procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"EFF_ResourceControls";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
     if(!RegisterClassW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
     const DWORD style=insStyle;
-    RECT r{0,0,LONG(width),LONG(height)};
-    AdjustWindowRectEx(&r,style,FALSE,WS_EX_TOOLWINDOW|WS_EX_TOPMOST);
     // Cross-thread owned windows share activation/hide work with their owner.
-    // Keep the panel independent so closing it never waits for Unity's HWND.
-    hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,L"EFF",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,wc.hInstance,this);
+    // Frameless WM_NCCALCSIZE=0 makes client size equal outer size.
+    hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,L"EFF",style,CW_USEDEFAULT,CW_USEDEFAULT,int(width),int(height),nullptr,nullptr,wc.hInstance,this);
     if(!hwnd){store.Report("stage=window-create win32="+std::to_string(GetLastError()));return false;}
     BOOL dark=TRUE;
     DwmSetWindowAttribute(hwnd,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof(dark));
+    DWORD cornerPref=2; // DWMWCP_ROUND on Windows 11 (ignored harmlessly on Win10)
+    DwmSetWindowAttribute(hwnd,33,&cornerPref,sizeof(cornerPref));
     store.Report("stage=imgui-context-create");
     IMGUI_CHECKVERSION();gui=ImGui::CreateContext();ImGui::SetCurrentContext(gui);
     auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.LogFilename=nullptr;io.IniSavingRate=.5f;io.ConfigFlags|=ImGuiConfigFlags_NavEnableKeyboard;
@@ -5570,9 +6373,7 @@ public:
     RegisterInsSettings();
     LoadGuiSettings();
     UpdateWindowTitle();
-    RECT restored{0,0,LONG(insWidth),LONG(insHeight)};
-    AdjustWindowRectExForDpi(&restored,style,FALSE,WS_EX_TOOLWINDOW|WS_EX_TOPMOST,GetDpiForWindow(hwnd));
-    SetWindowPos(hwnd,nullptr,0,0,restored.right-restored.left,restored.bottom-restored.top,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+    SetWindowPos(hwnd,nullptr,0,0,int(insWidth),int(insHeight),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
     store.Report("stage=font-load");
     char windows[MAX_PATH]{};GetWindowsDirectoryA(windows,MAX_PATH);
     const char* fontCandidates[]={"/Fonts/msyh.ttc","/Fonts/msyh.ttf","/Fonts/simhei.ttf","/Fonts/segoeui.ttf"};
@@ -5583,10 +6384,7 @@ public:
         break;
       }
     }
-    ImGui::StyleColorsDark();auto& styleSettings=ImGui::GetStyle();styleSettings.WindowPadding={18,18};styleSettings.ItemSpacing={10,10};styleSettings.FramePadding={9,6};styleSettings.FrameRounding=5;styleSettings.PopupRounding=8;styleSettings.GrabRounding=4;styleSettings.WindowBorderSize=0;
-    styleSettings.Colors[ImGuiCol_WindowBg]={.045f,.055f,.075f,1.f};styleSettings.Colors[ImGuiCol_CheckMark]={.40f,.72f,1.f,1.f};
-    styleSettings.Colors[ImGuiCol_Button]={.16f,.26f,.38f,.9f};styleSettings.Colors[ImGuiCol_ButtonHovered]={.22f,.37f,.54f,1.f};styleSettings.Colors[ImGuiCol_FrameBg]={.12f,.16f,.23f,.85f};
-    ApplyFontSize(fontSize);
+    ApplyThemeAndFont(fontSize);
     store.Report("stage=imgui-win32-init");
     win32Ready=ImGui_ImplWin32_Init(hwnd);if(!win32Ready)throw std::runtime_error("stage=imgui-win32");
     for(auto driver:{preferred,OtherDriver(preferred)}){
@@ -5636,7 +6434,9 @@ public:
     customState.Collect(retained);
     SetAuthorOnly(!store.open&&!open.empty());
     const bool cgBlocked=store.videoCgActive.load(std::memory_order_relaxed);
-    bool wanted=!cgBlocked&&(store.open||!open.empty())&&IsWindow(game)&&!IsIconic(game);
+    const bool gameReady=IsWindow(game)&&!IsIconic(game);
+    SyncPerfSampleLevel(gameReady,cgBlocked);
+    bool wanted=!cgBlocked&&(store.open||!open.empty())&&gameReady;
     const bool visible=wanted&&bool(view);
     const bool firstFrame=visible&&!shown;
     if(firstFrame)store.Report("stage=window-show");
@@ -5656,13 +6456,14 @@ public:
         cachedAllStageActions.clear();
         view.reset();playbackUpdate.reset();insQueueNoticeUntil=0;
       }
+      TickMiniHud(game,cgBlocked);
       return;
     }
     if(firstFrame)store.Report("stage=first-frame-begin");
     if(!width||!height)return;
     RenderTarget();
     ImGui_ImplDX11_NewFrame();ImGui_ImplWin32_NewFrame();
-    if(std::fabs(fontSize-appliedFontSize)>0.01f)ApplyFontSize(fontSize);
+    if(themeDirty||std::fabs(fontSize-appliedFontSize)>0.01f)ApplyThemeAndFont(fontSize);
 #ifdef EIEM_PANEL_TEST
     if(!testMouse.empty()){auto& io=ImGui::GetIO();io.ConfigInputTrickleEventQueue=false;io.AddFocusEvent(true);for(const auto& event:testMouse){io.AddMousePosEvent(float(std::get<0>(event)),float(std::get<1>(event)));io.AddMouseButtonEvent(0,std::get<2>(event));}testMouse.clear();}
 #endif
@@ -5677,6 +6478,13 @@ public:
     if(ins&&!drewIns&&!open.empty())ImGui::SetWindowFocus("EFF controls");
     drewIns=ins;
     DrawQueueNotice(ins);
+    // Only allow header HTCAPTION dragging when no popup/combo or custom author overlay covers the header bar.
+    allowHeaderCaptionDrag=ins&&!ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId);
+    if(allowHeaderCaptionDrag&&!open.empty()){
+      for(const auto& r:customState.ActiveCustomRects()){
+        if(r.top<LONG(headerHeightPx)){allowHeaderCaptionDrag=false;break;}
+      }
+    }
     if(ImGui::IsKeyPressed(ImGuiKey_Escape)){store.Close();StopHold();}
     if(firstFrame)store.Report("stage=first-frame-render");
     ImGui::Render();
@@ -5707,66 +6515,116 @@ public:
         throw std::runtime_error("stage=gdi-paint");
       if(firstFrame)store.Report("stage=first-paint-returned");
     }
+    TickMiniHud(game,cgBlocked);
+  }
+  static bool PeekSavedMiniHudEnabled(const std::filesystem::path& path) noexcept {
+    if(path.empty())return false;
+    try{
+      std::ifstream input(path);
+      if(!input)return false;
+      std::string line;
+      bool inEffIns=false;
+      while(std::getline(input,line)){
+        if(!line.empty()&&line.back()=='\r')line.pop_back();
+        if(!line.empty()&&line.front()=='['){inEffIns=(line=="[EFF][Ins]");continue;}
+        if(inEffIns&&line=="MiniHud=1")return true;
+      }
+    }catch(...){}
+    return false;
   }
   static DWORD WINAPI Run(void* arg) {
     auto& store=*static_cast<Store*>(arg);
+    if(!store.miniHudEnabled.load(std::memory_order_relaxed)&&PeekSavedMiniHudEnabled(store.guiSettingsPath)){
+      store.miniHudEnabled.store(true,std::memory_order_relaxed);
+    }
+    // Default to WARP (pure-CPU SIMD D3D11 -> GDI readback) so opening the panel never
+    // creates a second hardware GPU device inside DX11/DX12/Vulkan games or deadlocks
+    // with AMD Adrenalin / AFMF / RTSS / ReShade / hybrid-GPU / Proton drivers.
     std::unique_ptr<Window> panel;MSG message{};ULONGLONG retryAt=0;auto preferred=D3D_DRIVER_TYPE_WARP;
-    uint64_t lastFullVer=0,lastPlaybackVer=0;
+    uint64_t lastFullVer=0,lastPlaybackVer=0,lastPerfVer=0;
     ULONGLONG lastPlaybackRenderAt=0;
+    ULONGLONG lastRenderTick=0;
     auto lastAppearanceStatus=AppearanceStatus::Ready;
     bool lastModsHidden=false;
     bool lastVideoCg=false;
     unsigned consecutiveFailures=0;
     int settleFrames=0;
+    auto waitIdle=[&](DWORD ms){
+      HANDLE h=store.WakeHandle();
+      if(h)MsgWaitForMultipleObjectsEx(1,&h,ms,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+      else Sleep(ms);
+    };
     while(!store.stopping){
       bool hadMsg=false;
       while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){hadMsg=true;TranslateMessage(&message);DispatchMessageW(&message);}
       try{
         const bool videoCg=store.videoCgActive.load(std::memory_order_relaxed);
         const bool wantVisible=!videoCg&&store.Visible();
+        const bool wantHud=!videoCg&&(panel?panel->miniHudEnabled:store.miniHudEnabled.load(std::memory_order_relaxed));
         if(!panel){
-          if(!wantVisible||GetTickCount64()<retryAt){Sleep(80);continue;}
+          if((!wantVisible&&!wantHud)||GetTickCount64()<retryAt){waitIdle(80);continue;}
           panel=std::make_unique<Window>(store);
           if(!panel->Create(preferred))throw std::runtime_error("stage=graphics-unavailable");
-          lastFullVer=0;lastPlaybackVer=0;
+          lastFullVer=0;lastPlaybackVer=0;lastPerfVer=0;
+          lastRenderTick=0;
           settleFrames=4;
         }
+        HWND curGame=store.gameWindow.load();
+        const bool gameReady=IsWindow(curGame)&&!IsIconic(curGame);
+        panel->SyncPerfSampleLevel(gameReady,videoCg);
         // A final hidden Tick releases closed Lua sessions and the rendered snapshot.
         if(!wantVisible&&!panel->shown&&!panel->saveLayoutAt&&!hadMsg&&panel->custom.empty()&&!panel->view&&!panel->playbackUpdate){
-          lastFullVer=0;lastPlaybackVer=0;lastVideoCg=videoCg;
-          Sleep(80);
+          if(wantHud&&gameReady){
+            panel->TickMiniHud(curGame,videoCg);
+            consecutiveFailures=0;
+            lastPerfVer=store.PerfVersion();
+            waitIdle(60);
+          }else{
+            panel->HideMiniHud();
+            lastFullVer=0;lastPlaybackVer=0;lastVideoCg=videoCg;
+            waitIdle(80);
+          }
           continue;
         }
-        // Lock-free version check: avoid 4x shared_ptr atomic spinlocks every 33ms when idle,
-        // and render only 1 WARP frame (not 3) for periodic playback-clock updates!
         const uint64_t curFullVer=store.FullVersion();
         const uint64_t curPlaybackVer=store.PlaybackVersion();
+        const uint64_t curPerfVer=store.PerfVersion();
         const auto appearanceStatus=store.appearanceStatus.load();
         const bool modsHidden=store.modsHidden.load();
         const bool fullChanged=curFullVer!=lastFullVer||
           appearanceStatus!=lastAppearanceStatus||modsHidden!=lastModsHidden||videoCg!=lastVideoCg;
         const bool playbackChanged=curPlaybackVer!=lastPlaybackVer;
-        HWND curGame=store.gameWindow.load();
-        const bool gameReady=IsWindow(curGame)&&!IsIconic(curGame);
+        const bool perfChanged=curPerfVer!=lastPerfVer&&(panel->showPerf||wantHud);
         const auto now=GetTickCount64();
         const bool noticeExpired=panel->insQueueNoticeUntil&&now>=panel->insQueueNoticeUntil;
         if(noticeExpired)panel->insQueueNoticeUntil=0;
-        const bool restoreDue=store.open&&!videoCg&&gameReady&&!panel->showSettings&&panel->restoreCharacter&&
+        const bool restoreDue=store.open&&!videoCg&&gameReady&&!panel->showSettings&&!panel->showPerf&&
+          panel->studioPage==StudioPage::Mods&&panel->restoreCharacter&&
           panel->view&&panel->view->characters&&!panel->view->characters->empty()&&now>=panel->nextCharacterRestoreAt;
         const bool needsContinuous=(!videoCg&&store.HasOpenGuis())||store.editingText||panel->saveLayoutAt!=0||panel->pendingTooltip||
                                    (wantVisible&&gameReady)!=panel->shown||(!wantVisible&&(!panel->custom.empty()||bool(panel->view)));
-        const bool activeDrive=hadMsg||fullChanged||needsContinuous||noticeExpired||restoreDue;
+        const bool activeDrive=hadMsg||fullChanged||needsContinuous||noticeExpired||restoreDue||perfChanged;
         if(activeDrive){
-          settleFrames=3;
+          settleFrames=perfChanged&&!hadMsg&&!fullChanged&&!needsContinuous?1:3;
         }else if(playbackChanged&&settleFrames<1&&(now-lastPlaybackRenderAt>=100)){
+          settleFrames=1;
+        }else if(settleFrames<1&&panel->StudioWantsFrame(now,lastRenderTick)){
           settleFrames=1;
         }
         if(settleFrames>0){
+          // Cap offscreen D3D11 + GPU staging readback + GDI paint to <= 60 FPS so
+          // high-polling (500-1000 Hz) mouse moves never spin the UI thread or stall the GPU.
+          if(panel->shown&&!fullChanged&&lastRenderTick!=0&&(now-lastRenderTick)<16ULL){
+            Sleep(DWORD(16ULL-(now-lastRenderTick)));
+            continue;
+          }
           panel->Tick(nullptr);
+          lastRenderTick=GetTickCount64();
           consecutiveFailures=0;
           lastFullVer=curFullVer;
           lastPlaybackVer=curPlaybackVer;
-          if(playbackChanged)lastPlaybackRenderAt=now;
+          lastPerfVer=curPerfVer;
+          if(playbackChanged)lastPlaybackRenderAt=lastRenderTick;
           lastAppearanceStatus=appearanceStatus;
           lastModsHidden=modsHidden;
           lastVideoCg=videoCg;
@@ -5774,22 +6632,25 @@ public:
             settleFrames=2;
           else
             --settleFrames;
-          Sleep(wantVisible?(activeDrive?16:33):60);
+          waitIdle(wantVisible?(activeDrive?16:33):60);
         }else{
-          Sleep(33);
+          waitIdle(33);
         }
       }catch(const std::exception& error){
-        store.Report(std::string("retryMs=3000 ")+error.what());store.failed=true;
+        const DWORD backoffMs=(consecutiveFailures==0)?500u:(consecutiveFailures==1?1500u:3000u);
+        store.Report("retryMs="+std::to_string(backoffMs)+" "+error.what());store.failed=true;
         ++consecutiveFailures;
-        // Require 3 consecutive failures before switching hardware DX11 -> software WARP
-        // so a transient Alt-Tab / GDI paint hiccup never permanently degrades panel rendering.
-        if(panel&&panel->rendererReady&&consecutiveFailures>=3){
+        // Switch hardware DX11 <-> software WARP after 2 consecutive failures
+        // so persistent driver/overlay conflicts recover rapidly without permanent degradation on 1 transient hiccup.
+        if(panel&&panel->rendererReady&&consecutiveFailures>=2){
           preferred=OtherDriver(panel->graphicsDriver);
           consecutiveFailures=0;
         }
-        panel.reset();lastFullVer=0;lastPlaybackVer=0;retryAt=GetTickCount64()+3000;
+        panel.reset();lastFullVer=0;lastPlaybackVer=0;lastPerfVer=0;lastRenderTick=0;
+        retryAt=GetTickCount64()+backoffMs;
       }
     }
+    store.perfSampleLevel.store(0,std::memory_order_relaxed);
     store.Close();return 0;
   }
 };

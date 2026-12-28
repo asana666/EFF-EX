@@ -21,6 +21,14 @@ struct FiredEvent {
   EiemPointerInteract::InteractEventKind kind = EiemPointerInteract::InteractEventKind::Press;
   EiemControlProgram::InteractEventPayload payload{};
 };
+struct ScreenViewportCamera {
+  void* camera = nullptr;
+  int width = 0;
+  int height = 0;
+  std::array<float, 3> camPos{0.f, 0.f, 0.f};
+  bool hasCamPos = false;
+  bool isUiCamera = false;
+};
 #define EIEM_RUNTIME_POINTER_TYPES_DEFINED 1
 
 void Frame(bool focused, double elapsed, int frame, std::vector<FiredEvent>& outEvents) noexcept;
@@ -30,6 +38,7 @@ void Release() noexcept;
 uint64_t Revision() noexcept;
 uint64_t MouseRevision() noexcept;
 uint64_t InteractRevision() noexcept;
+size_t RootCacheCount() noexcept;
 bool ActiveThisFrame() noexcept;
 bool AnyInteractActive() noexcept;
 bool CursorVisibleAndOverViewport() noexcept;
@@ -42,6 +51,12 @@ double LookupCallback(void* user, const std::string& token) noexcept;
 bool GetInteractState(const std::string& handleName, EiemPointerInteract::InteractState& out) noexcept;
 bool GetCursorRay(std::array<float, 3>& outOrigin, std::array<float, 3>& outDir,
                   std::array<float, 3>& outCamPos, bool& outCursorVisible, bool& outOverViewport) noexcept;
+bool ResolveActiveScreenCamera(ScreenViewportCamera& out) noexcept;
+bool IsModelVisibleOnScreen(const ScreenViewportCamera& cam,
+                            void* rootGo,
+                            void* const* renderers,
+                            size_t rendererCount,
+                            void* fallbackRenderer) noexcept;
 }  // namespace RuntimePointer
 
 namespace RuntimeStage {
@@ -88,6 +103,7 @@ void OnStoryExit() noexcept;
 bool UpdateSceneTransitionState() noexcept;
 bool IsInLoadingOrTransition() noexcept;
 uint64_t SceneTransitionRevision() noexcept;
+bool HasAnyActiveUIModel() noexcept;
 bool HasActiveUIModel() noexcept;
 bool HasActiveUIPlayback(const std::string& packageId) noexcept;
 bool HasStagePackage(const std::string& packageId) noexcept;
@@ -151,6 +167,8 @@ void UpdateAccessory(AccessoryInstance& inst, const std::array<float, 3>& pos,
                      const std::array<float, 3>& rotDeg, const std::array<float, 3>& scale) noexcept;
 void DestroyAccessory(AccessoryInstance& inst) noexcept;
 bool AccessoryAlive(const AccessoryInstance& inst) noexcept;
+// True while a visible accessory made from one of this Mod's Parts is worn by any character.
+bool AccessoryPackageVisible(const std::string& package) noexcept;
 #ifndef EIEM_ACCESSORY_ALIGN_DEFINED
 #define EIEM_ACCESSORY_ALIGN_DEFINED 1
 struct AccessoryRigBones {

@@ -1189,6 +1189,7 @@ void IniRenderRulesChecks(){
   physicsPack.root=std::filesystem::temp_directory_path()/"eff-panel-fixture"/physicsPack.id;
   auto model=Make("IniRenderTarget");
   std::string error;
+  model.parts["PartOutfit"].mesh="MeshOutfit";
   model.parts["PartOutfit"].visible=EiemExpressionParser("$switch == 1",error).Parse();
   const std::string source=R"ini([Mod]
 controls=ini
@@ -1215,22 +1216,43 @@ do=
   model.defaults["$speed"]=1;
   ShapeAnimation clip;clip.id="Entry";clip.duration=1;clip.speedVariable="$speed";
   model.shapeAnimations.emplace(clip.id,clip);
+  ShapeAnimation keyedClip;keyedClip.id="PoseKey";keyedClip.duration=1;keyedClip.speedVariable="$speed";
+  keyedClip.key={VK_F8,0};
+  model.shapeAnimations.emplace(keyedClip.id,keyedClip);
   auto program=EiemControlProgram::Declare(sections,model.defaults,model.persistent);
-  EiemControlProgram::Compile(*program,sections,model.defaults,{"Entry"});
+  EiemControlProgram::Compile(*program,sections,model.defaults,{"Entry","PoseKey"});
   model.program=std::move(program);
   auto offscreen=Make("OffscreenRuleTarget");
   offscreen.parts=model.parts;
+  offscreen.defaults["$speed"]=1;
+  offscreen.shapeAnimations.emplace(keyedClip.id,keyedClip);
   auto globalShortcut=Make("GlobalShortcut");
   globalShortcut.targetIndex.clear();
+  globalShortcut.defaults["$speed"]=1;
+  globalShortcut.shapeAnimations.emplace(keyedClip.id,keyedClip);
+  auto anchorOnly=Make("AnchorOnlyMod");
+  anchorOnly.parts["PartAnchor"].gameSkeleton="GameSkel";
+  anchorOnly.defaults["$speed"]=1;
+  anchorOnly.shapeAnimations.emplace(keyedClip.id,keyedClip);
   panel.modsHidden=false;panel.open=false;physical=0;
-  Install({model,offscreen,globalShortcut,functions,physicsPack});
+  Install({model,offscreen,globalShortcut,anchorOnly,functions,physicsPack});
   shortcutModelRendered=[](const std::string& id){return id=="IniRenderTarget";};
   physical=VK_NUMPAD1;Frame(true,0);
-  Require(variables.at(offscreen.id).at("$switch")==0&&variables.at(globalShortcut.id).at("$switch")==1,
-          "a shared shortcut changed an offscreen outfit or suppressed a standalone shortcut");
+  Require(variables.at(offscreen.id).at("$switch")==0&&
+          variables.at(globalShortcut.id).at("$switch")==1&&
+          variables.at(anchorOnly.id).at("$switch")==1,
+          "a shared shortcut changed an offscreen outfit or suppressed a standalone/anchor-only shortcut");
   shortcutModelRendered=[](const std::string&){return true;};
   Frame(true,0);
   Require(variables.at(offscreen.id).at("$switch")==0,"a model entering view replayed an already-held cycle key");
+  // Animation hotkeys must also obey on-screen visibility for appearance Mods while allowing standalone & anchor-only Mods.
+  shortcutModelRendered=[](const std::string& id){return id=="IniRenderTarget";};
+  physical=VK_F8;Frame(true,0);
+  Require(animations.at(model.id).clips.at("PoseKey").playing &&
+          !animations.at(offscreen.id).clips.at("PoseKey").playing &&
+          animations.at(globalShortcut.id).clips.at("PoseKey").playing &&
+          animations.at(anchorOnly.id).clips.at("PoseKey").playing,
+          "an animation hotkey fired on an offscreen outfit or blocked a standalone/anchor-only mod");
   shortcutModelRendered=nullptr;
   const auto& transition=partTransitions.at({model.id,"PartOutfit"});
   Require(transition.visible&&transition.profiles->size()==4,"first native key did not use the global dissolve");
@@ -1583,18 +1605,23 @@ void GraphicsRecoveryChecks(){
     Require(firstPaints==1,"first-paint diagnostics did not match the panel's visible transition");
   }
   EiemControlPanel::Store store;store.gameWindow=owner;store.Publish(panel.Read());store.open=true;
-  std::atomic_bool failReadback{true},repainted{false};
+  std::atomic_bool failReadback{true},repainted{false},firstDriverWasWarp{false},sawInitialReady{false};
   store.diagnostic=[&](const std::string& message){
+    if(!sawInitialReady&&message.rfind("stage=ready backend=gdi driver=",0)==0){
+      sawInitialReady=true;
+      firstDriverWasWarp=(message=="stage=ready backend=gdi driver=warp");
+    }
     if(message=="stage=first-paint-returned")repainted=true;
   };
   store.graphicsFailure=[&](const char* stage){return std::string(stage)=="frame-readback"&&failReadback.exchange(false)?DXGI_ERROR_DEVICE_REMOVED:S_OK;};
   std::thread worker([&]{EiemControlPanel::Window::Run(&store);});
   auto until=GetTickCount64()+15000;
   while(GetTickCount64()<until&&!repainted){MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}Sleep(10);}
-  bool recovered=repainted&&!failReadback&&!store.failed&&store.window&&store.open;
+  bool recovered=repainted&&!failReadback&&!store.failed&&store.window&&store.open&&firstDriverWasWarp;
   store.stopping=true;worker.join();DestroyWindow(owner);
+  Require(firstDriverWasWarp,"Window::Run must default to WARP for cross-GPU/AMD/Vulkan/overlay compatibility");
   Require(recovered,"device loss did not recreate the panel through compatible presentation");
-  std::cout<<"PASS Ins opens without a DXGI swap chain, WARP failure selects offscreen hardware, readback device loss recreates the open panel\n";
+  std::cout<<"PASS Ins opens without a DXGI swap chain, Window::Run defaults to WARP, WARP failure selects offscreen hardware, readback device loss recreates the open panel\n";
 }
 const unsigned char guiTestPng[]={
   0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,0x0d,0x49,0x48,0x44,0x52,
@@ -2112,6 +2139,21 @@ ui.type=slider
     fresh.open=false;restored.Tick(owner);
   }
   panel.open=true;Pump();
+  {
+    // Verify Perf tab activates Level-2 sampling, renders cleanly with live snapshot, and returns to Level-0 when closed.
+    Require(panel.perfSampleLevel.load()==0,"perf sampling must stay Level-0 while Perf tab and Mini HUD are closed");
+    auto perfSnap=std::make_shared<EiemPerf::PerfSnapshot>();
+    perfSnap->version=1;perfSnap->timestampMs=10000;perfSnap->currentFps=60.f;perfSnap->avgFrameMs=16.6f;
+    perfSnap->p1LowFps=54.f;perfSnap->effAvgMs=0.45f;perfSnap->effSharePct=2.7f;perfSnap->vramAvailable=true;
+    perfSnap->vramUsedMb=4096.f;perfSnap->vramBudgetMb=8192.f;perfSnap->historyCount=60;perfSnap->historyWriteIdx=60;
+    for(uint32_t i=0;i<60;++i){perfSnap->historyFrameMs[i]=16.6f;perfSnap->historyEffMs[i]=0.45f;}
+    EiemPerf::ClassifyVerdict(*perfSnap);
+    panel.PublishPerf(perfSnap);
+    Click(window.TestRect(Action::BrowseCharacter,"perf"));
+    Require(panel.perfSampleLevel.load()==2,"opening Perf tab did not activate Level-2 sampling");
+    Click(window.TestRect(Action::BrowseCharacter,"perf"));
+    Require(panel.perfSampleLevel.load()==0,"closing Perf tab did not restore Level-0 zero-idle sampling");
+  }
   const auto revision=panel.Read()->revision;
   Install({});
   Pump();
@@ -2138,12 +2180,126 @@ ui.type=slider
   std::cout<<"PASS real ImGui/D3D HWND, independent checkboxes, character dropdown, cycle button, shape slider and close; injected foreground/mouse observation\n";
   std::cout<<"PASS Ins language settings switch both ways, work with no Mods, and persist alongside window size\n";
 }
+void PerfDiagnosticsChecks() {
+  using namespace EiemPerf;
+  // 1. Healthy baseline
+  {
+    PerfSnapshot s{};
+    s.currentFps=60.f;s.avgFrameMs=16.6f;s.p99FrameMs=19.f;s.p1LowFps=52.6f;
+    s.effAvgMs=0.40f;s.effSharePct=2.4f;s.historyCount=120;
+    s.vramAvailable=true;s.vramUsedMb=4000.f;s.vramBudgetMb=8192.f;
+    ClassifyVerdict(s);
+    Require(s.verdict==VerdictKind::Healthy,"healthy perf snapshot misclassified");
+  }
+  // 2. High EFF CPU
+  {
+    PerfSnapshot s{};
+    s.currentFps=42.f;s.avgFrameMs=23.8f;s.effAvgMs=4.2f;s.effSharePct=17.6f;
+    s.bucketAvgMs[size_t(Bucket::ClothPhysics)]=3.1f;
+    ClassifyVerdict(s);
+    Require(s.verdict==VerdictKind::ModCpuHeavy,"high EFF CPU not attributed to ModCpuHeavy");
+    Require(s.verdictDetailEn.find("Cloth")!=std::string::npos,"hotspot bucket missing in ModCpuHeavy detail");
+  }
+  // 3. VRAM Over-Budget Paging Risk
+  {
+    PerfSnapshot s{};
+    s.currentFps=30.f;s.avgFrameMs=33.f;s.effAvgMs=0.5f;s.effSharePct=1.5f;
+    s.vramAvailable=true;s.vramUsedMb=7900.f;s.vramBudgetMb=8192.f;
+    ModPerfRow heavy{};heavy.id="heavy8k";heavy.label="Heavy 8K Outfit";heavy.activeInScene=true;
+    heavy.estimatedVramBytes=600ULL<<20;heavy.textures8K=4;heavy.impactScore=900.f;
+    s.mods.push_back(heavy);s.totalActiveModVramBytes=heavy.estimatedVramBytes;
+    ClassifyVerdict(s);
+    Require(s.vramOverBudget&&s.verdict==VerdictKind::ModGpuVramHeavy,"VRAM over-budget not attributed to ModGpuVramHeavy");
+    Require(s.culpritModId=="heavy8k","heavy active culprit Mod not identified");
+  }
+  // 3b. Normal open-world Unity cache fill (97% current, desired > budget, low non-stream & small Mods)
+  // MUST NOT trigger a false-positive ModGpuVramHeavy alarm!
+  {
+    PerfSnapshot s{};
+    s.currentFps=72.f;s.avgFrameMs=13.9f;s.p1LowFps=58.f;s.effAvgMs=0.4f;s.historyCount=120;
+    s.vramAvailable=true;s.vramUsedMb=5200.f;s.vramBudgetMb=15360.f;
+    s.texStreamAvailable=true;s.texStreamActive=true;s.texNonStreamAvailable=true;
+    s.texCurrentMb=2480.f;s.texDesiredMb=3100.f;s.texTargetMb=2520.f;s.texNonStreamMb=1100.f;s.texBudgetMb=2560.f;
+    s.totalActiveModVramBytes=80ULL<<20;
+    ClassifyVerdict(s);
+    Require(!s.texStreamOverBudget&&s.verdict==VerdictKind::Healthy,"normal open-world Unity streaming cache fill triggered false alarm");
+  }
+  // 3c. True Unity streaming pool starvation (non-streaming pinned >= 85% budget) with tiny Mods must NOT blame Mods
+  {
+    PerfSnapshot s{};
+    s.currentFps=68.f;s.avgFrameMs=14.7f;s.p1LowFps=55.f;s.effAvgMs=0.4f;s.historyCount=120;
+    s.vramAvailable=true;s.vramUsedMb=5200.f;s.vramBudgetMb=15360.f;
+    s.texStreamAvailable=true;s.texStreamActive=true;s.texNonStreamAvailable=true;
+    s.texCurrentMb=2550.f;s.texDesiredMb=3200.f;s.texTargetMb=2550.f;s.texNonStreamMb=2300.f;s.texBudgetMb=2560.f;
+    s.totalActiveModVramBytes=60ULL<<20;
+    ClassifyVerdict(s);
+    Require(s.texStreamOverBudget&&s.verdict!=VerdictKind::ModGpuVramHeavy,"base-game texture pool starvation falsely blamed tiny Mods");
+  }
+  // 3d. True Unity streaming pool starvation with heavy active Mods (>256MB) DOES attribute ModGpuVramHeavy
+  {
+    PerfSnapshot s{};
+    s.currentFps=60.f;s.avgFrameMs=16.6f;s.effAvgMs=0.4f;
+    s.vramAvailable=true;s.vramUsedMb=4096.f;s.vramBudgetMb=8192.f;
+    s.texStreamAvailable=true;s.texStreamActive=true;s.texNonStreamAvailable=true;
+    s.texCurrentMb=2040.f;s.texDesiredMb=2650.f;s.texTargetMb=2250.f;s.texNonStreamMb=1850.f;s.texBudgetMb=2048.f;
+    s.totalActiveModVramBytes=550ULL<<20;
+    ClassifyVerdict(s);
+    Require(s.texStreamOverBudget&&s.verdict==VerdictKind::ModGpuVramHeavy,"true Unity texture pool starvation with heavy Mods not detected");
+    const std::string txt=FormatReportText(s,"2.0.39");
+    Require(txt.find("Unity Texture Streaming")!=std::string::npos,"Unity texture streaming missing from text report");
+  }
+  // 4. Recent Mod On-Demand Load Hitch
+  {
+    PerfSnapshot s{};
+    s.timestampMs=20000;s.currentFps=60.f;s.avgFrameMs=16.7f;s.effAvgMs=0.4f;
+    DemandLoadEvent ev{};ev.timestampMs=15000;ev.prepareMs=285.f;ev.modsSummary="heavy_skin";
+    s.demandLoads.push_back(ev);
+    ClassifyVerdict(s);
+    Require(s.verdict==VerdictKind::ModLoadHitch,"recent Mod demand spike not attributed to ModLoadHitch");
+  }
+  // 5. Low EFF CPU + Low FPS -> Base Game / GPU Bottleneck
+  {
+    PerfSnapshot s{};
+    s.historyCount=120;s.currentFps=35.f;s.avgFrameMs=28.5f;s.p99FrameMs=45.f;s.p1LowFps=22.f;
+    s.effAvgMs=0.35f;s.effSharePct=1.2f;
+    ClassifyVerdict(s);
+    Require(s.verdict==VerdictKind::GameBottleneck,"low-EFF low-FPS scenario not attributed to GameBottleneck");
+  }
+  // 6. Causal 3s A/B Overrides (CPU, GPU/VRAM, and Base Game)
+  {
+    PerfSnapshot cpu{};cpu.abTest.phase=AbPhase::Done;cpu.abTest.onFrames=120;cpu.abTest.offFrames=150;
+    cpu.abTest.onFps=40.f;cpu.abTest.offFps=52.f;cpu.abTest.fpsGainPct=30.f;
+    cpu.abTest.onEffMs=4.5f;cpu.abTest.offEffMs=0.1f;cpu.abTest.effSavedMs=4.4f;
+    ClassifyVerdict(cpu);
+    Require(cpu.verdict==VerdictKind::ModCpuHeavy,"A/B CPU causal override failed");
+
+    PerfSnapshot gpu{};gpu.abTest.phase=AbPhase::Done;gpu.abTest.onFrames=120;gpu.abTest.offFrames=160;
+    gpu.abTest.onFps=40.f;gpu.abTest.offFps=55.f;gpu.abTest.fpsGainPct=37.5f;
+    gpu.abTest.onEffMs=0.4f;gpu.abTest.offEffMs=0.05f;gpu.abTest.effSavedMs=0.35f;gpu.abTest.vramSavedMb=820.f;
+    ClassifyVerdict(gpu);
+    Require(gpu.verdict==VerdictKind::ModGpuVramHeavy,"A/B GPU/VRAM causal override failed");
+
+    PerfSnapshot game{};game.abTest.phase=AbPhase::Done;game.abTest.onFrames=100;game.abTest.offFrames=102;
+    game.abTest.onFps=34.f;game.abTest.offFps=34.8f;game.abTest.fpsGainPct=2.3f;
+    game.abTest.onEffMs=0.3f;game.abTest.offEffMs=0.05f;game.abTest.effSavedMs=0.25f;
+    ClassifyVerdict(game);
+    Require(game.verdict==VerdictKind::GameBottleneck,"A/B base-game causal override failed");
+
+    const std::string txt=FormatReportText(gpu,"2.0.39");
+    const std::string js=FormatReportJson(gpu,"2.0.39");
+    Require(txt.find("EFF Performance & Stutter Diagnostic Report")!=std::string::npos&&
+            txt.find("3-Second A/B Attribution Test")!=std::string::npos,"perf text report incomplete");
+    Require(js.find("\"effVersion\": \"2.0.39\"")!=std::string::npos&&
+            js.find("\"buckets\"")!=std::string::npos,"perf json report incomplete");
+  }
+  std::cout<<"PASS PerfDiagnosticsChecks (4-quadrant verdicts, A/B causal overrides, TXT/JSON report export)\n";
+}
 }
 int main(int argc,char** argv) {
   using EiemDirectory::Require;
   std::cout.setf(std::ios::unitbuf);
   _set_error_mode(_OUT_TO_STDERR);_set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
   if(argc==3&&std::string(argv[1])=="--animation-package")try{auto p=EiemDirectory::Load(std::filesystem::u8path(argv[2]));Require(p.shapeAnimations.size()==1,"Python animation package lost clips");const auto& clip=p.shapeAnimations.begin()->second;Require(clip.label==u8"翅膀运动"&&clip.key.vk==VK_F6&&clip.duration==1&&clip.tracks.size()==1,"Python/C++ animation fields differ");std::cout<<"PASS Python/C++ animation package\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
-  try {if(argc>1&&std::string(argv[1])=="--ini-render-rules"){TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();return 0;}if(argc>1&&std::string(argv[1])=="--graphics-recovery"){TestPanel::GraphicsRecoveryChecks();return 0;}if(argc>1&&std::string(argv[1])=="--cross-thread-window"){TestPanel::CrossThreadWindowChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-images"){TestPanel::GuiImageChecks();return 0;}if(argc>1&&std::string(argv[1])=="--custom-gui"){TestPanel::CustomGuiChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-persistence"){TestPanel::GuiPersistenceChecks();return 0;}TestPanel::InstalledAnimationKeyChecks();TestPanel::Checks();TestPanel::SavedPreferencesChecks();TestPanel::StageMultiGroupAudioAndDraftChecks();TestPanel::KeySettingsChecks();TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();TestPanel::CustomGuiChecks();TestPanel::GuiPersistenceChecks();TestPanel::GuiImageChecks();if(argc>1) TestPanel::WindowChecks(std::string(argv[1])=="--demo");return 0;}
+  try {if(argc>1&&std::string(argv[1])=="--ini-render-rules"){TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();return 0;}if(argc>1&&std::string(argv[1])=="--graphics-recovery"){TestPanel::GraphicsRecoveryChecks();return 0;}if(argc>1&&std::string(argv[1])=="--cross-thread-window"){TestPanel::CrossThreadWindowChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-images"){TestPanel::GuiImageChecks();return 0;}if(argc>1&&std::string(argv[1])=="--custom-gui"){TestPanel::CustomGuiChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-persistence"){TestPanel::GuiPersistenceChecks();return 0;}if(argc>1&&std::string(argv[1])=="--perf"){TestPanel::PerfDiagnosticsChecks();return 0;}TestPanel::PerfDiagnosticsChecks();TestPanel::InstalledAnimationKeyChecks();TestPanel::Checks();TestPanel::SavedPreferencesChecks();TestPanel::StageMultiGroupAudioAndDraftChecks();TestPanel::KeySettingsChecks();TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();TestPanel::CustomGuiChecks();TestPanel::GuiPersistenceChecks();TestPanel::GuiImageChecks();if(argc>1) TestPanel::WindowChecks(std::string(argv[1])=="--demo");return 0;}
   catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
 }

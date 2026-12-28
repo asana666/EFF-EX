@@ -25,6 +25,14 @@ struct FiredEvent {
   EiemPointerInteract::InteractEventKind kind = EiemPointerInteract::InteractEventKind::Press;
   EiemControlProgram::InteractEventPayload payload{};
 };
+struct ScreenViewportCamera {
+  void* camera = nullptr;
+  int width = 0;
+  int height = 0;
+  std::array<float, 3> camPos{0.f, 0.f, 0.f};
+  bool hasCamPos = false;
+  bool isUiCamera = false;
+};
 #define EIEM_RUNTIME_POINTER_TYPES_DEFINED 1
 #endif
 void Frame(bool focused, double elapsed, int frame, std::vector<FiredEvent>& outEvents) noexcept;
@@ -42,6 +50,12 @@ double ReadMouseField(EiemPointerInteract::MouseField field) noexcept;
 double ReadInteractField(const std::string& handleName, EiemPointerInteract::InteractField field) noexcept;
 double ReadToken(const std::string& token) noexcept;
 double LookupCallback(void* user, const std::string& token) noexcept;
+bool ResolveActiveScreenCamera(ScreenViewportCamera& out) noexcept;
+bool IsModelVisibleOnScreen(const ScreenViewportCamera& cam,
+                            void* rootGo,
+                            void* const* renderers,
+                            size_t rendererCount,
+                            void* fallbackRenderer) noexcept;
 }
 #endif
 namespace RuntimeStage {
@@ -53,6 +67,7 @@ bool HasActiveUIModel() noexcept;
 void CollectVisibleSceneLeadChoices(std::vector<std::string>& outSources) noexcept;
 void CollectActiveSquadShortCodes(std::array<std::string, 4>& out) noexcept;
 std::string ResolveWorldNpcCode(void* rootGo) noexcept;
+bool AccessoryPackageVisible(const std::string& package) noexcept;
 }
 // Numeric author state has no dependency on Unity Meshes or capture lifetime.
 namespace RuntimeControls {
@@ -349,10 +364,12 @@ inline bool GlobalBonePoseRuleRunsOutsideCustomAnim(
   }
   try{
     std::vector<double> inputs(rule.InputCount()+rule.parameters.size(),0.0);
-    size_t authoredSlot=SIZE_MAX,clothSlot=SIZE_MAX,slotCursor=0;
+    size_t stageSlot=SIZE_MAX,authoredSlot=SIZE_MAX,storySlot=SIZE_MAX,clothSlot=SIZE_MAX,slotCursor=0;
     for(size_t bit=0;bit<EiemControlProgram::GlobalBoneInputs.size();++bit){
       if(!(rule.reads&(1u<<bit)))continue;
-      if(bit==10)authoredSlot=slotCursor;
+      if(bit==8)stageSlot=slotCursor;
+      else if(bit==10)authoredSlot=slotCursor;
+      else if(bit==11)storySlot=slotCursor;
       else if(bit==12)clothSlot=slotCursor;
       ++slotCursor;
     }
@@ -360,13 +377,21 @@ inline bool GlobalBonePoseRuleRunsOutsideCustomAnim(
     for(size_t i=0;i<rule.parameters.size();++i){
       if(auto it=values.find(rule.parameters[i]);it!=values.end())inputs[paramOffset+i]=it->second;
     }
+    const int stMax=(stageSlot!=SIZE_MAX)?1:0;
     const int aMax=(authoredSlot!=SIZE_MAX)?1:0;
+    const int sMax=(storySlot!=SIZE_MAX)?1:0;
     const int cMax=(clothSlot!=SIZE_MAX)?1:0;
-    for(int a=0;a<=aMax;++a){
-      if(authoredSlot!=SIZE_MAX)inputs[authoredSlot]=double(a);
-      for(int c=0;c<=cMax;++c){
-        if(clothSlot!=SIZE_MAX)inputs[clothSlot]=double(c);
-        if(rule.condition->EvaluateSlots(inputs)!=0)return true;
+    for(int st=0;st<=stMax;++st){
+      if(stageSlot!=SIZE_MAX)inputs[stageSlot]=double(st);
+      for(int a=0;a<=aMax;++a){
+        if(authoredSlot!=SIZE_MAX)inputs[authoredSlot]=double(a);
+        for(int s=0;s<=sMax;++s){
+          if(storySlot!=SIZE_MAX)inputs[storySlot]=double(s);
+          for(int c=0;c<=cMax;++c){
+            if(clothSlot!=SIZE_MAX)inputs[clothSlot]=double(c);
+            if(rule.condition->EvaluateSlots(inputs)!=0)return true;
+          }
+        }
       }
     }
     return false;
@@ -443,6 +468,7 @@ bool hasInteractFaceRules=false;
 uint64_t faceRuleRevision=0;
 bool anyPointerConsumer=false;
 bool anyPointerUsesWheel=false;
+bool anyPointerUsesOverUi=false;
 bool anySpringConsumer=false;
 bool anyLookAtMouseConsumer=false;
 uint64_t lastMouseRevision=0;
@@ -614,6 +640,7 @@ struct State {
   bool hasInteractFaceRules=false;
   bool anyPointerConsumer=false;
   bool anyPointerUsesWheel=false;
+  bool anyPointerUsesOverUi=false;
   bool anySpringConsumer=false;
   bool anyLookAtMouseConsumer=false;
   std::string character;
@@ -697,6 +724,7 @@ void PreparePanel(State& state) {
   state.hasInteractFaceRules=false;
   state.anyPointerConsumer=false;
   state.anyPointerUsesWheel=false;
+  state.anyPointerUsesOverUi=false;
   state.anySpringConsumer=false;
   state.anyLookAtMouseConsumer=false;
   state.continuousChannels.clear();
@@ -710,6 +738,10 @@ void PreparePanel(State& state) {
       if(p.program->hasMouseFaceRules)state.hasMouseFaceRules=true;
       if(p.program->hasInteractFaceRules)state.hasInteractFaceRules=true;
       if(p.program->pointerInputs.count("mouse.wheel"))state.anyPointerUsesWheel=true;
+      if(p.program->pointerInputs.count("mouse.over_ui"))state.anyPointerUsesOverUi=true;
+      for(const auto& [_iid,idef]:p.program->interacts){
+        if(idef.usesMouseWheel)state.anyPointerUsesWheel=true;
+      }
       if(!p.program->springs.empty())state.anySpringConsumer=true;
       for(const auto& rule:p.program->surfaces){
         state.renderRules.surfaces.push_back({&p,&rule});
@@ -726,6 +758,7 @@ void PreparePanel(State& state) {
           if(rule.UsesInteract())state.renderRules.hasInteractRendererRules=true;
           state.anyPointerConsumer=true;
           if(rule.UsesMouseWheel())state.anyPointerUsesWheel=true;
+          if(rule.UsesMouseOverUi())state.anyPointerUsesOverUi=true;
         }
         if(rule.global)state.renderRules.hasGlobalRendererRules=true;
         else state.renderRules.hasModLocalRendererRules=true;
@@ -1994,6 +2027,7 @@ void Swap(State& state) noexcept {
   }
   anyPointerConsumer=state.anyPointerConsumer;
   anyPointerUsesWheel=state.anyPointerUsesWheel;
+  anyPointerUsesOverUi=state.anyPointerUsesOverUi;
   anySpringConsumer=state.anySpringConsumer;
   anyLookAtMouseConsumer=state.anyLookAtMouseConsumer;
   if(anyPointerUsesWheel)inputFeatures|=EiemShortcutInput::MouseWheel;
@@ -3620,6 +3654,14 @@ void PanelCommands(bool focused,bool (*sample)(const EiemKeyChord&)=Down) {
   bool publish=false;std::set<std::string> changed;
   for(const auto& command:panel.Drain()) {
     using EiemControlPanel::Action;
+    if(command.action==Action::PerfAbStart||command.action==Action::PerfAbCancel||
+       command.action==Action::PerfCaptureBaseline||command.action==Action::PerfClearBaseline||
+       command.action==Action::PerfClearHitches||command.action==Action::PerfExportReport||
+       command.action==Action::PerfResetCounters||command.action==Action::TriggerReload||
+       command.action==Action::TriggerToggleMods){
+      RuntimePerf::HandleCommand(command.action);
+      continue;
+    }
     const bool scripted=command.action==Action::GuiRequests;
     const bool external=command.action==Action::ExternalInvoke||command.action==Action::ExternalValue;
     const bool uiInit=command.isInit;
@@ -4231,6 +4273,13 @@ void PanelCommands(bool focused,bool (*sample)(const EiemKeyChord&)=Down) {
   }
   const bool nowPanelOpen=panel.open.load();
   const bool justOpened=(nowPanelOpen&&!wasPanelOpen);
+  // EFF-EX: keep the in-scene list current while the panel stays open (upstream only refreshes it on open).
+  static ULONGLONG nextLiveCheck=0;
+  if(nowPanelOpen&&!justOpened&&!publish&&collectLiveCharacters&&GetTickCount64()>=nextLiveCheck){
+    nextLiveCheck=GetTickCount64()+1000;
+    const auto shownView=panel.Read();
+    if(shownView&&shownView->liveCharacters!=collectLiveCharacters())publish=true;
+  }
   if(justOpened&&(collectLiveCharacters||panelSnapshotDirty))publish=true;
   else if(nowPanelOpen&&panelSnapshotDirty&&GetTickCount64()-lastPanelPublish>=33)publish=true;
   panelClosedThisFrame=(!nowPanelOpen&&wasPanelOpen);
@@ -4248,7 +4297,9 @@ void PollControls(bool focused,double elapsed,bool (*sample)(const EiemKeyChord&
   const auto toggleChord=settings.ToggleModsChord();
   const auto reserved=[&](const EiemKeyChord& chord){return chord==toggleChord;};
   const auto rendered=[](const Package& package){
-    return package.parts.empty()||!shortcutModelRendered||shortcutModelRendered(package.id);
+    const bool hasMeshPart=std::any_of(package.parts.begin(),package.parts.end(),
+      [](const auto& row){return !row.second.mesh.empty();});
+    return !hasMeshPart||!shortcutModelRendered||shortcutModelRendered(package.id);
   };
   // Deduplicate real Win32 Down() calls per unique (vk, modifiers) within a frame;
   // custom test sample callbacks remain uncached so call-count tests stay exact.
@@ -4297,9 +4348,12 @@ void PollControls(bool focused,double elapsed,bool (*sample)(const EiemKeyChord&
     binding.held=physical;
     if(!pressed)continue;
     const bool enabled=keySwitchEnabled.at(p.id);
-    Log("[CONTROL-ANIMATION-KEY] mod=%s vk=%u focused=%d enabled=%d editing=%d story=%d cg=%d",
-      p.id.c_str(),binding.chord.vk,int(focused),int(enabled),int(editingText),int(storyOwnsAnimation),int(cgBlocked));
-    if(!focused||editingText||cgBlocked||!enabled)continue;
+    // EFF-EX: a worn accessory keeps its source Mod's animation keys even when that Mod's own character
+    // is not on screen (upstream v2.0.42 started to gate these keys on visibility).
+    const bool isRendered=rendered(p)||RuntimeStage::AccessoryPackageVisible(p.id);
+    Log("[CONTROL-ANIMATION-KEY] mod=%s vk=%u focused=%d enabled=%d rendered=%d editing=%d story=%d cg=%d",
+      p.id.c_str(),binding.chord.vk,int(focused),int(enabled),int(isRendered),int(editingText),int(storyOwnsAnimation),int(cgBlocked));
+    if(!focused||editingText||cgBlocked||!enabled||!isRendered)continue;
     const auto& player=animations.at(p.id);
     if(binding.groups.size()==1){
       const auto& id=binding.groups.front();

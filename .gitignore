@@ -63,3 +63,8 @@ bin/
 !deps/**/*.lib
 !deps/**/*.dll
 !deps/**/*.pdb
+
+# Local build / deploy output of run_build_diag_v2.bat and run_build_and_deploy.ps1.
+/build_diag*.log
+/build_diag*.done
+/deploy_auto.log

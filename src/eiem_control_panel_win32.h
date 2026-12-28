@@ -95,6 +95,8 @@ class Window {
   bool english=false,showSettings=false,showPerf=false;
   EiemPanelTheme::Mode themeMode=EiemPanelTheme::Mode::Dark;
   float themeOpacity=0.96f;
+  float panelOpacity=1.0f;
+  float appliedPanelOpacity=-1.f;
   EiemPanelTheme::Palette palette=EiemPanelTheme::BuildPalette(EiemPanelTheme::Mode::Dark,0.96f);
   bool themeDirty=true;
   // EFF-EX studio pages. Settings and Perf stay upstream's header toggles (showSettings / showPerf) and
@@ -203,6 +205,25 @@ class Window {
   const char* Localized(const char* chinese,const char* translated) const {
     return english?translated:chinese;
   }
+  void ApplyPanelOpacity() noexcept {
+    if(!hwnd)return;
+    const float clamped=std::clamp(panelOpacity,0.25f,1.0f);
+    if(std::fabs(clamped-appliedPanelOpacity)<0.002f)return;
+    appliedPanelOpacity=clamped;
+    const LONG_PTR ex=GetWindowLongPtrW(hwnd,GWL_EXSTYLE);
+    if(clamped>=0.999f){
+      if(ex&WS_EX_LAYERED){
+        SetLayeredWindowAttributes(hwnd,0,255,LWA_ALPHA);
+        SetWindowLongPtrW(hwnd,GWL_EXSTYLE,ex&~WS_EX_LAYERED);
+      }
+    }else{
+      if(!(ex&WS_EX_LAYERED)){
+        SetWindowLongPtrW(hwnd,GWL_EXSTYLE,ex|WS_EX_LAYERED);
+      }
+      const BYTE alpha=BYTE(std::clamp(int(std::lround(clamped*255.f)),64,255));
+      SetLayeredWindowAttributes(hwnd,0,alpha,LWA_ALPHA);
+    }
+  }
   void UpdateWindowTitle(){
     SetWindowTextW(hwnd,english?L"EFF Mod Controls":L"EFF Mod 控制");
   }
@@ -265,6 +286,10 @@ class Window {
       if(sscanf(line,"Opacity=%f",&parsedOpacity)==1&&std::isfinite(parsedOpacity)&&parsedOpacity>=0.72f&&parsedOpacity<=1.0f){
         panel.themeOpacity=parsedOpacity;panel.themeDirty=true;
       }
+      float parsedPanelOpacity=1.0f;
+      if(sscanf(line,"PanelOpacity=%f",&parsedPanelOpacity)==1&&std::isfinite(parsedPanelOpacity)&&parsedPanelOpacity>=0.25f&&parsedPanelOpacity<=1.0f){
+        panel.panelOpacity=parsedPanelOpacity;
+      }
       int parsedHud=0;
       if(sscanf(line,"MiniHud=%d",&parsedHud)==1&&(parsedHud==0||parsedHud==1)){
         panel.miniHudEnabled=(parsedHud!=0);
@@ -279,11 +304,11 @@ class Window {
       std::string hex;
       constexpr char digits[]="0123456789abcdef";
       for(unsigned char c:panel.savedCharacter){hex.push_back(digits[c>>4]);hex.push_back(digits[c&15]);}
-      output->appendf("[EFF][Ins]\nSize=%u,%u\nLanguage=%s\nCharacterHex=%s\nTab=%s\nSettings=%d\nFontSize=%.1f\nTheme=%s\nOpacity=%.2f\nMiniHud=%d\nMiniHudCorner=%d\n",
+      output->appendf("[EFF][Ins]\nSize=%u,%u\nLanguage=%s\nCharacterHex=%s\nTab=%s\nSettings=%d\nFontSize=%.1f\nTheme=%s\nOpacity=%.2f\nPanelOpacity=%.2f\nMiniHud=%d\nMiniHudCorner=%d\n",
                       panel.insWidth,panel.insHeight,panel.english?"en":"zh-CN",hex.c_str(),
                       panel.selectedTab.c_str(),int(panel.showSettings),panel.fontSize,
                       panel.themeMode==EiemPanelTheme::Mode::Light?"light":"dark",
-                      panel.themeOpacity,int(panel.miniHudEnabled),panel.miniHudCorner);
+                      panel.themeOpacity,panel.panelOpacity,int(panel.miniHudEnabled),panel.miniHudCorner);
       if(panel.hasSavedAudioMixMode)output->appendf("StageAudioMixMode=%d\n",panel.savedAudioMixMode);
       if(panel.hasSavedAudioMaxDist)output->appendf("StageAudioMaxDist=%.2f\n",panel.savedAudioMaxDist);
       if(panel.hasSavedStandInCloth)output->appendf("StageStandInCloth=%d\n",int(panel.savedStandInCloth));
@@ -3252,6 +3277,15 @@ class Window {
       FlowSameLine(CalcButtonWidth(Localized(u8"磨砂浅银 (Light)","Frosted Light")));
       if(DrawNavPill(Localized(u8"磨砂浅银 (Light)##thm_light","Frosted Light##thm_light"),!isDark,palette)){
         themeMode=EiemPanelTheme::Mode::Light;themeDirty=true;saveLayoutAt=GetTickCount64()+300;
+      }
+      ImGui::Spacing();
+      float panelOpacityPct=panelOpacity*100.f;
+      ImGui::TextWrapped("%s",Localized(u8"整体界面不透明度 (主面板)","Panel Opacity (Whole UI)"));
+      ImGui::SetNextItemWidth(-1);
+      if(ImGui::SliderFloat("##panel_opacity",&panelOpacityPct,25.f,100.f,"%.0f%%")){
+        panelOpacity=std::clamp(panelOpacityPct/100.f,0.25f,1.0f);
+        ApplyPanelOpacity();
+        saveLayoutAt=GetTickCount64()+400;
       }
       ImGui::Spacing();
       float opacityPct=themeOpacity*100.f;
@@ -6481,6 +6515,7 @@ public:
 #endif
     RegisterInsSettings();
     LoadGuiSettings();
+    ApplyPanelOpacity();
     UpdateWindowTitle();
     SetWindowPos(hwnd,nullptr,0,0,int(insWidth),int(insHeight),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
     store.Report("stage=font-load");

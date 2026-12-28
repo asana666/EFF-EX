@@ -242,7 +242,11 @@ inline void ConfigureVfxMaterialCommon(void* mat, bool additiveVisible, float cu
   }
   if (UnityApi::matRenderQueueSet) {
     try {
-      int q = 3005;
+      // Draw in the pre-sheer Transparent window (< 3000, > GeometryLast 2500):
+      // after all opaque skin & opaque clothes (so opaque clothes still occlude via ZTest=LEqual),
+      // and BEFORE semi-transparent/sheer clothes (queue >= 3000, often with _ZWrite=1) so the
+      // additive HDR glow lands on the skin first and shines naturally through sheer fabrics.
+      int q = 2950;
       void* a[] = {&q};
       Call(UnityApi::matRenderQueueSet, mat, a);
     } catch (...) {}
@@ -297,7 +301,7 @@ inline void ConfigureVfxMaterialCommon(void* mat, bool additiveVisible, float cu
   SetFloatIfHas(mat, "_UseCutOff", 0.f);
   SetFloatIfHas(mat, "_UseDissolve", 0.f);
   SetFloatIfHas(mat, "_UseFog", 0.f);
-  SetFloatIfHas(mat, "_TransparentSortPriority", 2.f);
+  SetFloatIfHas(mat, "_TransparentSortPriority", -50.f);
 
   if (!additiveVisible) {
     SetColorIfHas(mat, "_TintColor", 0.f, 0.f, 0.f, 0.f);

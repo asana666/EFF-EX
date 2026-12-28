@@ -5420,6 +5420,60 @@ class Window {
       savePhysicsAt=GetTickCount64()+500;
     }
   }
+  // Who gets the physics. Nobody by default; ticking a character also turns the master switch on.
+  bool DrawPhysicsCharacters(){
+    bool changed=false;
+    std::vector<std::string> list;
+    std::set<std::string> seen;
+    const auto add=[&](const std::string& id){
+      if(!id.empty()&&id!="endmin"&&!EiemCharacterMods::IsMinorOperator(id)&&seen.insert(id).second)list.push_back(id);
+    };
+    for(const auto& row:EiemCharacterMods::kKnownOperators)add(row.code);
+    if(auto bones=store.bodySculpt.ReadCatalog())for(const auto& id:bones->detectedCharacters)add(id);
+    for(const auto& id:physCfg.characters)add(id);
+    const auto split=std::stable_partition(list.begin(),list.end(),
+      [&](const std::string& id){return IsCharacterLive(id);});
+    const bool hasLive=split!=list.begin();
+
+    ImGui::Separator();
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text(Localized(u8"套用角色（已选 %zu 个）","Characters (%zu picked)"),physCfg.characters.size());
+    const char* addLive=Localized(u8"勾选全部在场###phys-add-live","Pick all in scene###phys-add-live");
+    FlowSameLine(CalcButtonWidth(addLive));
+    ImGui::BeginDisabled(!hasLive);
+    if(ImGui::Button(addLive)){
+      for(auto it=list.begin();it!=split;++it)physCfg.characters.insert(*it);
+      physCfg.masterEnabled=true;changed=true;
+    }
+    ImGui::EndDisabled();
+    const char* clear=Localized(u8"清空###phys-clear","Clear###phys-clear");
+    FlowSameLine(CalcButtonWidth(clear));
+    if(ImGui::Button(clear)&&!physCfg.characters.empty()){physCfg.characters.clear();changed=true;}
+    DrawStudioLiveToggle(hasLive);
+    if(physCfg.characters.empty())
+      ImGui::TextColored(StudioText({1.0f,0.75f,0.30f,1.f}),"%s",Localized(
+          u8"还没有勾选角色，物理不会对任何人生效。","No character is picked, so the physics affects nobody."));
+
+    ImGui::BeginChild("##phys-characters",{0.f,ImGui::GetFrameHeightWithSpacing()*4.2f},ImGuiChildFlags_Borders);
+    bool first=true;
+    for(const auto& id:list){
+      const bool picked=physCfg.characters.count(id)!=0;
+      if(onlyLiveCharacters&&hasLive&&!picked&&!IsCharacterLive(id))continue;
+      const std::string label=StudioTargetText(id,EiemGlobalMaterials::FormatCharacterLabel(id,!english));
+      if(!first)FlowSameLine(CalcCheckboxWidth(label.c_str()));
+      first=false;
+      bool on=picked;
+      if(CheckboxWrapped(("phys_char_"+id).c_str(),label.c_str(),&on)){
+        if(on){physCfg.characters.insert(id);physCfg.masterEnabled=true;}
+        else physCfg.characters.erase(id);
+        changed=true;
+      }
+    }
+    ImGui::EndChild();
+    ImGui::TextDisabled("%s",Localized(u8"未成年角色不提供此功能，不会出现在清单里。",
+                                       "Underage characters are not offered here."));
+    return changed;
+  }
   void PhysicsStudioView(){
     if(!physCfgLoaded){
       physCfg=store.physicsStudio.ReadConfig();
@@ -5429,21 +5483,21 @@ class Window {
     if(ImGui::Checkbox(Localized(u8"启用附加物理总开关（胸摇 / 臀摇 / 走路摇）###phys-master",
                                  "Enable Physics Studio (Chest / Glute / Walk Bounce)###phys-master"),&physCfg.masterEnabled))changed=true;
     if(ImGui::Button(Localized(u8"默认推荐###phys-def","Default###phys-def"))){
-      physCfg=EiemPhysicsStudio::Config{};
+      physCfg.ApplyPreset(EiemPhysicsStudio::Config{});
       changed=true;
       physNotice=Localized(u8"已恢复默认物理参数","Restored default physics preset");
       physNoticeUntil=GetTickCount64()+2500;
     }
     ImGui::SameLine();
     if(ImGui::Button(Localized(u8"果冻强摇 (2.0.33原包手感)###phys-jelly","Jelly Preset (2.0.33)###phys-jelly"))){
-      physCfg=EiemPhysicsStudio::PresetJelly2033();
+      physCfg.ApplyPreset(EiemPhysicsStudio::PresetJelly2033());
       changed=true;
       physNotice=Localized(u8"已套用 2.0.33 原包果冻强摇预设","Applied 2.0.33 jelly physics preset");
       physNoticeUntil=GetTickCount64()+2500;
     }
     ImGui::SameLine();
     if(ImGui::Button(Localized(u8"轻柔微幅###phys-subtle","Subtle###phys-subtle"))){
-      physCfg=EiemPhysicsStudio::PresetSubtle();
+      physCfg.ApplyPreset(EiemPhysicsStudio::PresetSubtle());
       changed=true;
       physNotice=Localized(u8"已套用轻柔微幅预设","Applied subtle physics preset");
       physNoticeUntil=GetTickCount64()+2500;
@@ -5451,6 +5505,7 @@ class Window {
     if(!physNotice.empty()&&GetTickCount64()<physNoticeUntil){
       ImGui::TextColored(StudioText({0.45f,0.92f,0.62f,1.f}),"%s",physNotice.c_str());
     }
+    if(DrawPhysicsCharacters())changed=true;
     ImGui::Separator();
 
     ImGui::BeginDisabled(!physCfg.masterEnabled);

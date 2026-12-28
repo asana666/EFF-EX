@@ -2,7 +2,7 @@
 
 > **用途**：記錄 EFF-EX 每次同步上游與修正時做了什麼、目前狀態、還沒做完的事。之後接手時（不論人或 AI）先讀這份，不需要重新翻對話。
 > 每次有新動作就更新「目前狀態」和「待辦」，並在「時間軸」最上面加一筆。
-> 最後更新：2026-12-28 10:55（台北時間）
+> 最後更新：2026-12-28 12:20（台北時間）
 
 ## 作業規則（使用者指定）
 
@@ -18,10 +18,10 @@
 | 項目 | 狀態 |
 | --- | --- |
 | 版本 | **EFF-EX v1.1**，上游基準 ssice-a/EFF **v2.0.43**（`994df12`） |
-| GitHub `asana666/EFF-EX` main | `671ac98`（物理與濕潤效果，2026-12-27）。v2.0.43 合併與清理等使用者推送 |
+| GitHub `asana666/EFF-EX` main | `951fe50`（v2.0.43 合併＋各分頁在場過濾，2026-12-28 10:55）。Claude 已比對，內容與檢查過的版本完全相同。12:20 的兩項修正等使用者推送 |
 | 本機原始碼 | 這次寫入 `C:\Users\admin\Desktop\EFF-EX-main`；另一台電腦的副本在 `C:\Users\asus\Desktop\EFF-EX\repo` |
 | 換行 | 使用者資料夾由 Windows git checkout，檔案是 **CRLF**。之後寫入檔案請維持 CRLF，避免整檔 diff |
-| 建置／實測 | v2.0.43 合併版只做過交叉編譯與符號檢查，**還沒用 MSVC 建置，也沒有在遊戲裡測過** |
+| 建置／實測 | `951fe50` 已由使用者用 MSVC 建置並進遊戲（log 建置時間 12-28 11:07，全程沒有 GAP／GUARD 錯誤）。12:20 的修正只做過交叉編譯與符號檢查 |
 | 已知限制 | 3D 烘焙接縫（正反面交界、脖子、大腿內側）會斷字或拉出殘影，整理工作延後（見待辦）。身體貼圖解析度上限，見「已知問題」 |
 
 ## 待辦
@@ -29,10 +29,10 @@
 - [x] **臉部疊圖變慢／不出現**：14:30 修正，使用者 14:48 確認正常。
 - [ ] **2026-12-22 12:50 的 6 項修正**：第 3 項（李芷妍衝刺）、第 4 項（自動對齊保留手調值）使用者已確認正常；第 1 項造成上一條的問題；磁碟快取的檔案數量尚未回報。
 - [x] **併上游 v2.0.37**：2026-12-22 建置、實測並發布 v1.1。
-- [ ] **併上游 v2.0.43**：2026-12-28 已併入，等使用者推送、建置、實測（步驟見時間軸）。
-- [ ] **各分頁「仅看在场角色」**：2026-12-28 已加，等使用者實測（步驟見時間軸 10:55）。物理分頁沒有角色清單，等「角色名單」那一項做了再一起接上。
-- [ ] **下雨時「身體水痕」可能蓋掉淫紋發光**（使用者 12-28 決定延後）：`body_water_streaks` 預設開，會把皮膚 Shader 換成 `HGRP/CharacterNPR` 並關掉自發光，淫紋發光可能消失，塗鴉與牛奶也可能受影響。依程式碼推斷，未在遊戲驗證。暫時的做法：關掉「身體水痕」。
-- [ ] **胸部與臀部物理改成預設關閉＋角色名單**（使用者 12-28 決定延後）：目前預設對所有角色開啟，不能逐角色選，而且每幀多一次布料同步。只做成年角色。
+- [x] **併上游 v2.0.43**：2026-12-28 推送為 `951fe50`，已建置並進遊戲，log 無錯誤。面板外觀與快捷鍵的實測步驟仍可照時間軸 10:40 核對。
+- [ ] **各分頁「仅看在场角色」**：已推送，等使用者回報（步驟見時間軸 10:55）。物理分頁在 12:20 補上。
+- [ ] **下雨時淫紋、牛奶、塗鴉消失**：12:20 已修，等使用者實測。唯一不確定的是發光：水痕用的 Shader 是否同時支援發光，要看遊戲。如果塗鴉和牛奶在、發光不在，就加「有發光淫紋的角色不套用水痕」開關。
+- [ ] **胸部與臀部物理的角色名單**：12:20 已改成預設關閉、逐角色勾選，等使用者實測。
 - [ ] **配飾掛 Mod 部件（伊冯玩具）**：
   - [x] 階段 1：`part:<pkg>/<Part>` 來源，蒙皮綁到目標角色自己的骨頭，沿用 Mod 的材質與形態鍵動畫（12:35）。
   - [x] 階段 2：每個角色的位置／旋轉／縮放，寫進每次掛載各自複製的網格綁定姿勢（12:35）。
@@ -57,6 +57,46 @@
   - 合成後釋放快取，省 RAM。
 
 ## 時間軸（新的在上）
+
+### 2026-12-28 12:20 — 修正下雨時身體疊圖消失；物理改成預設關閉＋角色名單
+
+使用者 12:07 附上 `eff_log.txt`，確認第 1、3 點要修。以 `951fe50` 為底。**尚未在遊戲裡驗證。**
+
+**第 1 點：下雨時淫紋、牛奶、塗鴉消失**
+
+- 由使用者的 log 證實，而且比原本估計的範圍大：不只發光，身體合成圖也一起被清掉。
+  - 12:02:54 開啟雨水後 `UNWRAP-CLONE restored=2`、`CLEAR-GLOW cleared=2`，套用的屬性從 36 掉到 12。
+  - 12:04:07 `restored=7`、`cleared=7`，屬性從 96 掉到 12。
+- 原因：身體水痕會複製一份皮膚材質，並把 Shader 換成 `HGRP/CharacterNPR`。疊圖規則只認 `HGRP/CharacterNPR_Skin`，所以把複製品當成「不該有疊圖」而清掉；原本的材質也因為沒被顯示而一起還原。
+- 修正（`eiem_entry_material_overrides.h`）
+  - 角色顯示複製材質時，原本的材質也一起維護。
+  - 疊圖規則（`procedural:*` 貼圖與發光淫紋那一組）改看「原本材質的 Shader」，所以會跟著複製品走；一般材質規則不變。
+  - 發光動畫同樣套用到複製品。
+  - `eiem_entry_renderer_compositor.h`（上游檔案，多 5 行）新增 `shaderCloneRevision`：一產生換過 Shader 的複製品就立刻重新套用，不用等下一次掃描。
+  - log 的 `TATTOO-APPLY-GLOW` 多了 `clone=1`，表示發光已寫到水痕材質上。
+
+**第 3 點：胸部與臀部物理**
+
+- 預設改成關閉，並新增角色名單；名單是空的就對任何人都不生效。
+- 物理分頁新增「套用角色」：逐角色勾選、「勾選全部在場」、「清空」，並接上共用的「★ 仅看在场角色」。勾選角色會自動打開總開關。
+- 預設／果凍／輕柔三個預設只改手感，不會動到總開關與名單。
+- 設定存在 `plugin/eff_physics_studio.ini` 的 `[Global] characters=`。**舊設定檔沒有名單，更新後要自己勾選角色才會有物理。**
+- 效能：只有名單裡的角色在場、而且這一幀還沒算過走路搖時，才提早完成布料工作；原本是每次布料更新都做，關掉走路搖也照做。每幀的骨骼名稱字串比對也拿掉了。
+- log 新增 `[PHYSICS-STUDIO] master=… characters=[…]`。
+
+**未成年角色**
+
+- `EiemCharacterMods::IsMinorOperator`：洛茜（`wulfa`）、小刻（`sweetpie`）、米米諾（`mimino`）、黎風（`lifeng`）。依據是遊戲內檔案把他們描述為小孩或少年，遊戲沒有公布確切年齡。
+- 這些角色不套用疊圖工作室（淫紋、牛奶、塗鴉、臉部與頭髮疊圖）與物理，全局設定也一樣。之後新增這類功能時沿用同一個函式。
+
+**驗證**：8 個 TU 交叉編譯 0 錯誤；新增的未解析符號屬於 ImGui 與標準函式庫；非 COMDAT 重複定義 0；物理設定檔的讀寫、舊檔相容、預設不動名單等測試通過；疊圖邏輯測試通過。
+
+**實測步驟**
+
+1. 材質分頁 → 雨雪與水流，開「強制覆蓋」與身體水流，看有淫紋／塗鴉／牛奶的角色：三種都應該還在，水痕也在。
+2. 關掉雨水，疊圖應維持不變。
+3. 物理分頁勾選一個角色：只有她有物理；取消後恢復。
+4. 不管成功與否，附上 log。
 
 ### 2026-12-28 10:55 — 每個有角色清單的分頁都加上「★ 仅看在场角色」
 
@@ -590,6 +630,9 @@ EFF-EX 模組與所在編譯單元（分割建置）：
 - `eiem_entry_stage.h`：`Api` 多 4 個欄位（`setMeshBindPoses`、`matrixClass`、`getSkinRootBone`、`getSkinningRoot`）與綁定；檔尾 include `eiem_entry_accessory_parts.h`。配飾依賴 Stage 的 `AuthorPartMeshLoad`、`authorPartMeshQueue`、`RequestAuthorMemoryBundle`、`AdvanceAuthorBundles`，上游改這些時要一起檢查。
 - `entry_stage_api.h`：檔尾的配飾介面。
 - `eiem_entry_controls.h` 的 `PollControls`：`isRendered` 多了 `AccessoryPackageVisible`。
+- `eiem_entry_renderer_compositor.h`：`shaderCloneRevision`（宣告一處、累加兩處）。
+- `eiem_entry_material_overrides.h`：`IsOverlayRule`、`MatVisit::overlayShader`，收集材質時用 `UnwrappedBaseMaterial` 連原本的材質一起維護。
+- `eiem_entry_global_cloth.h`：`StudioPhysicsConfig`、`StudioCharacter`、`SyncTeamsFromMatched` 的名單過濾、`Binding::studioBounce`。
 - `eiem_entry_global_cloth.h` 的 `PerformInit`：排除戰鬥元件時用 `ModHasGlobalRendererRules`，不要改回 `hasGlobalRendererRules`。
 - `eiem_control_panel_win32.h`：`DrawStudioNav`、`StudioText`／`StudioFill`、`StudioWantsFrame`、`SortStudioTargets`／`DrawStudioLiveToggle`（共用 `onlyLiveCharacters`），以及 `showSettings`／`showPerf` 蓋住目前分頁的判斷順序。
 - `eiem_dds_texture.h`：新增 `MipBytesAny`、`ParseAny`、`LimitSizeAny`（只新增，不改上游函式）。

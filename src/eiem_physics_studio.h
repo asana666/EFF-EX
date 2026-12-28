@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iomanip>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -99,17 +100,26 @@ struct GluteBounce {
 };
 
 struct Config {
-  bool masterEnabled = true;
+  bool masterEnabled = false;       // Off until the user turns it on and picks characters
+  std::set<std::string> characters; // Short codes that get the physics; empty = nobody
   ChestPhysics chest;
   GlutePhysics glute;
   GluteBounce bounce;
 
+  bool Active() const { return masterEnabled && !characters.empty(); }
+  bool Allows(const std::string& code) const {
+    return masterEnabled && !code.empty() && characters.count(code) != 0;
+  }
+  // Presets and resets change how the physics feels, never who gets it.
+  void ApplyPreset(Config preset) {
+    preset.masterEnabled = masterEnabled;
+    preset.characters = characters;
+    *this = std::move(preset);
+  }
   bool ClothParamsEqual(const Config& o) const {
-    return masterEnabled == o.masterEnabled && chest == o.chest && glute == o.glute;
+    return masterEnabled == o.masterEnabled && characters == o.characters && chest == o.chest && glute == o.glute;
   }
-  bool operator==(const Config& o) const {
-    return masterEnabled == o.masterEnabled && chest == o.chest && glute == o.glute && bounce == o.bounce;
-  }
+  bool operator==(const Config& o) const { return ClothParamsEqual(o) && bounce == o.bounce; }
   bool operator!=(const Config& o) const { return !(*this == o); }
 };
 
@@ -175,6 +185,10 @@ inline Config PresetSubtle() {
 }
 
 inline void ClampConfig(Config& cfg) {
+  for (auto it = cfg.characters.begin(); it != cfg.characters.end();)
+    if (it->empty() || EiemCharacterMods::IsMinorOperator(*it)) it = cfg.characters.erase(it);
+    else ++it;
+
   auto& ch = cfg.chest;
   ch.blend = std::clamp(ch.blend, 0.f, 1.f);
   ch.worldInertia = std::clamp(ch.worldInertia, 0.f, 1.f);
@@ -247,6 +261,12 @@ inline Config LoadConfigFile(const std::filesystem::path& path) {
     const auto val = TrimLine(line.substr(eq + 1));
     if (section == "Global") {
       if (key == "enabled") cfg.masterEnabled = ParseBool(val, cfg.masterEnabled);
+      else if (key == "characters") {
+        cfg.characters.clear();
+        std::stringstream list(val);
+        for (std::string id; std::getline(list, id, ',');)
+          if (id = EiemCharacterMods::ShortCharacterCode(TrimLine(id)); !id.empty()) cfg.characters.insert(id);
+      }
     } else if (section == "Chest") {
       auto& ch = cfg.chest;
       if (key == "enabled") ch.enabled = ParseBool(val, ch.enabled);
@@ -302,7 +322,11 @@ inline bool SaveConfigFile(const std::filesystem::path& path, const Config& inpu
   ss << std::fixed << std::setprecision(4);
 
   ss << "[Global]\n";
-  ss << "enabled=" << (cfg.masterEnabled ? "true" : "false") << "\n\n";
+  ss << "enabled=" << (cfg.masterEnabled ? "true" : "false") << "\n";
+  ss << "characters=";
+  for (auto it = cfg.characters.begin(); it != cfg.characters.end(); ++it)
+    ss << (it == cfg.characters.begin() ? "" : ",") << *it;
+  ss << "\n\n";
 
   ss << "[Chest]\n";
   ss << "enabled=" << (cfg.chest.enabled ? "true" : "false") << "\n";

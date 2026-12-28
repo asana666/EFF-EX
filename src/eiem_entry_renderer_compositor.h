@@ -249,6 +249,9 @@ inline std::unordered_map<void*, RendererRecord> records;
 // surface rule or animation. Unity can restore it without a setter callback.
 inline std::unordered_set<void*> pendingMaterialRestores;
 inline std::map<PooledCloneKey, std::shared_ptr<PooledCloneEntry>> pooledClones;
+// EFF-EX: bumped whenever a clone with a swapped shader is made (e.g. body water streaks), so
+// RuntimeMaterialOverrides can put its overlays on the new material right away. Main thread only.
+inline uint64_t shaderCloneRevision = 0;
 inline std::vector<void*> perDrawKeys;
 inline std::unordered_map<void*, size_t> perDrawKeyIndex;
 inline Ref scratchProbeBlock;
@@ -1102,6 +1105,7 @@ inline std::shared_ptr<PooledCloneEntry> AcquirePooledClone(const PooledCloneKey
   if (UnityApi::Alive(effShaderPtr)) entry->shader = Ref::Make(effShaderPtr, true);
   entry->refCount = 1;
   guard.committed = true;
+  if (UnityApi::Alive(effShaderPtr)) ++shaderCloneRevision;
   pooledClones.emplace(key, entry);
   return entry;
 }
@@ -1415,6 +1419,7 @@ inline void FlushRecord(RendererRecord& rec) {
           }
           void* shArgs[] = {effShaderPtr};
           Call(UnityApi::matShaderSet, clonedMat, shArgs);
+          ++shaderCloneRevision;
           if (origQueue >= 0 && UnityApi::matRenderQueueSet) {
             try {
               const int afterQueue = UnityApi::matRenderQueueGet ? Scalar<int>(UnityApi::matRenderQueueGet, clonedMat) : -1;

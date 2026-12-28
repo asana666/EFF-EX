@@ -97,6 +97,12 @@ inline const char* KnownOperatorName(std::string_view id,bool english) noexcept 
   }
   return nullptr;
 }
+// EFF-EX: operators whose in-game files describe them as a child or teenager (Rossi, Kay, Mimino, Lifeng).
+// The adult-only studio features (body overlays, glow tattoo, chest/glute physics) never apply to them.
+inline bool IsMinorOperator(std::string_view id) noexcept {
+  const auto code=ShortCharacterCode(id);
+  return code=="wulfa"||code=="sweetpie"||code=="mimino"||code=="lifeng";
+}
 inline const char* WeaponTypeLabel(std::string_view wpnId,bool english) noexcept {
   if(!IsWeaponId(wpnId))return nullptr;
   const auto rest=wpnId.substr(4);

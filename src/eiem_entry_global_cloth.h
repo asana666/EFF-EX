@@ -106,6 +106,7 @@ struct Binding {
   int waitStartFrame=-1;
   unsigned failCount=0;
   int retryAfterFrame=-1;
+  bool studioBounce=false; // EFF-EX: glute rig of a character picked in the Physics Studio
   GluteBounceState bounce;
 };
 std::map<void*,Root> roots;
@@ -1588,7 +1589,37 @@ void Reconcile(bool lifecycleChanged,bool overlayChanged=false) {
     if(live.count(it->first))++it;else it=roots.erase(it);
 }
 
+// EFF-EX: the Physics Studio only drives the characters picked there.
+const EiemPhysicsStudio::Config& StudioPhysicsConfig() {
+  static uint64_t cachedRev=~uint64_t(0);
+  static EiemPhysicsStudio::Config cached{};
+  const uint64_t rev=RuntimeControls::panel.physicsStudio.revision.load(std::memory_order_acquire);
+  if(rev!=cachedRev){cachedRev=rev;cached=RuntimeControls::panel.physicsStudio.ReadConfig();}
+  return cached;
+}
+
+std::string StudioCharacter(void* root,void* object) noexcept {
+  try {
+    if(const auto found=roots.find(root);found!=roots.end())
+      if(auto code=EiemGlobalMaterials::ExtractCharacterCode(found->second.source.path);!code.empty())return code;
+    if(RuntimeShapes::api.name)for(void* go:{root,object})
+      if(Alive(go))
+        if(auto code=EiemGlobalMaterials::ExtractCharacterCode(String(Call(RuntimeShapes::api.name,go)));!code.empty())
+          return code;
+  }catch(...){}
+  return {};
+}
+
+bool IsGluteBounceBinding(const Binding& binding) noexcept;
+
 void SyncTeamsFromMatched(bool enabled) {
+  const auto& studio=StudioPhysicsConfig();
+  std::map<void*,bool> studioAllowed; // Animator object -> picked in the Physics Studio
+  const auto studioAllows=[&](const Ref& root,const Ref& object){
+    const auto [it,inserted]=studioAllowed.try_emplace(object.Get(),false);
+    if(inserted&&studio.Active())it->second=studio.Allows(StudioCharacter(root.Get(),object.Get()));
+    return it->second;
+  };
   struct DesiredTeam {
     std::vector<Target> targets;
     std::vector<void*> boneKeys;
@@ -1606,7 +1637,9 @@ void SyncTeamsFromMatched(bool enabled) {
       for(auto index:target.profiles){
         if(index>=profiles.size())continue;
         const auto& candidate=profiles[index];
-        if(candidate.rule&&(!winner||candidate.order<winner->order))winner=&candidate;
+        if(!candidate.rule||(winner&&candidate.order>=winner->order))continue;
+        if(candidate.package=="__EFF_EX_BuiltIn_Physics"&&!studioAllows(target.root,target.object))continue;
+        winner=&candidate;
       }
       if(!winner||!winner->rule)continue;
       const TeamKey tkey{target.animator.Get(),winner->package,winner->rule->id,target.preview,bool(target.companionSkins)};
@@ -1837,6 +1870,9 @@ void SyncTeamsFromMatched(bool enabled) {
     UnityApi::MarkEngagedObject(b.object.Get());
     bindings.emplace(tkey,std::move(b));
   }
+  for(auto& [tkey,binding]:bindings)
+    binding.studioBounce=binding.activeProfile&&!binding.preview&&
+        studioAllows(binding.root,binding.object)&&IsGluteBounceBinding(binding);
   RebuildBoneIndex();
 }
 
@@ -1970,7 +2006,7 @@ bool PreservesProjectedTwist(void* bone,void* animator,void* component) {
          binding.animator.Get()==animator&&binding.component.Get()==component;
 }
 
-inline bool IsGluteBounceBinding(const Binding& binding) noexcept {
+bool IsGluteBounceBinding(const Binding& binding) noexcept {
   if(!binding.activeProfile||!binding.activeProfile->rule)return false;
   std::string rid=binding.activeProfile->rule->id;
   for(char& c:rid)if(c>='A'&&c<='Z')c=char(c+32);
@@ -1994,9 +2030,17 @@ void ApplyGluteBounce() noexcept {
     if(frame<0||!RuntimeShapes::enabled||!RuntimeGameBones::OnMainThread()||
        !active.load(std::memory_order_relaxed)||
        RuntimeControls::panel.modsHidden||RuntimeControls::panel.stopping)return;
+    const auto& physCfg=StudioPhysicsConfig();
+    const auto& cfg=physCfg.bounce;
+    if(!physCfg.Active()||!physCfg.glute.enabled||!cfg.enabled){
+      for(auto& [k,b]:bindings)if(b.bounce.lastFrame>=0)b.bounce.Reset();
+      return;
+    }
+    // Finishing the cloth job early costs time, so only do it when a picked character still needs this frame's step.
     bool anyGlute=false;
     for(const auto& [k,b]:bindings){
-      if(b.activeProfile&&b.ready&&!b.destroying&&!b.failed&&!b.preview&&b.blend>0.f&&IsGluteBounceBinding(b)){
+      if(b.studioBounce&&b.activeProfile&&b.ready&&!b.destroying&&!b.failed&&!b.preview&&b.blend>0.f&&
+         b.bounce.lastFrame!=frame&&Alive(b.host.Get())&&RuntimeShapes::ActiveInHierarchy(b.host.Get())){
         anyGlute=true;break;
       }
     }
@@ -2011,19 +2055,6 @@ void ApplyGluteBounce() noexcept {
     else if(RuntimeShapes::api.elapsed)dt=Scalar<float>(RuntimeShapes::api.elapsed);
     if(!std::isfinite(dt)||dt<=0.f)dt=0.01666667f;
     dt=std::min(0.05f,dt);
-
-    static uint64_t cachedBounceRev=~uint64_t(0);
-    static EiemPhysicsStudio::Config cachedPhysCfg{};
-    const uint64_t curRev=RuntimeControls::panel.physicsStudio.revision.load(std::memory_order_acquire);
-    if(curRev!=cachedBounceRev){
-      cachedBounceRev=curRev;
-      cachedPhysCfg=RuntimeControls::panel.physicsStudio.ReadConfig();
-    }
-    const auto& cfg=cachedPhysCfg.bounce;
-    if(!cachedPhysCfg.masterEnabled||!cachedPhysCfg.glute.enabled||!cfg.enabled){
-      for(auto& [k,b]:bindings)b.bounce.Reset();
-      return;
-    }
 
     constexpr float kPi=3.14159265f;
     constexpr float kTwoPi=6.28318530f;
@@ -2043,8 +2074,7 @@ void ApplyGluteBounce() noexcept {
       void* obj=b.object.Get();
       void* host=b.host.Get();
       if(!b.activeProfile||!b.ready||b.destroying||b.failed||b.preview||b.blend<=0.f||
-         !Alive(anim)||!Alive(obj)||!Alive(host)||!RuntimeShapes::ActiveInHierarchy(host)||
-         !IsGluteBounceBinding(b)){
+         !b.studioBounce||!Alive(anim)||!Alive(obj)||!Alive(host)||!RuntimeShapes::ActiveInHierarchy(host)){
         b.bounce.Reset();
         continue;
       }

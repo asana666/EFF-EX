@@ -31,6 +31,7 @@ struct TrackedMaterial {
   std::string shaderName;
   std::string character;
   std::map<int,SavedProp> saved;
+  std::string overlayShader; // shader of the material this one was cloned from, when the clone swapped it
 };
 struct Root {
   Ref object;
@@ -67,6 +68,12 @@ std::string StripInstanceSuffix(std::string name){
 
 bool MatchesShader(const std::string& pattern,const std::string& shaderName){
   return EiemGlobalMaterials::ShaderMatchesPattern(pattern,shaderName);
+}
+
+// Studio overlays: composited textures (milk, graffiti, tattoo ink, face, hair) and the glow tattoo set.
+// They belong to the character's own material, so they also follow a clone whose shader a renderer rule swapped.
+bool IsOverlayRule(const Rule& rule){
+  return rule.excludeFace||(rule.kind==Rule::Texture&&rule.texturePath.rfind("procedural:",0)==0);
 }
 
 std::array<float,4> ApplyHsvShift(std::array<float,4> c,const std::array<float,4>& params){
@@ -2466,7 +2473,7 @@ void Frame() noexcept {
       }
       const double tSec=double(now)*0.001;
       for(auto& [matPtr,entry]:tracked){
-        if(entry.shaderName!="HGRP/CharacterNPR_Skin")continue;
+        if(entry.shaderName!="HGRP/CharacterNPR_Skin"&&entry.overlayShader!="HGRP/CharacterNPR_Skin")continue;
         if(!entry.saved.count(emColId)||!entry.saved.count(emBriId))continue;
         void* mat=entry.material.Get();
         if(mat!=matPtr||!RuntimeShapes::Alive(mat))continue;
@@ -2523,6 +2530,12 @@ void Frame() noexcept {
     }catch(...){}
     return true;
   };
+  // Rain streaks render through a clone of the skin material with another shader: refresh as soon as one is made.
+  static uint64_t seenShaderClones=0;
+  if(seenShaderClones!=RendererCompositor::shaderCloneRevision){
+    seenShaderClones=RendererCompositor::shaderCloneRevision;
+    dirty=true;nextDirtyScan=std::min(nextDirtyScan,now+50);
+  }
   static ULONGLONG nextVisPollAt=0;
   static uint64_t lastVisHash=0;
   if(!roots.empty()&&!materialOverrides.empty()&&now>=nextVisPollAt){
@@ -2640,6 +2653,7 @@ void Frame() noexcept {
     // Collect unique live Material* instances from all matching renderers
     struct MatVisit {
       std::string shaderName;
+      std::string overlayShader;
       std::string character;
       bool isCharacter=false;
       bool isUiModel=false;
@@ -2680,8 +2694,7 @@ void Frame() noexcept {
         }
         auto matsArr=Ref::Make(Call(api.materials,rObj),false);
         if(!matsArr.Get())continue;
-        for(auto mat:R::ReferenceArray(matsArr.Get())){
-          if(!RuntimeShapes::Alive(mat))continue;
+        const auto visitMaterial=[&](void* mat)->MatVisit& {
           auto [it,inserted]=uniqueMats.try_emplace(mat);
           if(inserted){
             auto shader=Ref::Make(Call(R::api.shader,mat),false);
@@ -2702,6 +2715,17 @@ void Frame() noexcept {
           if(!meshName.empty())it->second.meshes.insert(meshName);
           if(!sourceMeshName.empty())it->second.meshes.insert(sourceMeshName);
           if(!owner.paths.empty())it->second.paths.insert(owner.paths.begin(),owner.paths.end());
+          return it->second;
+        };
+        for(auto mat:R::ReferenceArray(matsArr.Get())){
+          if(!RuntimeShapes::Alive(mat))continue;
+          // While a compositor clone is shown, keep the material behind it up to date as well: it is what
+          // the next clone copies and what comes back afterwards. Otherwise its overlays would be restored.
+          void* base=RendererCompositor::UnwrappedBaseMaterial(rObj,mat);
+          std::string baseShader;
+          if(base!=mat&&RuntimeShapes::Alive(base))baseShader=visitMaterial(base).shaderName;
+          auto& visit=visitMaterial(mat);
+          if(!baseShader.empty()&&baseShader!=visit.shaderName)visit.overlayShader=std::move(baseShader);
         }
       }
     }
@@ -2770,6 +2794,8 @@ void Frame() noexcept {
       if(visit.shaderName.empty()||!RuntimeShapes::Alive(matPtr))continue;
       const bool shaderIsChar=visit.shaderName.rfind("HGRP/Character",0)==0||visit.shaderName.find("Character")!=std::string::npos;
 
+      const bool minorCharacter=EiemCharacterMods::IsMinorOperator(visit.character);
+
       std::string rawMatName;
       try{rawMatName=String(Call(RuntimeShapes::api.name,matPtr));}catch(...){}
       const std::string matNameLow=EiemGlobalMaterials::LowerAscii(rawMatName);
@@ -2795,7 +2821,10 @@ void Frame() noexcept {
       std::map<int,PropGroup> byPropRaw;
       for(size_t ri=0;ri<appliedRules.size();++ri){
         const auto& rule=appliedRules[ri];
-        if(!MatchesShader(rule.shader,visit.shaderName))continue;
+        const bool overlay=IsOverlayRule(rule);
+        if(overlay&&minorCharacter)continue;
+        if(!MatchesShader(rule.shader,visit.shaderName)&&
+           !(overlay&&!visit.overlayShader.empty()&&MatchesShader(rule.shader,visit.overlayShader)))continue;
         if(!rule.character.empty()&&rule.character!=visit.character)continue;
         if(rule.characterOnly&&!visit.isCharacter&&!shaderIsChar)continue;
         if(!rule.mesh.empty()&&!visit.meshes.count(rule.mesh))continue;
@@ -2840,6 +2869,7 @@ void Frame() noexcept {
       }else if(!visit.character.empty()&&entry.character.empty()){
         entry.character=visit.character;
       }
+      entry.overlayShader=visit.overlayShader;
       const std::string baseMatName=StripInstanceSuffix(rawMatName);
       ++appliedMaterials;
 
@@ -3003,8 +3033,9 @@ void Frame() noexcept {
                       if(api.keywordEnabled){
                         try{auto kw=Ref::Make(il2cpp_string_new("_EMISSION"),false);void* ka[]={kw.Get()};emKw=Scalar<unsigned char>(api.keywordEnabled,matPtr,ka)?1:0;}catch(...){}
                       }
-                      Log("[TATTOO-APPLY-GLOW] ch=%s mat=%s ptr=%p tex=%p emKw=%d",
-                          visit.character.c_str(),baseMatName.c_str(),matPtr,lease->source.Get(),emKw);
+                      Log("[TATTOO-APPLY-GLOW] ch=%s mat=%s ptr=%p tex=%p emKw=%d clone=%d",
+                          visit.character.c_str(),baseMatName.c_str(),matPtr,lease->source.Get(),emKw,
+                          int(!visit.overlayShader.empty()));
                     }
                   }
                 }

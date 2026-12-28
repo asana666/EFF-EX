@@ -1487,7 +1487,7 @@ script_version=3
 [ParameterEnabled]
 variable=$motion_enabled
 type=bool
-default=true
+default=false
 persist=false
 public=false
 
@@ -1582,7 +1582,7 @@ public=false
 [ParameterGluteEnabled]
 variable=$glute_enabled
 type=bool
-default=true
+default=false
 persist=false
 public=false
 
@@ -2322,7 +2322,7 @@ void SyncBuiltInStudioVars(bool force) noexcept {
       if(auto it=variables.find(kBuiltInPhysicsPkgId);it!=variables.end()){
         if(force||!hasLastPhys||!cfg.ClothParamsEqual(lastPhys)){
           auto& v=it->second;
-          v["$motion_enabled"]=(cfg.masterEnabled&&cfg.chest.enabled)?1.0:0.0;
+          v["$motion_enabled"]=(cfg.Active()&&cfg.chest.enabled)?1.0:0.0;
           v["$cloth_blend"]=double(cfg.chest.blend);
           v["$cloth_world_inertia"]=double(cfg.chest.worldInertia);
           v["$cloth_preview_world_inertia"]=double(cfg.chest.previewWorldInertia);
@@ -2335,7 +2335,7 @@ void SyncBuiltInStudioVars(bool force) noexcept {
           v["$cloth_preview_max_distance"]=double(cfg.chest.previewMaxDistance);
           v["$cloth_gravity"]=double(cfg.chest.gravity);
 
-          v["$glute_enabled"]=(cfg.masterEnabled&&cfg.glute.enabled)?1.0:0.0;
+          v["$glute_enabled"]=(cfg.Active()&&cfg.glute.enabled)?1.0:0.0;
           v["$glute_blend"]=double(cfg.glute.blend);
           v["$glute_gravity"]=double(cfg.glute.gravity);
           v["$glute_world_inertia"]=double(cfg.glute.worldInertia);
@@ -2354,6 +2354,12 @@ void SyncBuiltInStudioVars(bool force) noexcept {
             ++globalClothRevision;
           }else{
             Changed(kBuiltInPhysicsPkgId);
+          }
+          if(!hasLastPhys||cfg.masterEnabled!=lastPhys.masterEnabled||cfg.characters!=lastPhys.characters){
+            std::string ids;
+            for(const auto& id:cfg.characters)ids+=(ids.empty()?"":",")+id;
+            Log("[PHYSICS-STUDIO] master=%d chest=%d glute=%d bounce=%d characters=[%s]",int(cfg.masterEnabled),
+                int(cfg.chest.enabled),int(cfg.glute.enabled),int(cfg.bounce.enabled),ids.c_str());
           }
           lastPhys=cfg;
           hasLastPhys=true;

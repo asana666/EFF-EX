@@ -262,7 +262,7 @@ struct WeatherConfig {
   float rainIntensity = 1.0f;     // [0, 1] $rain_intensity
   float wetnessIntensity = 0.80f; // [0, 1] $wetness_intensity
   float snowIntensity = 0.0f;     // [0, 1] $snow_intensity
-  bool bodyWaterStreaks = true;   // $body_water_streaks
+  bool bodyWaterStreaks = false;  // $body_water_streaks (requires weatherOverride && rainIntensity > 0)
   int bodyStreakLevel = 1;        // 0=natural, 1=clear(default), 2=strong ($body_streak_level)
   bool includeEnemies = false;    // $include_enemies
   bool dissolveEnabled = true;    // $dissolve_enabled
@@ -1060,6 +1060,9 @@ inline Config LoadConfigFile(const std::filesystem::path& path) {
     } else if (curProf) {
       ParseProfileField(*curProf, sub, curCustom, key, val);
     }
+  }
+  if (!cfg.weather.weatherOverride || cfg.weather.rainIntensity <= 1e-4f) {
+    cfg.weather.bodyWaterStreaks = false;
   }
   return cfg;
 }

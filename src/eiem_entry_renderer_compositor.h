@@ -188,6 +188,7 @@ struct AppliedHardwareState {
   bool pooledBakedLayer1Props = false;
   PooledCloneKey pooledKey{};
   std::shared_ptr<PooledCloneEntry> pooledEntry;
+  Ref gameReplSwappedMat;            // Weak Ref to game *_VFXInstance clone patched with Layer 1 shader/props
   Ref appliedShader;                 // Weak Ref to currently set shader on clonedMaterial
   std::string appliedShaderName;
   EiemRender::KeywordList appliedKeywords;
@@ -233,8 +234,10 @@ struct GameMatCtrlApi {
   void* infoRendererField = nullptr;              // RendererInfo.m_renderer
   void* infoSourceMatsField = nullptr;            // RendererInfo.sourceMaterials
   void* infoSourceMatsPersistentField = nullptr;  // RendererInfo.sourceMaterialsWithPersistent
+  void* infoSubMeshCountField = nullptr;          // RendererInfo.subMeshCount (Int32)
   void* infoMaterialReplacingField = nullptr;     // RendererInfo.materialReplacing
   void* infoReplacingMatsField = nullptr;         // RendererInfo.replacingMaterials
+  void* infoCustomPerDraw0Field = nullptr;        // RendererInfo.customPerDrawData0 (Vector4)
   void* listItemsField = nullptr;                 // List<T>._items (cached per container class on demand)
   void* listSizeField = nullptr;                  // List<T>._size
   std::string vfxMaterialPostfix = "_VFXInstance";
@@ -268,6 +271,9 @@ using SlotSetterFn    = void (*)(void*, void*, int);
 using GlobalSetterFn  = void (*)(void*, void*);
 using PerDrawReadFn   = void (*)(void*, int, PerDraw*);
 using PerDrawWriteFn  = void (*)(void*, int, const PerDraw*);
+struct Vec4ByVal { uint32_t v[4]; };
+static_assert(sizeof(Vec4ByVal) == 16 && alignof(Vec4ByVal) == 4);
+using TrySetCharPerDrawFn = uint8_t(__fastcall*)(void*, Vec4ByVal, void*);
 
 inline EnabledSetterFn originalSetEnabled = nullptr;
 inline EnabledGetterFn originalGetEnabled = nullptr;
@@ -279,6 +285,7 @@ inline GlobalSetterFn  originalSetGlobal = nullptr;
 inline SlotSetterFn    originalGetSlot = nullptr;
 inline PerDrawReadFn   readPerDraw = nullptr;
 inline PerDrawWriteFn  originalSetPerDraw = nullptr;
+inline TrySetCharPerDrawFn originalTrySetCharPerDraw = nullptr;
 
 inline bool visibilityHooksEnabled = false;
 inline bool blockHooksEnabled = false;
@@ -659,6 +666,20 @@ inline void* ResolveGameRendererInfo(void* r) noexcept {
   return info;
 }
 
+inline void SyncGameRendererInfoPerDraw0(void* r, uint32_t word) noexcept {
+  if (!r || !gameMatCtrl.bound || !gameMatCtrl.infoCustomPerDraw0Field) return;
+  void* info = ResolveGameRendererInfo(r);
+  if (!info) return;
+  try {
+    Vec4ByVal v{};
+    il2cpp_field_get_value(info, gameMatCtrl.infoCustomPerDraw0Field, &v);
+    if (v.v[perDrawComponent] != word) {
+      v.v[perDrawComponent] = word;
+      il2cpp_field_set_value(info, gameMatCtrl.infoCustomPerDraw0Field, &v);
+    }
+  } catch (...) {}
+}
+
 inline void SyncGameRendererInfoSourceSlot0(void* r, void* baseMat) noexcept {
   if (!r || !UnityApi::Alive(baseMat) || !gameMatCtrl.bound) return;
   void* info = ResolveGameRendererInfo(r);
@@ -696,6 +717,35 @@ inline void ReconcileSwitchSource(void* r, const RendererRecord& rec) noexcept {
       if (s0 && !UnityApi::Alive(s0)) SyncGameRendererInfoSourceSlot0(r, nativeMat);
     } catch (...) {}
   }
+}
+
+inline size_t GetAuthorMaterialCount(void* r) noexcept {
+  if (!r || !gameMatCtrl.bound) return 0;
+  void* info = ResolveGameRendererInfo(r);
+  if (!info) return 0;
+  try {
+    if (gameMatCtrl.infoSubMeshCountField) {
+      int sub = 0;
+      il2cpp_field_get_value(info, gameMatCtrl.infoSubMeshCountField, &sub);
+      if (sub > 0) return size_t(sub);
+    }
+    if (gameMatCtrl.infoSourceMatsField) {
+      void* srcMats = nullptr;
+      il2cpp_field_get_value(info, gameMatCtrl.infoSourceMatsField, &srcMats);
+      if (srcMats) {
+        void* items = nullptr;
+        int sz = 0;
+        bool isList = false;
+        if (ReadListBackingArray(srcMats, items, sz, &isList)) {
+          if (sz > 0) return size_t(sz);
+        } else if (!isList) {
+          size_t len = 0;
+          if (ArrayLength(srcMats, &len) && len > 0) return len;
+        }
+      }
+    }
+  } catch (...) {}
+  return 0;
 }
 
 inline bool IsGameReplacingMaterial(void* r, void* cur) noexcept {
@@ -1231,11 +1281,60 @@ inline void FlushRecord(RendererRecord& rec) {
                                 : (UnityApi::Alive(baseMatPtr) ? baseMatPtr : rec.native.slot0Material.Get());
         if (intent.preserveCurrentSlot0) {
           // Game MeshMaterialController holds a private same-shader clone (e.g. *_VFXInstance
-          // during dash dissolve). Keep it in slot 0 so game VFX animates natively, and write
-          // Layer 2 authored props directly onto that clone (never onto shared source assets).
-          if (intent.writeDirectToCurrentSlot0 && UnityApi::Alive(curSlot0) &&
+          // during operator switch-in / dash dissolve). Keep it in slot 0 so game VFX animates
+          // natively, and apply Layer 1 (e.g. RuleBodyRainFlow body water streaks) + Layer 2
+          // authored props directly onto that disposable clone (never onto shared source assets).
+          const bool safePrivateVfxClone =
+              UnityApi::Alive(curSlot0) &&
               curSlot0 != oldClonePtr && curSlot0 != baseMatPtr &&
-              curSlot0 != switchMat && curSlot0 != rec.layer0.originalMaterial.Get()) {
+              curSlot0 != switchMat && curSlot0 != rec.layer0.originalMaterial.Get();
+          if (safePrivateVfxClone && rec.layer1.active && rec.layer1.HasCloneNeed() &&
+              rec.hw.gameReplSwappedMat.Get() != curSlot0) {
+            if (UnityApi::Alive(layer1Sh) && UnityApi::matShaderSet) {
+              void* curSh = UnityApi::matShaderGet ? Call(UnityApi::matShaderGet, curSlot0) : nullptr;
+              if (curSh != layer1Sh) {
+                int origQueue = -1;
+                if (UnityApi::matRenderQueueGet) {
+                  try { origQueue = Scalar<int>(UnityApi::matRenderQueueGet, curSlot0); } catch (...) {}
+                }
+                void* shArgs[] = {layer1Sh};
+                Call(UnityApi::matShaderSet, curSlot0, shArgs);
+                ++shaderCloneRevision;
+                if (origQueue >= 0 && UnityApi::matRenderQueueSet) {
+                  try {
+                    const int afterQueue = UnityApi::matRenderQueueGet ? Scalar<int>(UnityApi::matRenderQueueGet, curSlot0) : -1;
+                    if (afterQueue != origQueue) {
+                      int q = origQueue;
+                      void* qArgs[] = {&q};
+                      Call(UnityApi::matRenderQueueSet, curSlot0, qArgs);
+                    }
+                  } catch (...) {}
+                }
+              }
+            }
+            if (UnityApi::matEnableKeyword && UnityApi::matDisableKeyword) {
+              for (const auto& [kw, en] : rec.layer1.keywords) {
+                if (void* s = UnityApi::InternString(kw)) {
+                  void* kArgs[] = {s};
+                  Call(en ? UnityApi::matEnableKeyword : UnityApi::matDisableKeyword, curSlot0, kArgs);
+                }
+              }
+            }
+            if (!rec.layer1.dynamicProps) {
+              if (!rec.layer1.floats.empty() && (UnityApi::matSetFloatIcall || UnityApi::matSetFloat)) {
+                for (const auto& [id, val] : rec.layer1.floats) {
+                  UnityApi::SetMatFloat(curSlot0, id, val);
+                }
+              }
+              if (!rec.layer1.vecs.empty()) {
+                for (const auto& [id, ov] : rec.layer1.vecs) {
+                  WriteVecOverrideToMaterial(curSlot0, baseMatPtr ? baseMatPtr : curSlot0, id, ov);
+                }
+              }
+            }
+            rec.hw.gameReplSwappedMat = Ref::Make(curSlot0, true);
+          }
+          if (intent.writeDirectToCurrentSlot0 && safePrivateVfxClone) {
             EiemRender::PropOverrideTier tAnim;
             tAnim.floats = rec.layer2.animFloats;
             tAnim.vecs = rec.layer2.animVecs;
@@ -1255,6 +1354,7 @@ inline void FlushRecord(RendererRecord& rec) {
             rec.hw.baseMaterial = (baseMatPtr == switchMat) ? rec.layer0.switchMaterial : rec.native.slot0Material;
           }
         } else if (UnityApi::Alive(baseMatPtr) && !rec.native.externalMaterialOverride) {
+          rec.hw.gameReplSwappedMat = {};
           if (curSlot0 != baseMatPtr) {
             AssignSlot0MaterialRaw(r, baseMatPtr);
             rec.dirty |= EiemRender::DirtyPropertyBlock;
@@ -1263,6 +1363,8 @@ inline void FlushRecord(RendererRecord& rec) {
           if (oldBase != baseMatPtr) {
             RuntimeCharacterSurface::OnBaseMaterialChanged(r, baseMatPtr);
           }
+        } else {
+          rec.hw.gameReplSwappedMat = {};
         }
         if (hadClone) {
           // Scrub oldClonePtr out of ALL material slots (including slot 1+ on multi-material meshes
@@ -1292,6 +1394,7 @@ inline void FlushRecord(RendererRecord& rec) {
         }
         if (!switchMat && !intent.preserveCurrentSlot0) rec.hw.baseMaterial = {};
       } else if (UnityApi::Alive(baseMatPtr) && UnityApi::objectInstantiate && !intent.materialDirectPropsNeeded) {
+        rec.hw.gameReplSwappedMat = {};
         // Pure Layer 1 (shader swap + keywords + optional static Layer 1 float/vec props baked directly
         // into the shared pooled Material clone): zero per-renderer MPB -> SRP Batcher stays 100% active
         // and all instances of the same character share ONE pooled Material!
@@ -1359,6 +1462,7 @@ inline void FlushRecord(RendererRecord& rec) {
           rec.dirty |= EiemRender::DirtyPropertyBlock;
         }
       } else if (UnityApi::Alive(baseMatPtr) && UnityApi::objectInstantiate) {
+        rec.hw.gameReplSwappedMat = {};
         const bool baseChanged = rec.hw.usingPooledClone ||
                                  (rec.hw.baseMaterial.Get() != baseMatPtr) ||
                                  !UnityApi::Alive(rec.hw.clonedMaterial.Get());
@@ -1641,6 +1745,7 @@ inline void FlushRecord(RendererRecord& rec) {
           latest[perDrawComponent] = res.targetWord;
           WriteScope ws(WritePerDraw);
           originalSetPerDraw(r, perDrawSlot, &latest);
+          if (desired.mask == 0) SyncGameRendererInfoPerDraw0(r, res.targetWord);
         }
         rec.hw.appliedPerDraw = desired;
         if (desired.mask == 0) rec.native.perDrawCaptured = false;
@@ -1739,6 +1844,7 @@ inline void SetSwitchMaterial(void* r, const Ref& originalMat, const Ref& switch
       (SameMaterialShader(curUnwrapped,
                           switchTargetAlive ? rec.layer0.switchShader.Get() : rec.native.slot0Shader.Get(),
                           switchTargetAlive ? switchMat.Get() : rec.native.slot0Material.Get()) ||
+       (rec.layer1.active && SameMaterialShader(curUnwrapped, rec.layer1.resolvedShader.Get(), nullptr)) ||
        (prevSwitch && SameMaterialShader(curUnwrapped, prevSwitchShader.Get(), prevSwitch)));
   const bool deadMaterialSlot = (curUnwrapped != nullptr && !UnityApi::Alive(curUnwrapped));
   if (!curUnwrapped) {
@@ -1825,7 +1931,8 @@ inline bool SyncExternalOverrideIfRestored(void* r) noexcept {
                              ? switchMat
                              : (rec->layer2.active ? l2Mat : nativeMat);
     const bool isGameRepl = cur != switchMat && IsGameReplacingMaterial(r, cur) &&
-                            SameMaterialShader(cur, activeRefSh, activeRefMat);
+                            (SameMaterialShader(cur, activeRefSh, activeRefMat) ||
+                             (rec->layer1.active && SameMaterialShader(cur, rec->layer1.resolvedShader.Get(), nullptr)));
     if (isGameRepl && rec->native.gameReplacingSlot0) return false;
     if (!isGameRepl && cachedFamilyRejected) return false;
 
@@ -2152,7 +2259,8 @@ inline void* UnwrappedBaseMaterial(void* r, void* current = nullptr) noexcept {
   }
   auto* rec = FindRecord(r);
   if (!rec) return cur;
-  if (cur && rec->hw.clonedMaterial.Get() == cur) {
+  if (cur && (rec->hw.clonedMaterial.Get() == cur ||
+              (rec->native.gameReplacingSlot0 && rec->hw.gameReplSwappedMat.Get() == cur))) {
     if (void* base = rec->hw.baseMaterial.Get(); UnityApi::Alive(base)) return base;
     if (void* nat = rec->native.slot0Material.Get(); UnityApi::Alive(nat)) return nat;
   }
@@ -2499,6 +2607,7 @@ inline void RetireRenderer(void* r, bool suspendOnly, bool keepRetiredVisIntent 
           latest[perDrawComponent] = res.targetWord;
           WriteScope ws(WritePerDraw);
           originalSetPerDraw(r, perDrawSlot, &latest);
+          SyncGameRendererInfoPerDraw0(r, res.targetWord);
         }
       }
       // 2. Restore slot-0 MPB
@@ -2816,22 +2925,6 @@ inline void HandleSetMaterialsImpl(void* r, CallOriginal&& callOriginal) {
     if (rec && UnityApi::Alive(r)) {
       void* cur = UnityApi::GetSharedMaterial(r);
       if (cur != rec->hw.clonedMaterial.Get()) {
-        if (void* oldCl = rec->hw.clonedMaterial.Get(); oldCl != nullptr) {
-          void* scrubMat = UnityApi::Alive(cur)
-                               ? cur
-                               : (UnityApi::Alive(rec->layer0.switchMaterial.Get())
-                                      ? rec->layer0.switchMaterial.Get()
-                                      : rec->native.slot0Material.Get());
-          if (UnityApi::Alive(scrubMat)) ScrubSharedMaterialsArray(r, oldCl, scrubMat);
-          ReleaseRecordClone(*rec, true);
-          rec->retiring = false;
-          rec->hw.baseMaterial = {};
-          rec->hw.appliedShader = {};
-          rec->hw.appliedShaderName.clear();
-          rec->hw.appliedKeywords.clear();
-          rec->hw.originalKeywords.clear();
-          rec->hw.cloneHasDirectPropWrites = false;
-        }
         // Self-heal if an unhooked game path restored a destroyed Material object pointer
         // (distinct from cur == nullptr, which is an intentional empty sharedMaterials=[] vanish).
         if (cur != nullptr && !UnityApi::Alive(cur) && !rec->helperInitDetached) {
@@ -2868,7 +2961,8 @@ inline void HandleSetMaterialsImpl(void* r, CallOriginal&& callOriginal) {
                                  : (rec->layer2.active ? rec->layer2.expectedSourceMaterial.Get() : rec->native.slot0Material.Get());
         const bool isGameRepl = UnityApi::Alive(cur) && !isSwitchExact &&
                                 IsGameReplacingMaterial(r, cur) &&
-                                SameMaterialShader(cur, activeRefSh, activeRefMat);
+                                (SameMaterialShader(cur, activeRefSh, activeRefMat) ||
+                                 (rec->layer1.active && SameMaterialShader(cur, rec->layer1.resolvedShader.Get(), nullptr)));
         bool extOverride = false;
         bool gameReplacing = false;
         // Yield immediately whenever the game swaps slot 0 to an incompatible combat/skill VFX
@@ -2886,6 +2980,31 @@ inline void HandleSetMaterialsImpl(void* r, CallOriginal&& callOriginal) {
             extOverride = true;
           } else if (hasNativeBase && !isNativeBase) {
             extOverride = true;
+          }
+        }
+        // EFF-EX: When Endfield's AddedMaterialController appends/removes a slot-1+ overlay
+        // material (e.g. 1s operator switch-in VFX) while keeping the exact same slot-0 base
+        // material, preserve our existing pooled clone instead of dropping/rebuilding it!
+        const bool preserveExistingPooledClone =
+            rec->hw.usingPooledClone && !extOverride && !gameReplacing &&
+            UnityApi::Alive(cur) && cur == rec->hw.baseMaterial.Get() &&
+            UnityApi::Alive(rec->hw.clonedMaterial.Get());
+        if (!preserveExistingPooledClone) {
+          if (void* oldCl = rec->hw.clonedMaterial.Get(); oldCl != nullptr) {
+            void* scrubMat = UnityApi::Alive(cur)
+                                 ? cur
+                                 : (UnityApi::Alive(rec->layer0.switchMaterial.Get())
+                                        ? rec->layer0.switchMaterial.Get()
+                                        : rec->native.slot0Material.Get());
+            if (UnityApi::Alive(scrubMat)) ScrubSharedMaterialsArray(r, oldCl, scrubMat);
+            ReleaseRecordClone(*rec, true);
+            rec->retiring = false;
+            rec->hw.baseMaterial = {};
+            rec->hw.appliedShader = {};
+            rec->hw.appliedShaderName.clear();
+            rec->hw.appliedKeywords.clear();
+            rec->hw.originalKeywords.clear();
+            rec->hw.cloneHasDirectPropWrites = false;
           }
         }
         const bool prevExt = rec->native.externalMaterialOverride;
@@ -3028,13 +3147,51 @@ inline void HookSetPerDraw(void* r, int index, const PerDraw* value) {
   }
   if (auto* rec = FindRecord(r); rec && rec->hw.appliedPerDraw.mask) {
     PerDraw next = *value;
-    rec->native.perDrawWord = next[perDrawComponent];
-    rec->native.perDrawCaptured = true;
-    next[perDrawComponent] = rec->hw.appliedPerDraw.Apply(next[perDrawComponent]);
+    const uint32_t inWord = next[perDrawComponent];
+    if (!rec->native.perDrawCaptured || inWord != rec->hw.appliedPerDraw.Apply(rec->native.perDrawWord)) {
+      rec->native.perDrawWord = inWord;
+      rec->native.perDrawCaptured = true;
+    }
+    const uint32_t outWord = rec->hw.appliedPerDraw.Apply(rec->native.perDrawWord);
+    next[perDrawComponent] = outWord;
     originalSetPerDraw(r, index, &next);
     return;
   }
   originalSetPerDraw(r, index, value);
+}
+
+// 8. EntityRenderHelperMaterialController+RendererInfo::TrySetCharacterPerDrawData(Vector4)
+// Endfield's CustomPerDrawDataController pushes RendererInfo.customPerDrawData0 via
+// Renderer.GetCustomPerDrawDataPtr() (bypassing SetCustomPerDrawData_Injected) during
+// operator switch-in / dissolve transitions, wiping rain/wetness back to 0 for ~1s.
+// Always restore RendererInfo.customPerDrawData0 back to the clean native word after the
+// GPU write so Endfield never echoes our overlaid bits back into rec->native.perDrawWord!
+inline uint8_t __fastcall HookTrySetCharPerDraw(void* info, Vec4ByVal value, void* methodInfo) {
+  if (info && gameMatCtrl.infoRendererField &&
+      activePerDrawCount.load(std::memory_order_relaxed) &&
+      !(internalWriteMask & WritePerDraw) &&
+      UnityApi::OnMainThreadFast()) {
+    void* r = nullptr;
+    il2cpp_field_get_value(info, gameMatCtrl.infoRendererField, &r);
+    if (auto* rec = FindRecord(r); rec && rec->hw.appliedPerDraw.mask) {
+      const uint32_t inWord = value.v[perDrawComponent];
+      if (!rec->native.perDrawCaptured || inWord != rec->hw.appliedPerDraw.Apply(rec->native.perDrawWord)) {
+        rec->native.perDrawWord = inWord;
+        rec->native.perDrawCaptured = true;
+      }
+      value.v[perDrawComponent] = rec->hw.appliedPerDraw.Apply(rec->native.perDrawWord);
+      const uint8_t ret = originalTrySetCharPerDraw(info, value, methodInfo);
+      if (gameMatCtrl.infoCustomPerDraw0Field) {
+        try {
+          Vec4ByVal clean = value;
+          clean.v[perDrawComponent] = rec->native.perDrawWord;
+          il2cpp_field_set_value(info, gameMatCtrl.infoCustomPerDraw0Field, &clean);
+        } catch (...) {}
+      }
+      return ret;
+    }
+  }
+  return originalTrySetCharPerDraw(info, value, methodInfo);
 }
 
 // ---- Installation (called once right after UnityApi::Bind) ----
@@ -3153,8 +3310,15 @@ void Install(void** assemblies, size_t count) noexcept {
         gameMatCtrl.infoRendererField = findField(infoCls, "m_renderer");
         gameMatCtrl.infoSourceMatsField = findField(infoCls, "sourceMaterials");
         gameMatCtrl.infoSourceMatsPersistentField = findField(infoCls, "sourceMaterialsWithPersistent");
+        gameMatCtrl.infoSubMeshCountField = findField(infoCls, "subMeshCount");
         gameMatCtrl.infoMaterialReplacingField = findField(infoCls, "materialReplacing");
         gameMatCtrl.infoReplacingMatsField = findField(infoCls, "replacingMaterials");
+        gameMatCtrl.infoCustomPerDraw0Field = findField(infoCls, "customPerDrawData0");
+        if (perDrawHooksEnabled && gameMatCtrl.infoRendererField) {
+          Entry::Install(infoCls, "TrySetCharacterPerDrawData", {"UnityEngine.Vector4"},
+                         "System.Boolean", false, (void*)HookTrySetCharPerDraw,
+                         (void**)&originalTrySetCharPerDraw);
+        }
       }
       if (meshCtrlCls && il2cpp_field_static_get_value) {
         if (auto pfxField = findField(meshCtrlCls, "VFX_MATERIAL_POSTFIX");
@@ -3175,11 +3339,11 @@ void Install(void** assemblies, size_t count) noexcept {
     Log("[RENDERER-COMPOSITOR-GAP] gameMatCtrl=%s", e.what());
   }
 
-  Log("[RENDERER-COMPOSITOR-READY] vis=%d block=%d mat=%d/%d perDraw=%d(slot=%d,comp=%d) gameMatCtrl=%d(vfxPostfix=%s)",
+  Log("[RENDERER-COMPOSITOR-READY] vis=%d block=%d mat=%d/%d perDraw=%d(slot=%d,comp=%d,trySet=%d) gameMatCtrl=%d(vfxPostfix=%s,pd0=%d)",
       int(visibilityHooksEnabled), int(blockHooksEnabled),
       int(originalSetMaterial != nullptr), int(originalSetMaterialArray != nullptr),
-      int(perDrawHooksEnabled), perDrawSlot, perDrawComponent,
-      int(gameMatCtrl.bound), gameMatCtrl.vfxMaterialPostfix.c_str());
+      int(perDrawHooksEnabled), perDrawSlot, perDrawComponent, int(originalTrySetCharPerDraw != nullptr),
+      int(gameMatCtrl.bound), gameMatCtrl.vfxMaterialPostfix.c_str(), int(gameMatCtrl.infoCustomPerDraw0Field != nullptr));
 }
 
 }  // namespace RendererCompositor

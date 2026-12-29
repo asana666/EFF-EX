@@ -3999,7 +3999,7 @@ class Window {
             u8"全局雨雪覆写 · 身体清晰水流（纯电介质水膜，自动排除 UI/剧情）· 换装消融",
             "Global rain/snow override · Body water streaks (pure dielectric, excludes UI/cutscenes) · Outfit dissolve"));
         if(ImGui::Button(Localized(u8"关闭覆写###wx-off","Disable Override###wx-off"))){
-          w.weatherOverride=false;topChanged=true;
+          w.weatherOverride=false;w.bodyWaterStreaks=false;topChanged=true;
         }
         ImGui::SameLine();
         if(ImGui::Button(Localized(u8"细雨微湿###wx-light","Light Rain###wx-light"))){
@@ -4014,23 +4014,36 @@ class Window {
         ImGui::SameLine();
         if(ImGui::Button(Localized(u8"大雪积雪###wx-snow","Heavy Snow###wx-snow"))){
           w.weatherOverride=true;w.rainIntensity=0.0f;w.wetnessIntensity=0.25f;w.snowIntensity=1.0f;
-          topChanged=true;
+          w.bodyWaterStreaks=false;topChanged=true;
         }
         ImGui::SameLine();
         if(ImGui::Button(Localized(u8"恢复默认###wx-reset","Reset###wx-reset"))){
           w=EiemGlobalMaterials::WeatherConfig{};topChanged=true;
         }
         ImGui::Separator();
-        if(ImGui::Checkbox(Localized(u8"强制覆盖角色雨雪###wx-en","Force Character Rain / Snow Override###wx-en"),&w.weatherOverride))topChanged=true;
+        if(ImGui::Checkbox(Localized(u8"强制覆盖角色雨雪###wx-en","Force Character Rain / Snow Override###wx-en"),&w.weatherOverride)){
+          if(!w.weatherOverride)w.bodyWaterStreaks=false;
+          topChanged=true;
+        }
         ImGui::BeginDisabled(!w.weatherOverride);
-        if(ImGui::SliderFloat(Localized(u8"流动水流强度（0=关闭）###wx-rain","Rain Stream Intensity (0=Off)###wx-rain"),&w.rainIntensity,0.f,1.f,"%.2f"))topChanged=true;
+        if(ImGui::SliderFloat(Localized(u8"流动水流强度（0=关闭）###wx-rain","Rain Stream Intensity (0=Off)###wx-rain"),&w.rainIntensity,0.f,1.f,"%.2f")){
+          if(w.rainIntensity<=1e-4f)w.bodyWaterStreaks=false;
+          topChanged=true;
+        }
         if(ImGui::SliderFloat(Localized(u8"湿润强度（0=关闭）###wx-wet","Wetness Intensity (0=Off)###wx-wet"),&w.wetnessIntensity,0.f,1.f,"%.2f"))topChanged=true;
         if(ImGui::SliderFloat(Localized(u8"积雪强度（0=关闭）###wx-snow-val","Snow Intensity (0=Off)###wx-snow-val"),&w.snowIntensity,0.f,1.f,"%.2f"))topChanged=true;
         ImGui::EndDisabled();
         ImGui::Separator();
+        const bool rainActive=w.weatherOverride&&w.rainIntensity>1e-4f;
+        if(!rainActive&&w.bodyWaterStreaks){
+          w.bodyWaterStreaks=false;
+          topChanged=true;
+        }
+        ImGui::BeginDisabled(!rainActive);
         if(ImGui::Checkbox(Localized(u8"身体清晰水流效果（仅大世界/舞台；UI保留原生水珠）###wx-streak-en",
                                      "Body Water Streaks (World/Stage only; UI keeps native drops)###wx-streak-en"),&w.bodyWaterStreaks))topChanged=true;
-        ImGui::BeginDisabled(!w.bodyWaterStreaks);
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!rainActive||!w.bodyWaterStreaks);
         const char* streakLevels[]={
           Localized(u8"自然（柔和，与原版高光一致）","Natural (soft, matches vanilla spec)"),
           Localized(u8"清晰（默认推荐）","Clear (recommended)"),

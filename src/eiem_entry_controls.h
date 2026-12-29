@@ -1805,7 +1805,7 @@ scope=global
 priority=10
 target=game.renderers
 where=target.shader == "HGRP/CharacterNPR_Skin" && !target.has_keyword("_SDFLIGHTMAP") && target.has_keyword("_SHADOW_LUT_TEX") && target.all_has_property("_DisableRainEffectOnMaterial") && target.source != "ui" && target.source != "timeline" && target.source != "performance" && target.layer != 13 && !(target.entity.code ~= "*uimodel*") && target.entity.type != "AbilityEntity" && target.entity.type != "Projectile" && ($include_enemies || target.entity.type != "Enemy")
-when=$body_water_streaks && !game.in_cutscene && (($weather_override && ($rain_intensity > 0 || $wetness_intensity > 0)) || game.weather.raining)
+when=$body_water_streaks && !game.in_cutscene && $weather_override && $rain_intensity > 0
 do=
     target.material.shader = "HGRP/CharacterNPR"
     target.material.keyword._DIFF_RAMP_ON = true
@@ -1838,7 +1838,7 @@ scope=global
 priority=10
 target=game.renderers
 where=target.shader == "HGRP/CharacterNPR_Skin" && !target.has_keyword("_SDFLIGHTMAP") && !target.has_keyword("_SHADOW_LUT_TEX") && target.all_has_property("_DisableRainEffectOnMaterial") && target.source != "ui" && target.source != "timeline" && target.source != "performance" && target.layer != 13 && !(target.entity.code ~= "*uimodel*") && target.entity.type != "AbilityEntity" && target.entity.type != "Projectile" && ($include_enemies || target.entity.type != "Enemy")
-when=$body_water_streaks && !game.in_cutscene && (($weather_override && ($rain_intensity > 0 || $wetness_intensity > 0)) || game.weather.raining)
+when=$body_water_streaks && !game.in_cutscene && $weather_override && $rain_intensity > 0
 do=
     target.material.shader = "HGRP/CharacterNPR"
     target.material.keyword._DIFF_RAMP_ON = true
@@ -2382,7 +2382,7 @@ void SyncBuiltInStudioVars(bool force) noexcept {
           v["$rain_intensity"]=double(std::clamp(w.rainIntensity,0.f,1.f));
           v["$wetness_intensity"]=double(std::clamp(w.wetnessIntensity,0.f,1.f));
           v["$snow_intensity"]=double(std::clamp(w.snowIntensity,0.f,1.f));
-          v["$body_water_streaks"]=w.bodyWaterStreaks?1.0:0.0;
+          v["$body_water_streaks"]=(w.weatherOverride&&w.rainIntensity>1e-4f&&w.bodyWaterStreaks)?1.0:0.0;
           v["$body_streak_level"]=double(std::clamp(w.bodyStreakLevel,0,2));
           v["$include_enemies"]=w.includeEnemies?1.0:0.0;
           v["$dissolve_enabled"]=w.dissolveEnabled?1.0:0.0;

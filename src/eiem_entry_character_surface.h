@@ -20,6 +20,7 @@ void* entityPtrIsEmpty = nullptr;
 void* entityPtrGetEntity = nullptr;
 void* entityObjectType = nullptr;
 bool hasEntityObjectType = false;
+void* meshGetSubMeshCount = nullptr;
 std::unordered_map<uint32_t, std::string> objectTypeNames;
 std::unordered_map<uint32_t, std::string> renderHelperTypeNames;
 uint32_t characterType = 0, mixedType = 0;
@@ -273,6 +274,26 @@ bool IsCharacterNprShaderName(std::string_view shaderName) noexcept {
   return EiemRendererQuery::WildcardMatch("HGRP/CharacterNPR*", shaderName);
 }
 
+size_t AuthorMaterialSlotCount(void* renderer, size_t actualCount) noexcept {
+  if (actualCount <= 1) return actualCount;
+  // Endfield's AddedMaterialController appends transient additive VFX overlay materials
+  // (e.g. 1s operator switch-in flash/dissolve) into sharedMaterials slots >= subMeshCount.
+  // Inspect only authored submesh slots so all_has_property("_DisableRainEffectOnMaterial")
+  // and !has_shader("*VFX*") stay true throughout operator switches.
+  if (meshGetSubMeshCount) {
+    try {
+      void* mesh = RuntimeShapes::SourceMesh(renderer);
+      if (UnityApi::Alive(mesh)) {
+        const int sub = UnityApi::Scalar<int>(meshGetSubMeshCount, mesh);
+        if (sub > 0 && size_t(sub) < actualCount) return size_t(sub);
+      }
+    } catch (...) {}
+  }
+  const size_t infoCount = RendererCompositor::GetAuthorMaterialCount(renderer);
+  if (infoCount > 0 && infoCount < actualCount) return infoCount;
+  return actualCount;
+}
+
 bool SupportsSurface(void* renderer) {
   if (!weatherProperty) {
     const int id = UnityApi::PropertyId("_DisableRainEffectOnMaterial");
@@ -281,8 +302,11 @@ bool SupportsSurface(void* renderer) {
   }
   auto materials = Ref::Make(FullResourceReload::Call(FullResourceReload::api.materials, renderer), false);
   if (!materials.Get()) return false;
+  auto arr = FullResourceReload::ReferenceArray(materials.Get());
+  const size_t slotCount = AuthorMaterialSlotCount(renderer, arr.size());
   bool anyValid = false;
-  for (auto material : FullResourceReload::ReferenceArray(materials.Get())) {
+  for (size_t i = 0; i < slotCount; ++i) {
+    auto material = arr[i];
     if (!UnityApi::Alive(material)) continue;
     material = RendererCompositor::UnwrappedBaseMaterial(renderer, material);
     if (!UnityApi::Alive(material)) continue;
@@ -647,8 +671,10 @@ void RefreshRendererMaterials(void* renderer, RendererMeta& meta) {
     auto materials = Ref::Make(FullResourceReload::Call(FullResourceReload::api.materials, renderer), false);
     if (!materials.Get()) return;
     auto arr = FullResourceReload::ReferenceArray(materials.Get());
-    meta.materialCount = int(arr.size());
-    for (auto mat : arr) {
+    const size_t slotCount = AuthorMaterialSlotCount(renderer, arr.size());
+    meta.materialCount = int(slotCount);
+    for (size_t i = 0; i < slotCount; ++i) {
+      auto mat = arr[i];
       if (!UnityApi::Alive(mat)) continue;
       std::string unwrappedSh = RendererCompositor::UnwrappedBaseShaderName(renderer, mat);
       void* baseMat = RendererCompositor::UnwrappedBaseMaterial(renderer, mat);
@@ -670,7 +696,10 @@ std::pair<bool, bool> QueryRendererHasProperty(void* renderer, RendererMeta& met
     try {
       auto materials = Ref::Make(FullResourceReload::Call(FullResourceReload::api.materials, renderer), false);
       if (materials.Get()) {
-        for (auto mat : FullResourceReload::ReferenceArray(materials.Get())) {
+        auto arr = FullResourceReload::ReferenceArray(materials.Get());
+        const size_t slotCount = AuthorMaterialSlotCount(renderer, arr.size());
+        for (size_t i = 0; i < slotCount; ++i) {
+          auto mat = arr[i];
           if (!UnityApi::Alive(mat)) continue;
           mat = RendererCompositor::UnwrappedBaseMaterial(renderer, mat);
           if (!UnityApi::Alive(mat)) continue;
@@ -2392,6 +2421,9 @@ void Install(void** assemblies, size_t count) noexcept {
     PopulateEnumNames(type, renderHelperTypeNames);
     helperType = FullResourceReload::Method(hlpCls, "GetRenderHelperType", {"System.Boolean"},
                                             "Beyond.Rendering.RenderHelperType", false);
+    if (auto meshCls = FindClass("UnityEngine", "Mesh", assemblies, count)) {
+      meshGetSubMeshCount = Exact(meshCls, "get_subMeshCount", {}, "System.Int32", false);
+    }
 
     // Optional Entity ObjectType binding — exposes exact entity type string to INI (`target.entity.type`)
     try {

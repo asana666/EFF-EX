@@ -2,7 +2,7 @@
 
 > **用途**：記錄 EFF-EX 每次同步上游與修正時做了什麼、目前狀態、還沒做完的事。之後接手時（不論人或 AI）先讀這份，不需要重新翻對話。
 > 每次有新動作就更新「目前狀態」和「待辦」，並在「時間軸」最上面加一筆。
-> 最後更新：2026-12-31 11:49（台北時間）
+> 最後更新：2026-12-31 12:00（台北時間）
 
 ## 作業規則（使用者指定）
 
@@ -13,7 +13,7 @@
 - 分工（2026-12-22 15:02 起）：Claude 沒有這個 repo 的推送權限，由 Claude 改好、過編譯檢查、寫進使用者資料夾並附上提交指令；使用者推送；使用者說推了之後，Claude 比對 GitHub 與檢查過的版本。
 - **提交時不要弄掉子模組連結**：`EFF-Mod-Manager`、`tools/Blender`、`tools/AnimeStudio` 三個資料夾必須存在（空的也可以），否則 `git add -A` 會把連結當成刪除（`671ac98` 就是這樣掉的）。
 
-## 目前狀態（2026-12-29）
+## 目前狀態（2026-12-31）
 
 | 項目 | 狀態 |
 | --- | --- |
@@ -22,12 +22,13 @@
 | 本機原始碼 | `C:\Users\asus\Desktop\EFF-EX\repo`（已通過 MSVC x64 完整建置與遊戲實測） |
 | 換行 | 使用者資料夾由 Windows git checkout，檔案是 **CRLF**。之後寫入檔案請維持 CRLF，避免整檔 diff |
 | 建置／實測 | v1.2（`fa14e68`）已於 2026-12-29 16:58 建置並部署至遊戲 `plugin\eff.dll`（12,601,344 bytes，`SHA256: B1A15E6CC3BDD863FE78367D2B6BD43D496045CA3236F852953845A7D6E20288`），切主控雨水／清晰水流零延遲、關閉覆寫即時還原與半透衣物下發光淫紋均已實測驗證 |
+| 迴歸測試 | `runtime_shape_bridge_smoke`（monolithic 路徑，發布腳本 `prepare_local_release.ps1` 會跑）已可編譯，五種模式全過，見時間軸 2026-12-31 11:55。發布腳本整份尚未重跑 |
 | 已知限制 | 3D 烘焙接縫（正反面交界、脖子、大腿內側）會斷字或拉出殘影，整理工作延後（見待辦）。身體貼圖解析度上限，見「已知問題」 |
 
 ## 待辦
 
 - [ ] **腿長浮空（issue 1）**：12-31 已修正並通過離線測試與建置，等遊戲內實測：腿長 0.85／1.25 各看站立、上下樓梯、斜坡、跑步、蹲下、角色詳情頁，並確認裙子布料正常、F11 可還原。
-- [ ] **`runtime_shape_bridge_smoke` 編譯失敗**：`f9f5d08` 就有的問題，見時間軸 12-31。
+- [x] **`runtime_shape_bridge_smoke` 編譯失敗**：`f9f5d08` 就有的問題，12-31 以 `7179900` 修好並併入 `main`。
 - [x] **臉部疊圖變慢／不出現**：14:30 修正，使用者 14:48 確認正常。
 - [ ] **2026-12-22 12:50 的 6 項修正**：第 3 項（李芷妍衝刺）、第 4 項（自動對齊保留手調值）使用者已確認正常；第 1 項造成上一條的問題；磁碟快取的檔案數量尚未回報。
 - [x] **併上游 v2.0.37**：2026-12-22 建置、實測並發布 v1.1。
@@ -61,6 +62,25 @@
 
 ## 時間軸（新的在上）
 
+### 2026-12-31 11:55 — 修復 monolithic 迴歸測試 `runtime_shape_bridge_smoke` 無法編譯
+
+`tools/diagnostics/build_runtime_shape_bridge_smoke.cmd` 在 `f9f5d08` 有 63 個編譯錯誤，發布腳本 `prepare_local_release.ps1` 會停在這一步。這就是 2026-12-22 09:00 檢查第 7 點提到的「monolithic 診斷建置有 60 個以上錯誤」。只調整宣告位置，**執行行為不變**；`build.bat` 的 8 個 TU 原本就不受影響。
+
+- **原因**：這個測試直接 include 整份 `eiem_resource_entry.cpp`（沒有 `EIEM_SPLIT_TU_BUILD`），不會 include `entry_*_api.h`，所以有兩處用到還沒宣告的東西。
+  1. `eiem_entry_runtime_shapes.h` 的 `ApplyOutputs` 用到 `FullResourceReload::api.componentGo`，但 `api` 在後面的 `eiem_entry_full_resource_reload.h` 才定義（6 個錯誤）。
+  2. `eiem_entry_accessory_autoalign.h`（39 個）與 `eiem_entry_global_attachments.h`（18 個）用到 `AccessoryRigBones`／`AccessoryAlignResult`，但只有 `entry_stage_api.h` 有定義。
+- **修正**
+  1. 新增 `FullResourceReload::ComponentGameObjectGetter()`，只回傳 `api.componentGo`，定義在 `api` 旁邊。宣告方式和 `PrimaryRendererPart`、`HelperReady` 相同：分割建置在 `entry_demand_api.h`，monolithic 在 `eiem_entry_runtime_shapes.h` 開頭。
+  2. 兩個結構原樣移到新檔 `src/eiem_accessory_align_types.h`，由 `entry_stage_api.h` 與 `eiem_entry_accessory_autoalign.h` 共用，只有一份定義；原本的 `EIEM_ACCESSORY_ALIGN_DEFINED` 保護巨集不再需要，已移除。
+- **驗證**（MSVC 2022 x64，全部在暫存副本裡建置，沒有動到使用者的 `bin`）
+  - 修正前：未修改的 `f9f5d08` 副本重現 63 個錯誤，全部在上述三個檔案。
+  - 修正後：測試編譯成功；不帶參數、`--material-switch`、`--global-cloth`、`--bone-pose`、`--face-override` 五次執行都是 exit 0。
+  - `build.bat` 分割建置通過（exit 0，含 `verify_demand_loading_probe.py`）。
+  - 加跑 `build.bat animation-probe`（同樣走 monolithic 路徑的診斷版 DLL）：通過（exit 0）。
+  - 沒有跑：`prepare_local_release.ps1` 整份流程、遊戲實測。
+- **另外發現，這次沒改**：`build.bat effects-debug` 找不到 `eiem_offline_resource_package.h`（檔案在 `src/legacy/`，`build.bat` 沒有加這個 include 路徑）。修正前的 `f9f5d08` 也一樣，和這次修改無關。
+- 提交 `7179900`（分支 `claude/lucid-elion-a36891`），12:00 併入 `main`；唯一衝突是本檔，兩邊紀錄都保留。
+
 ### 2026-12-31 11:49 — 修正調整腿長後角色浮空（[issue 1](https://github.com/asana666/EFF-EX/issues/1)）
 
 回報：調整「雙腿修長」後角色浮空，調得越多浮得越高，在樓梯上最誇張。
@@ -75,7 +95,7 @@
   - 只有腿長不是 1.00 時才會執行。滑桿的腿部比例沒有改。
 - **離線驗證**：新增 `tools/diagnostics/build_leg_fit_smoke.cmd`（已加入發布檢查）。腿長 1.25 時舊算法站立浮 64 mm、樓梯兩腳浮 82／139 mm；新算法在站立、樓梯、蹲下、上樓步行循環的腳踝誤差都小於 1 mm。
 - **建置**：MSVC x64 建置通過，正式 DLL 檢查與載入測試通過。**尚未在遊戲內實測**。
-- **順帶發現（未修）**：`build_runtime_shape_bridge_smoke.cmd` 在未修改的 `f9f5d08` 就編譯失敗（63 個錯誤，`eiem_entry_runtime_shapes.h` 與配飾自動對齊的宣告順序），發布檢查會卡在這裡。這次只在暫存副本補上宣告後執行，修改前後 5 項回歸都通過。
+- **順帶發現（已於 11:55 修好，見上一筆）**：`build_runtime_shape_bridge_smoke.cmd` 在未修改的 `f9f5d08` 就編譯失敗（63 個錯誤，`eiem_entry_runtime_shapes.h` 與配飾自動對齊的宣告順序），發布檢查會卡在這裡。這次只在暫存副本補上宣告後執行，修改前後 5 項回歸都通過。
 
 ### 2026-12-29 17:15 — 發布 EFF-EX v1.2 正式版
 

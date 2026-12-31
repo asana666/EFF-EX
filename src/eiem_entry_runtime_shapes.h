@@ -39,6 +39,7 @@ namespace RuntimeGlobalBonePoses {void Apply(int,bool=false,bool=false) noexcept
 namespace DemandLoadingProbe {struct Manifest;}
 namespace FullResourceReload {
 void HelperReady(void*, bool hasModRenderers = false);
+void* ComponentGameObjectGetter() noexcept;  // api.componentGo; Api itself is only defined further down
 const RuntimeControls::Spec* PrimaryRendererPart(void* owner,void* mesh,const std::string& meshName,
     uint64_t* materialScope=nullptr,void** outgoingRenderer=nullptr,bool* isLazyMaterial=nullptr);
 }
@@ -2406,9 +2407,9 @@ void ApplyOutputs(int frame) {
     if (!checkVis) {
       auto& b = it->second;
       void* rgo = b.rendererGo.Get();
-      if (!rgo && (api.rendererGameObject || FullResourceReload::api.componentGo)) {
+      if (!rgo && (api.rendererGameObject || FullResourceReload::ComponentGameObjectGetter())) {
         void* rawGo = api.rendererGameObject ? Call(api.rendererGameObject, renderer)
-                                             : Call(FullResourceReload::api.componentGo, renderer);
+                                             : Call(FullResourceReload::ComponentGameObjectGetter(), renderer);
         if (Alive(rawGo)) {
           b.rendererGo = Ref::Make(rawGo, true);
           rgo = rawGo;

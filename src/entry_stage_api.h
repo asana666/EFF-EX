@@ -3,6 +3,7 @@
 // Completely opaque to Stage internals (SlotInstance / SpawnedGamePrefab / slots
 // never cross TU boundaries).
 #include "entry_core_context.h"
+#include "eiem_accessory_align_types.h"
 
 namespace Entry {
 namespace DemandLoadingProbe { struct InstalledGeneration; }
@@ -169,33 +170,6 @@ void DestroyAccessory(AccessoryInstance& inst) noexcept;
 bool AccessoryAlive(const AccessoryInstance& inst) noexcept;
 // True while a visible accessory made from one of this Mod's Parts is worn by any character.
 bool AccessoryPackageVisible(const std::string& package) noexcept;
-#ifndef EIEM_ACCESSORY_ALIGN_DEFINED
-#define EIEM_ACCESSORY_ALIGN_DEFINED 1
-struct AccessoryRigBones {
-  void* pelvis = nullptr;
-  void* spine1 = nullptr;
-  void* spine2 = nullptr;
-  void* neck = nullptr;
-  void* head = nullptr;
-  void* bustL = nullptr;
-  void* bustR = nullptr;
-  void* thighL = nullptr;
-  void* thighR = nullptr;
-  void* calfL = nullptr;
-  void* calfR = nullptr;
-};
-struct AccessoryAlignResult {
-  bool ok = false;
-  bool fallback = false;  // no landmark was measured: a default / skeleton estimate, never overwrite hand-tuned values
-  bool usedBodyMesh = false;
-  bool dualBreast = false;
-  std::string zone;
-  std::string note;
-  std::array<float, 3> pos{0.f, 0.f, 0.f};
-  std::array<float, 3> rot{0.f, 0.f, 0.f};
-  std::array<float, 3> scale{1.f, 1.f, 1.f};
-};
-#endif
 void ListAccessoryParts(std::vector<std::string>& out, std::map<std::string, std::string>* labels = nullptr) noexcept;
 AccessoryAlignResult AutoAlignAccessory(AccessoryInstance& inst,
                                         const AccessoryRigBones& rig,

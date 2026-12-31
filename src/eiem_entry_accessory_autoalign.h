@@ -15,6 +15,7 @@
 //  - Dual-breast symmetric accessories (nipple piercings / rings / pendants / pasties) also
 //    re-synthesize their bust L/R (and auxiliary Spine1/Spine2) bindposes directly from the target
 //    body's rest-pose bindposes so custom bust-bone local rotations never twist or flip them.
+#include "eiem_accessory_align_types.h"
 
 namespace Entry {
 namespace RuntimeStage {

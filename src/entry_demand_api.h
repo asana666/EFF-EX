@@ -214,6 +214,7 @@ const RuntimeControls::Spec* PrimaryRendererPart(void* owner, void* mesh, const 
                                                  uint64_t* materialScope = nullptr, void** outgoingRenderer = nullptr,
                                                  bool* isLazyMaterial = nullptr);
 void HelperReady(void* helper, bool hasModRenderers = false);
+void* ComponentGameObjectGetter() noexcept;  // api.componentGo
 void ForgetHelperModels(void* root);
 void ObservePrefabSource(void* source, const std::string& path = {}) noexcept;
 void Install(void** assemblies, size_t count);

@@ -86,6 +86,7 @@ struct Api {
 };
 #endif
 Api api;
+void* ComponentGameObjectGetter() noexcept {return api.componentGo;}
 const RuntimeControls::Spec* PrimaryRendererPart(void* owner,void* mesh,const std::string& meshName,
     uint64_t* materialScope,void** outgoingRenderer,bool* isLazyMaterial) {
  if(isLazyMaterial)*isLazyMaterial=false;

@@ -178,6 +178,7 @@ try {
     Invoke-Checked 'python' @('-m', 'unittest', 'discover', '-s', 'tools/release', '-v') 'Release packaging regression suite'
     Invoke-BuiltSmoke 'tools\diagnostics\build_renderer_compositor_smoke.cmd' 'bin/renderer-compositor/smoke.exe'
     Invoke-BuiltSmoke 'tools\diagnostics\build_chain_pose_smoke.cmd' 'bin/chain-pose/smoke.exe'
+    Invoke-BuiltSmoke 'tools\diagnostics\build_leg_fit_smoke.cmd' 'bin/leg-fit/smoke.exe'
     Invoke-Checked 'cmd.exe' @('/d', '/c', 'tools\diagnostics\build_anim_timeline_engine_smoke.cmd') 'Animation timeline engine regression build and run'
     Invoke-Checked 'cmd.exe' @('/d', '/c', 'tools\diagnostics\build_camera_audio_v3_smoke.cmd') 'Camera, audio v3, and EFF-Functions regression build and run'
     Invoke-BuiltSmoke 'tools\diagnostics\build_runtime_author_manifest_smoke.cmd' 'bin/runtime-author-manifest/runtime_author_manifest_smoke.exe'

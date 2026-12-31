@@ -5,7 +5,7 @@
 namespace Entry {
 // EFF-EX studios: material overrides (TU6), body sculpt + bone attachments (TU5), Face Studio (TU7).
 namespace RuntimeMaterialOverrides {void Frame() noexcept;}
-namespace RuntimeBodySculpt {void Frame() noexcept;}
+namespace RuntimeBodySculpt {void Frame() noexcept; void ReleaseLegFit() noexcept;}
 namespace RuntimeFaceStudio {void Frame() noexcept;}
 namespace RuntimeGlobalAttachments {void Frame() noexcept;}
 namespace RuntimeMaterials {
@@ -2695,6 +2695,8 @@ void FrameTick(void* self,void* info) {
     Update();
     const int64_t postT0 = FramePerfState::Now();
     const bool perfSampling = RuntimePerf::IsSampling();
+    // Bone pose passes compare bones with what they last wrote; BodySculpt::Frame re-plants the feet below.
+    RuntimeBodySculpt::ReleaseLegFit();
     RuntimeGameBones::Tail();
     const int64_t postT1 = perfSampling ? FramePerfState::Now() : postT0;
     RuntimeStage::PinStagePlacement();

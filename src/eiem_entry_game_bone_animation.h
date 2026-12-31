@@ -9,7 +9,10 @@ bool PreservesProjectedTwist(void* bone,void* animator,void* component);
 bool IsDrivenBone(void* tr) noexcept;
 }
 // EFF-EX hooks: body sculpt survives cloth solves (TU5), Face Studio runs after native face update (TU7).
-namespace RuntimeBodySculpt { void BeforeCloth() noexcept; void BeforeMagicaCloth() noexcept; void AfterCloth() noexcept; }
+namespace RuntimeBodySculpt {
+void BeforeCloth() noexcept; void BeforeMagicaCloth() noexcept; void AfterCloth() noexcept;
+void ReleaseLegFit() noexcept; bool BeforeIk(void* solver) noexcept; void AfterIk(void* solver) noexcept;
+}
 namespace RuntimeFaceStudio { void OnFaceUpdated(void* core) noexcept; }
 #ifndef EIEM_GLOBAL_BONE_POSE_TYPES_DEFINED
 namespace RuntimeGlobalBonePoses {
@@ -3103,7 +3106,11 @@ void SolveIk(void* solver,void* info) {
   } catch(const std::exception& error) {
     Log("[GAME-ANIMATION-GAP] IK dispatch=%s",error.what());
   }
-  if(!skipIk)originalIk(solver,info);
+  if(!skipIk){
+    const bool nativeLegs=RuntimeBodySculpt::BeforeIk(solver);
+    originalIk(solver,info);
+    if(nativeLegs)RuntimeBodySculpt::AfterIk(solver);
+  }
 #if defined(EIEM_GAME_ANIMATION_ORDER_PROBE)
   GameAnimationOrderProbe::SolverFinished(solver,watch);
 #endif
@@ -3408,6 +3415,7 @@ void UpdateMagicaCloth(void* self,void* info) {
   using namespace GameAnimationCloth;
   RecordMagicaManager(self);
   if(magicaProjection)return originalMagicaCloth(self,info);
+  RuntimeBodySculpt::ReleaseLegFit();
   ReportNativeUiCloth();
   if(rigs.empty()&&!RuntimeStage::HasActiveClothSlots()&&!RuntimeBones::liveCount&&
      RuntimeBones::poseBones.empty()){

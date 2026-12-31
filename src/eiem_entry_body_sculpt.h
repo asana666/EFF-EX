@@ -1,4 +1,5 @@
 #pragma once
+#include "eiem_leg_fit.h"
 // EFF-EX module (ported onto upstream v2.0.32; included in TU6 eff_runtime_surface.cpp).
 namespace Entry {
 
@@ -27,6 +28,9 @@ using EiemAuthorBoneAnimation::TransformSample;
 //     * BeforeCloth() temporarily restores localPosition offsets before ClothUpdate so physics never drifts.
 //     * AfterCloth() immediately re-applies our sculpted TRS after ClothUpdate / MagicaCloth!
 //     * Frame() applies in TailGameLoop.LateUpdate (covering frames/preview where ClothUpdate ran earlier).
+// - Leg length additionally re-plants the feet per frame (eiem_leg_fit.h). That correction is a separate
+//   top layer: ReleaseLegFit() peels it off before anything else reads or writes the same bones, and
+//   BeforeIk() / AfterIk() let the game's foot IK solve on its own leg length instead of ours.
 // - Snapshots native baselines per Transform* and restores cleanly on disable, reset, or F11.
 
 struct BoneDelta {
@@ -97,13 +101,29 @@ struct CachedRig {
   // Computed longitudinal axis index (0=X,1=Y,2=Z) per bone
   int spineAxis = 0, spine1Axis = 0, spine2Axis = 0;
   int pelvisAxis = 0, thighAxis = 0, calfAxis = 0, clavAxisL = 0, clavAxisR = 0;
-  float legBaseHeight = 0.80f;
+  // Leg length: the lifted bone and, per side, the bones below it down to the foot
+  size_t legLiftIdx = size_t(-1);
+  std::array<std::vector<size_t>, 2> legChains;
   // Pre-resolved active plan for current config revision
   uint64_t planRevision = 0;
   std::vector<std::pair<size_t, BoneDelta>> plan;
+  float legLength = 1.f;                  // Active leg length; 1 = feet need no correction
+  float legPartLength = 1.f;              // Share of it carried by Thigh and by Calf
+};
+
+// Leg-length foot correction currently written to one bone, on top of whatever the plan wrote.
+struct LegFitWrite {
+  Ref transform;
+  void* ptr = nullptr;
+  bool position = false;                  // false: rotation
+  std::array<float, 3> basePos{0.f, 0.f, 0.f}, appliedPos{0.f, 0.f, 0.f};
+  Rotation baseRot{0.f, 0.f, 0.f, 1.f}, appliedRot{0.f, 0.f, 0.f, 1.f};
 };
 
 std::unordered_map<void*, CachedRig> rigs;
+std::vector<LegFitWrite> legFitWrites;
+std::unordered_map<void*, void*> ikSolverRigs;  // BipedIK -> rig root (null: not one of ours)
+bool anyLegFit = false;
 std::unordered_map<void*, TrackedBone> tracked;
 uint64_t catalogGeneration = 0;
 uint64_t lastStudioRev = 0;
@@ -203,19 +223,6 @@ inline int DetectLongAxis(const CachedRig& rig, size_t boneIdx, size_t childIdx,
   }
 }
 
-inline float BoneSpanLength(const CachedRig& rig, size_t childIdx, float fallback) {
-  if (childIdx >= rig.nodes.size()) return fallback;
-  try {
-    auto childT = rig.nodes[childIdx].transform.Get();
-    if (!Alive(childT)) return fallback;
-    const auto p = Scalar<std::array<float, 3>>(api.getPos, childT);
-    const float len = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
-    return (std::isfinite(len) && len > 0.05f && len < 2.0f) ? len : fallback;
-  } catch (...) {
-    return fallback;
-  }
-}
-
 inline bool IsSideLeft(const std::string& low) {
   return low.find("_l_") != std::string::npos || low.rfind("l_", 0) == 0 ||
          (low.size() >= 2 && low.compare(low.size() - 2, 2, "_l") == 0) ||
@@ -304,6 +311,22 @@ bool IsRigVisibleOnScreen(void* root) {
     }
   } catch (...) {}
   return false;
+}
+
+// Bones from `lift` (exclusive) down to `foot`; empty unless they end in Thigh, Calf, Foot.
+std::vector<size_t> LegChain(const CachedRig& rig, size_t lift, size_t thigh, size_t calf, size_t foot) {
+  std::vector<size_t> chain;
+  if (lift >= rig.nodes.size() || foot >= rig.nodes.size()) return chain;
+  for (size_t idx = foot; idx != lift;) {
+    chain.push_back(idx);
+    auto parent = rig.ptrToIndex.find(rig.nodes[idx].parentPtr);
+    if (parent == rig.ptrToIndex.end() || chain.size() == EiemLegFit::kMaxLegJoints) return {};
+    idx = parent->second;
+  }
+  std::reverse(chain.begin(), chain.end());
+  const size_t n = chain.size();
+  if (n < 3 || chain[n - 2] != calf || chain[n - 3] != thigh) return {};
+  return chain;
 }
 
 CachedRig BuildRig(void* root, const std::string& character, bool isPreview) {
@@ -424,7 +447,14 @@ CachedRig BuildRig(void* root, const std::string& character, bool isPreview) {
   rig.calfAxis = DetectLongAxis(rig, rig.calfL, rig.footL, rig.thighAxis);
   rig.clavAxisL = DetectLongAxis(rig, rig.clavicleL, rig.upperArmL, 0);
   rig.clavAxisR = DetectLongAxis(rig, rig.clavicleR, rig.upperArmR, 0);
-  rig.legBaseHeight = BoneSpanLength(rig, rig.calfL, 0.42f) + BoneSpanLength(rig, rig.footL, 0.40f);
+  // Lift the Pelvis; on a rig whose thighs hang beside it instead of below it, lift their common Bip001.
+  for (size_t lift : {rig.pelvisIdx, rig.bipRootIdx}) {
+    rig.legChains = {LegChain(rig, lift, rig.thighL, rig.calfL, rig.footL),
+                     LegChain(rig, lift, rig.thighR, rig.calfR, rig.footR)};
+    if (rig.legChains[0].empty() && rig.legChains[1].empty()) continue;
+    rig.legLiftIdx = lift;
+    break;
+  }
   return rig;
 }
 
@@ -465,6 +495,7 @@ void CompileRigPlan(CachedRig& rig) {
   using EiemGlobalMaterials::Nearly;
   rig.plan.clear();
   rig.planRevision = combinedPlanRev;
+  rig.legLength = rig.legPartLength = 1.f;
 
   std::map<size_t, BoneDelta> acc;
   auto addScale = [&](size_t idx, float sx, float sy, float sz, bool counter = false) {
@@ -637,7 +668,8 @@ void CompileRigPlan(CachedRig& rig) {
             if (rig.calfR != size_t(-1)) addGirthScale(rig.calfR, rig.calfAxis, invT, 1.f, false);
           }
         }
-        // Calf girth & leg length + lift Pelvis upward so longer legs don't sink feet into the ground!
+        // Calf girth & leg length. Where the feet end up depends on the pose, so ApplyLegFit() lifts the
+        // Pelvis and re-plants the feet every frame; a fixed lift here floats on every bent knee.
         if (!Nearly(q.calfGirth, 1.f) || !Nearly(q.legLength, 1.f)) {
           if (rig.calfL != size_t(-1)) addGirthScale(rig.calfL, rig.calfAxis, q.calfGirth, calfLen, false);
           if (rig.calfR != size_t(-1)) addGirthScale(rig.calfR, rig.calfAxis, q.calfGirth, calfLen, false);
@@ -647,9 +679,13 @@ void CompileRigPlan(CachedRig& rig) {
             if (rig.footL != size_t(-1)) addGirthScale(rig.footL, rig.calfAxis, invC, invL, false);
             if (rig.footR != size_t(-1)) addGirthScale(rig.footR, rig.calfAxis, invC, invL, false);
           }
-          if (!Nearly(q.legLength, 1.f) && rig.pelvisIdx != size_t(-1)) {
-            const float liftY = (q.legLength - 1.f) * rig.legBaseHeight;
-            addRootPos(rig.pelvisIdx, {0.f, liftY, 0.f});
+          if (!Nearly(q.legLength, 1.f)) {
+            rig.legLength = q.legLength;
+            rig.legPartLength = thighLen;
+            if (rig.legLiftIdx == size_t(-1)) {
+              static unsigned gaps = 0;
+              if (gaps++ < 5) Log("[BODY-SCULPT-GAP] legfit char=%s reason=no Pelvis/Thigh/Calf/Foot chain", rig.character.c_str());
+            }
           }
         }
       }
@@ -731,7 +767,29 @@ void RestoreBone(void* t, TrackedBone& tb, bool posOnly = false) noexcept {
   } catch (...) {}
 }
 
+// Take the foot correction off again, leaving exactly what the plan (or a later writer) put there.
+void ReleaseLegFit() noexcept {
+  if (legFitWrites.empty() || !methodsReady || !OnMainThreadEx()) return;
+  for (auto it = legFitWrites.rbegin(); it != legFitWrites.rend(); ++it) {
+    try {
+      void* t = it->transform.Get();
+      if (t != it->ptr || !Alive(t)) continue;
+      if (it->position) {
+        if (!SameVec3(Scalar<std::array<float, 3>>(api.getPos, t), it->appliedPos, 1e-5f)) continue;
+        void* a[] = {it->basePos.data()};
+        Call(api.setPos, t, a);
+      } else {
+        if (!SameRotationEx(Scalar<Rotation>(api.getRot, t), it->appliedRot)) continue;
+        void* a[] = {it->baseRot.data()};
+        Call(api.setRot, t, a);
+      }
+    } catch (...) {}
+  }
+  legFitWrites.clear();
+}
+
 void RestoreAll() noexcept {
+  ReleaseLegFit();
   if (!methodsReady) { tracked.clear(); return; }
   for (auto& [ptr, tb] : tracked) {
     if (tb.transform.Get() == ptr) RestoreBone(ptr, tb, false);
@@ -739,11 +797,105 @@ void RestoreAll() noexcept {
   tracked.clear();
 }
 
+// Scale is multiplicative over the native/animated baseline.
+void ApplyBoneScale(void* t, TrackedBone& tb, const std::array<float, 3>& scaleMul) {
+  const auto curS = Scalar<std::array<float, 3>>(api.getScale, t);
+  if (!tb.wroteScale || !SameVec3(curS, tb.appliedScale, 5e-4f)) tb.baseScale = curS;
+  std::array<float, 3> targetS{
+    std::clamp(tb.baseScale[0] * scaleMul[0], 0.05f, 5.f),
+    std::clamp(tb.baseScale[1] * scaleMul[1], 0.05f, 5.f),
+    std::clamp(tb.baseScale[2] * scaleMul[2], 0.05f, 5.f)
+  };
+  if (!SameVec3(curS, targetS, 1e-5f)) {
+    void* a[] = {targetS.data()};
+    Call(api.setScale, t, a);
+  }
+  tb.appliedScale = targetS;
+  tb.wroteScale = true;
+}
+
+// Runs after the plan has been written: the bones hold the game's pose with our leg scale on it.
+void ApplyLegFit(CachedRig& rig) {
+  if (EiemGlobalMaterials::Nearly(rig.legLength, 1.f) || rig.legLiftIdx >= rig.nodes.size()) return;
+  const auto& lift = rig.nodes[rig.legLiftIdx];
+  void* liftT = lift.transform.Get();
+  void* rootT = rig.rootTransform.Get();
+  if (!Alive(liftT) || !Alive(rootT) || !Alive(lift.parentPtr) || !RuntimeShapes::api.localToWorld) return;
+
+  const auto readJoint = [&](void* t) {
+    EiemLegFit::Joint j;
+    j.pos = Scalar<std::array<float, 3>>(api.getPos, t);
+    j.rot = Scalar<Rotation>(api.getRot, t);
+    j.scale = j.refScale = Scalar<std::array<float, 3>>(api.getScale, t);
+    return j;
+  };
+  const auto rootWorld = Scalar<EiemMath3D::Mat4>(RuntimeShapes::api.localToWorld, rootT);
+  EiemLegFit::Input in;
+  in.parentToWorld = Scalar<EiemMath3D::Mat4>(RuntimeShapes::api.localToWorld, lift.parentPtr);
+  in.up = EiemMath3D::NormalizeVec({rootWorld.At(0, 1), rootWorld.At(1, 1), rootWorld.At(2, 1)});
+  in.right = EiemMath3D::NormalizeVec({rootWorld.At(0, 0), rootWorld.At(1, 0), rootWorld.At(2, 0)}, {1.f, 0.f, 0.f});
+  in.longer = rig.legLength > 1.f;
+  in.hip = readJoint(liftT);
+  for (size_t side = 0; side < 2; ++side) {
+    const auto& chain = rig.legChains[side];
+    auto& leg = in.legs[side];
+    for (size_t idx : chain) {
+      void* t = rig.nodes[idx].transform.Get();
+      if (!Alive(t)) { leg.count = 0; break; }
+      leg.joints[leg.count++] = readJoint(t);
+    }
+    if (leg.count < 3) continue;
+    // The reference is this same body without the leg length change.
+    leg.joints[leg.count - 3].refScale[size_t(std::clamp(rig.thighAxis, 0, 2))] /= rig.legPartLength;
+    leg.joints[leg.count - 2].refScale[size_t(std::clamp(rig.calfAxis, 0, 2))] /= rig.legPartLength;
+  }
+
+  const auto fit = EiemLegFit::Solve(in);
+  if (!fit.valid) return;
+  // Remember what Unity reports back, not what was sent, so releasing always recognises our own value.
+  const auto writeRot = [&](const BoneNode& node, const Rotation& before, const Rotation& after) {
+    if (SameRotationEx(before, after)) return;
+    LegFitWrite w;
+    w.transform = node.transform;
+    void* t = w.ptr = node.transform.Get();
+    w.baseRot = before;
+    w.appliedRot = after;
+    void* a[] = {w.appliedRot.data()};
+    Call(api.setRot, t, a);
+    w.appliedRot = Scalar<Rotation>(api.getRot, t);
+    legFitWrites.push_back(std::move(w));
+  };
+  if (!SameVec3(in.hip.pos, fit.hipPos, 1e-5f)) {
+    LegFitWrite w;
+    w.transform = lift.transform;
+    w.ptr = liftT;
+    w.position = true;
+    w.basePos = in.hip.pos;
+    w.appliedPos = fit.hipPos;
+    void* a[] = {w.appliedPos.data()};
+    Call(api.setPos, liftT, a);
+    w.appliedPos = Scalar<std::array<float, 3>>(api.getPos, liftT);
+    legFitWrites.push_back(std::move(w));
+  }
+  for (size_t side = 0; side < 2; ++side) {
+    if (!fit.legs[side].valid) continue;
+    const auto& leg = in.legs[side];
+    const auto& chain = rig.legChains[side];
+    const std::array<Rotation, 3> solved{fit.legs[side].thighRot, fit.legs[side].calfRot, fit.legs[side].footRot};
+    for (size_t i = 0; i < 3; ++i) {
+      const size_t at = leg.count - 3 + i;
+      writeRot(rig.nodes[chain[at]], leg.joints[at].rot, solved[i]);
+    }
+  }
+}
+
 bool anyWrotePos = false;
 void ApplyActivePlans() noexcept {
+  ReleaseLegFit();
   if (!methodsReady || !anyActivePlan || lastHidden || rigs.empty()) return;
   try {
     using EiemGlobalMaterials::Nearly;
+    anyLegFit = false;
     for (auto& [ptr, tb] : tracked) tb.activeThisPass = false;
 
     size_t appliedRigs = 0, appliedBones = 0;
@@ -766,19 +918,7 @@ void ApplyActivePlans() noexcept {
         // 1. Scale (multiplicative over native/animated baseline)
         const bool wantScale = !Nearly(delta.scaleMul[0], 1.f) || !Nearly(delta.scaleMul[1], 1.f) || !Nearly(delta.scaleMul[2], 1.f);
         if (wantScale) {
-          const auto curS = Scalar<std::array<float, 3>>(api.getScale, t);
-          if (!tb.wroteScale || !SameVec3(curS, tb.appliedScale, 5e-4f)) tb.baseScale = curS;
-          std::array<float, 3> targetS{
-            std::clamp(tb.baseScale[0] * delta.scaleMul[0], 0.05f, 5.f),
-            std::clamp(tb.baseScale[1] * delta.scaleMul[1], 0.05f, 5.f),
-            std::clamp(tb.baseScale[2] * delta.scaleMul[2], 0.05f, 5.f)
-          };
-          if (!SameVec3(curS, targetS, 1e-5f)) {
-            void* a[] = {targetS.data()};
-            Call(api.setScale, t, a);
-          }
-          tb.appliedScale = targetS;
-          tb.wroteScale = true;
+          ApplyBoneScale(t, tb, delta.scaleMul);
         } else if (tb.wroteScale) {
           const auto curS = Scalar<std::array<float, 3>>(api.getScale, t);
           if (SameVec3(curS, tb.appliedScale, 5e-4f)) {
@@ -838,6 +978,10 @@ void ApplyActivePlans() noexcept {
           tb.wroteRot = false;
         }
       }
+      if (!Nearly(rig.legLength, 1.f) && rig.legLiftIdx != size_t(-1)) {
+        anyLegFit = true;
+        ApplyLegFit(rig);
+      }
     }
 
     bool hasPos = false;
@@ -864,12 +1008,83 @@ void ApplyActivePlans() noexcept {
 
 // Called right BEFORE ClothUpdate so cloth solvers never accumulate our localPosition offsets
 void BeforeCloth() noexcept {
+  ReleaseLegFit();
   if (!methodsReady || !anyWrotePos || tracked.empty() || !RuntimeShapes::enabled) return;
   if (!OnMainThreadEx()) return;
   for (auto& [ptr, tb] : tracked) {
     if (!tb.wrotePos) continue;
     if (tb.transform.Get() == ptr) RestoreBone(ptr, tb, true);
   }
+}
+
+CachedRig* RigOfSolver(void* solver) {
+  auto known = ikSolverRigs.find(solver);
+  if (known == ikSolverRigs.end()) {
+    namespace R = FullResourceReload;
+    void* root = nullptr;
+    auto go = R::api.componentGo ? Call(R::api.componentGo, solver) : nullptr;
+    auto solverT = Alive(go) ? Call(R::api.goTransform, go) : nullptr;
+    // The solver sits on the model root, or a few levels to either side of it.
+    const auto climbs = [&](void* from, void* to) {
+      for (int depth = 0; depth < 12 && Alive(from); ++depth) {
+        if (from == to) return true;
+        from = Call(api.parent, from);
+      }
+      return false;
+    };
+    if (Alive(solverT)) {
+      for (const auto& [rootPtr, rig] : rigs) {
+        auto rootT = rig.rootTransform.Get();
+        if (!Alive(rootT) || (!climbs(solverT, rootT) && !climbs(rootT, solverT))) continue;
+        root = rootPtr;
+        break;
+      }
+    }
+    known = ikSolverRigs.emplace(solver, root).first;
+  }
+  if (!known->second) return nullptr;
+  auto rig = rigs.find(known->second);
+  return rig != rigs.end() && Alive(rig->first) ? &rig->second : nullptr;
+}
+
+template <class Fn> void ForLegBones(const CachedRig& rig, Fn&& fn) {
+  fn(rig.legLiftIdx);
+  for (const auto& chain : rig.legChains) for (size_t idx : chain) fn(idx);
+}
+
+// Called right BEFORE the game's BipedIK. Our leg scale is still on the bones from the last frame; with
+// it the foot IK would already bend the longer legs onto the ground, and the lift would then come on top.
+bool BeforeIk(void* solver) noexcept {
+  if (!anyLegFit || !methodsReady || !solver || !OnMainThreadEx()) return false;
+  try {
+    auto rig = RigOfSolver(solver);
+    if (!rig || EiemGlobalMaterials::Nearly(rig->legLength, 1.f) || rig->legLiftIdx == size_t(-1)) return false;
+    ReleaseLegFit();
+    ForLegBones(*rig, [&](size_t idx) {
+      void* t = rig->nodes[idx].transform.Get();
+      auto it = tracked.find(t);
+      if (it != tracked.end() && it->second.transform.Get() == t) RestoreBone(t, it->second, false);
+    });
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+// Put the scale straight back so cloth and its colliders keep seeing the sculpted legs, as before.
+void AfterIk(void* solver) noexcept {
+  if (!anyLegFit || !methodsReady || !anyActivePlan || lastHidden) return;
+  try {
+    auto rig = RigOfSolver(solver);
+    if (!rig) return;
+    ForLegBones(*rig, [&](size_t idx) {
+      void* t = rig->nodes[idx].transform.Get();
+      auto it = tracked.find(t);
+      if (!Alive(t) || it == tracked.end()) return;
+      for (const auto& [planIdx, delta] : rig->plan)
+        if (planIdx == idx) ApplyBoneScale(t, it->second, delta.scaleMul);
+    });
+  } catch (...) {}
 }
 
 // Called right BEFORE MagicaCloth. Since v2.0.37 upstream waits for BeyondDynamicBone's async solve here
@@ -939,6 +1154,7 @@ void RefreshLiveRigs(bool includeSceneScan = false, std::vector<std::string>* un
   for (auto it = rigs.begin(); it != rigs.end();) {
     if (!live.count(it->first) || it->second.root.Get() != it->first || !Alive(it->first)) {
       it = rigs.erase(it);
+      ikSolverRigs.clear();
     } else {
       ++it;
     }
@@ -947,6 +1163,7 @@ void RefreshLiveRigs(bool includeSceneScan = false, std::vector<std::string>* un
     auto it = rigs.find(rootPtr);
     if (it == rigs.end() || it->second.character != meta.character) {
       rigs.insert_or_assign(rootPtr, BuildRig(rootPtr, meta.character, meta.isPreview));
+      ikSolverRigs.clear();
     }
   }
 }
@@ -1090,6 +1307,7 @@ void Frame() noexcept {
     }
 
     if (!anyActivePlan) {
+      anyLegFit = false;
       if (!tracked.empty()) {
         RestoreAll();
         Log("[BODY-SCULPT-RESTORE] all=1");

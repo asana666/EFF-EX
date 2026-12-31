@@ -595,7 +595,7 @@ do=target.shape.Fold = $fold * 1e37
      }
      return false;
    };
-   Require(bodyIt!=materialControlProg->rendererRules.end()&&bodyIt->actions.size()==30&&
+   Require(bodyIt!=materialControlProg->rendererRules.end()&&bodyIt->actions.size()==27&&
            hasAct(*bodyIt,AK::MaterialShader,"","HGRP/CharacterNPR")&&
            hasAct(*bodyIt,AK::MaterialKeyword,"_SILK_STOCKINGS")&&
            hasAct(*bodyIt,AK::MaterialKeyword,"_SHADOW_LUT_TEX")&&
@@ -610,10 +610,10 @@ do=target.shape.Fold = $fold * 1e37
            hasAct(*bodyIt,AK::MaterialFloat,"_EnableStylizedFresnel")&&
            hasAct(*bodyIt,AK::MaterialVectorComp,"_BaseColor")&&
            hasAct(*bodyIt,AK::MaterialColorComp,"_SilkStockingsColor"),
-           "Material-Control must compile single batched blob-695 _SILK_STOCKINGS dielectric body streak rule (LUT path) with 30 actions");
+           "Material-Control must compile single batched blob-695 _SILK_STOCKINGS dielectric body streak rule (LUT path) with 27 actions");
    auto bodyAltIt=std::find_if(materialControlProg->rendererRules.begin(),materialControlProg->rendererRules.end(),
      [](const auto& r){return r.id=="RuleBodyAltRainSilk";});
-   Require(bodyAltIt!=materialControlProg->rendererRules.end()&&bodyAltIt->actions.size()==28&&
+   Require(bodyAltIt!=materialControlProg->rendererRules.end()&&bodyAltIt->actions.size()==25&&
            hasAct(*bodyAltIt,AK::MaterialShader,"","HGRP/CharacterNPR")&&
            hasAct(*bodyAltIt,AK::MaterialKeyword,"_SILK_STOCKINGS")&&
            hasAct(*bodyAltIt,AK::MaterialKeyword,"_METALLICSPECGLOSSMAP")&&
@@ -626,20 +626,32 @@ do=target.shape.Fold = $fold * 1e37
            hasAct(*bodyAltIt,AK::MaterialFloat,"_EnableStylizedFresnel")&&
            hasAct(*bodyAltIt,AK::MaterialVectorComp,"_BaseColor")&&
            hasAct(*bodyAltIt,AK::MaterialColorComp,"_SilkStockingsColor"),
-           "Material-Control must compile single batched blob-695 _SILK_STOCKINGS dielectric body streak rule (non-LUT path) with 28 actions");
-   // Verify pure dielectric water-film curve across $body_streak_level = 0, 1, 2 (eliminates metallic HDR skin bright spots).
-   for(int lvl=0;lvl<=2;++lvl){
+           "Material-Control must compile single batched blob-695 _SILK_STOCKINGS dielectric body streak rule (non-LUT path) with 25 actions");
+   // Levels change only the streaks (mask alpha + reflectance), on both skin variants. Skin tone must not depend on
+   // the level: _BaseColor.rgb is inherited from the character and the shadow/tint values are constant.
+   const double specByLevel[]={0.45,0.75,1.80},maskByLevel[]={0.12,0.20,0.20};
+   for(const auto* rule:{&*bodyIt,&*bodyAltIt})for(int lvl=0;lvl<=2;++lvl){
      auto lv=materialControlValues;lv["$body_streak_level"]=double(lvl);
-     double met=-1,spec=-1,baseR=-1,baseA=-1,emiss=-1,fres=-1,specMap=-1,specRamp=-1;
-     Require(evalAct(*bodyIt,AK::MaterialFloat,"_Metallic",0,lv,met)&&std::abs(met-0.0)<1e-6&&
-             evalAct(*bodyIt,AK::MaterialFloat,"_Specular",0,lv,spec)&&std::abs(spec-(0.45+lvl*0.30))<1e-6&&
-             evalAct(*bodyIt,AK::MaterialVectorComp,"_BaseColor",0,lv,baseR)&&std::abs(baseR-(0.98-lvl*0.01))<1e-6&&
-             evalAct(*bodyIt,AK::MaterialVectorComp,"_BaseColor",3,lv,baseA)&&std::abs(baseA-0.0)<1e-6&&
-             evalAct(*bodyIt,AK::MaterialFloat,"_EmissionBrightness",0,lv,emiss)&&std::abs(emiss-0.0)<1e-6&&
-             evalAct(*bodyIt,AK::MaterialFloat,"_EnableStylizedFresnel",0,lv,fres)&&std::abs(fres-0.0)<1e-6&&
-             evalAct(*bodyIt,AK::MaterialKeyword,"_METALLICSPECGLOSSMAP",0,lv,specMap)&&std::abs(specMap-0.0)<1e-6&&
-             evalAct(*bodyIt,AK::MaterialKeyword,"_SPEC_RAMP_ON",0,lv,specRamp)&&std::abs(specRamp-0.0)<1e-6,
-             "RuleBodyRainFlow must evaluate pure dielectric water-film parameters across levels 0..2");
+     auto is=[&](AK kind,const char* prop,unsigned comp,double want){
+       double got=-1;return evalAct(*rule,kind,prop,comp,lv,got)&&std::abs(got-want)<1e-6;
+     };
+     Require(is(AK::MaterialFloat,"_Specular",0,specByLevel[lvl])&&
+             is(AK::MaterialColorComp,"_SilkStockingsColor",3,maskByLevel[lvl]),
+             "body streak levels must differ in streak mask and reflectance");
+     double rgb=0;
+     Require(!evalAct(*rule,AK::MaterialVectorComp,"_BaseColor",0,lv,rgb)&&
+             !evalAct(*rule,AK::MaterialVectorComp,"_BaseColor",1,lv,rgb)&&
+             !evalAct(*rule,AK::MaterialVectorComp,"_BaseColor",2,lv,rgb)&&
+             is(AK::MaterialVectorComp,"_BaseColor",3,0.0)&&
+             is(AK::MaterialFloat,"_ShadowColorBrightness",0,0.54)&&
+             is(AK::MaterialFloat,"_SilkStockingsMaxAffect",0,0.08),
+             "body streak rules must keep the character's own skin colour at every level");
+     Require(is(AK::MaterialFloat,"_Metallic",0,0.0)&&
+             is(AK::MaterialFloat,"_EmissionBrightness",0,0.0)&&
+             is(AK::MaterialFloat,"_EnableStylizedFresnel",0,0.0)&&
+             is(AK::MaterialKeyword,"_METALLICSPECGLOSSMAP",0,0.0)&&
+             is(AK::MaterialKeyword,"_SPEC_RAMP_ON",0,0.0),
+             "body streak rules must stay a pure dielectric water film (no metallic HDR bright spots)");
    }
    struct KwStub { bool sdf, lut; bool inCutscene; bool raining; };
    auto evalBodyRule=[&](const auto& rule,bool hasSdf,bool hasLut,const std::string& src="part",const std::string& code="chr_0003_endminf",const std::string& entType="Character",int layer=0){

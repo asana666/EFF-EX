@@ -27,6 +27,7 @@
 
 ## 待辦
 
+- [ ] **清晰水流的膚色與三檔**：12-31 已修改，等遊戲內實測：關閉材質覆寫，同角色同位置比較關閉／自然／清晰／強化四張截圖，看脖子接縫、三檔差距、強化檔在陽光下有沒有刺眼光斑；再開材質覆寫調膚色，確認身體和臉一起變、關閉後一起還原。
 - [ ] **腿長浮空（issue 1）**：12-31 已修正並通過離線測試與建置，等遊戲內實測：腿長 0.85／1.25 各看站立、上下樓梯、斜坡、跑步、蹲下、角色詳情頁，並確認裙子布料正常、F11 可還原。
 - [x] **`runtime_shape_bridge_smoke` 編譯失敗**：`f9f5d08` 就有的問題，12-31 以 `7179900` 修好並併入 `main`。
 - [x] **臉部疊圖變慢／不出現**：14:30 修正，使用者 14:48 確認正常。
@@ -61,6 +62,36 @@
   - 合成後釋放快取，省 RAM。
 
 ## 時間軸（新的在上）
+
+### 2026-12-31 12:20 — 身體清晰水流：保留角色膚色，拉開三檔差距
+
+回報：清晰水流會改變膚色，三檔看不出差別。使用者同意「做法 A」（在現有做法上調整，不另做一層水痕）。**尚未在遊戲內實測。**
+
+- **原因**
+  - 三檔：使用者的 `eff_log.txt`（11:57:53～11:58:02）顯示切檔時三個角色的身體材質重建了五次，所以檔位有生效，是數值太接近。三檔的水痕遮罩都開到最滿，主要只差反光（F0 0.018／0.030／0.042）。
+  - 膚色：開啟水流時身體從 `HGRP/CharacterNPR_Skin` 換成 `HGRP/CharacterNPR`，底色、陰影亮度又改用固定值，而且檔位越高越暗。這是由程式推得，log 沒有記錄顏色。
+- **修改**（`eiem_entry_controls.h` 內建規則，`examples/EFF-Functions/Material-Control/mod.ini` 同步）
+
+  | 項目 | 自然 | 清晰（預設） | 強化 |
+  | --- | --- | --- | --- |
+  | `_SilkStockingsColor.a`（水痕遮罩） | 0.12（約 65%） | 0.20（100%） | 0.20（100%） |
+  | `_Specular`（反光，括號為 F0） | 0.45（0.018） | 0.75（0.030） | 1.80（0.072） |
+
+  - 清晰檔的水痕設定不變；自然檔變淡，強化檔反光約為原本的 1.7 倍。
+  - `_BaseColor` 只寫 `.w`，rgb 沿用角色自己的皮膚材質。
+  - `_ShadowColorBrightness` 固定 0.54、`_SilkStockingsMaxAffect` 固定 0.08（取原本自然檔的值），切檔不再改變膚色明暗。
+- **連帶處理**：水痕材質是複製品，建立後不會自己跟著原本的皮膚材質變。
+  - `eiem_entry_renderer_compositor.h` 新增 `PartialVecClaim`、`CloneInheritsVec`、`RefreshInheritedVec`：材質覆寫改變或還原皮膚顏色時，同步給水痕材質。以前開著水流時，自訂膚色只作用在臉上，現在身體也會跟著。
+  - `eiem_entry_material_overrides.h`：沿用來的顏色不再重複套用一次，避免調色加倍。
+- **限制**
+  - 布料 Shader 不能用皮膚專用的陰影色表（`_SHADOW_LUT_TEX`），暗部可能還是和臉不同。角色本身底色若接近白色，亮部的改變會很小。脖子接縫仍明顯時，再評估做法 B（水痕獨立一層）。
+  - 強化檔的高光峰值約 HDR 3.1，是用上游註解裡的數據線性推算，低於當時出現光斑的 4.8，需在遊戲內確認。
+- **驗證**（MSVC 2022 x64，全部在暫存副本裡建置，沒有動到使用者的 `bin`）
+  - `build.bat` 分割建置、正式 DLL 檢查、DLL 載入測試：通過。
+  - `control_program_smoke`：改成檢查三檔的遮罩與反光不同、膚色相關的值三檔相同，兩條規則都查。通過。另外把內建規則抽出來與範例逐項比對，除了內建原本就多的 `_UseEmission` 之外完全一致。
+  - `runtime_shape_bridge_smoke` 五種模式：通過。`--material-switch` 新增「沿用膚色、跟隨覆寫、還原」的檢查；故意拿掉同步那一行時，這項檢查會失敗。
+  - `renderer_compositor_smoke`、`leg_fit_smoke`：通過。
+  - 沒有跑：`prepare_local_release.ps1` 整份流程、遊戲實測。
 
 ### 2026-12-31 11:55 — 修復 monolithic 迴歸測試 `runtime_shape_bridge_smoke` 無法編譯
 
@@ -681,7 +712,8 @@ EFF-EX 模組與所在編譯單元（分割建置）：
 - `eiem_entry_stage.h`：`Api` 多 4 個欄位（`setMeshBindPoses`、`matrixClass`、`getSkinRootBone`、`getSkinningRoot`）與綁定；檔尾 include `eiem_entry_accessory_parts.h`。配飾依賴 Stage 的 `AuthorPartMeshLoad`、`authorPartMeshQueue`、`RequestAuthorMemoryBundle`、`AdvanceAuthorBundles`，上游改這些時要一起檢查。
 - `entry_stage_api.h`：檔尾的配飾介面。
 - `eiem_entry_controls.h` 的 `PollControls`：`isRendered` 多了 `AccessoryPackageVisible`。
-- `eiem_entry_renderer_compositor.h`：`shaderCloneRevision`（宣告一處、累加兩處）。
+- `eiem_entry_renderer_compositor.h`：`shaderCloneRevision`（宣告一處、累加兩處），以及 `AcquirePooledClone` 後面的 `PartialVecClaim`、`CloneInheritsVec`、`RefreshInheritedVec`。
+- `examples/EFF-Functions/Material-Control/mod.ini` 的 `RuleBodyRainFlow`／`RuleBodyAltRainSilk`：12-31 起數值與上游不同（保留膚色、三檔拉開），`control_program_smoke.cpp` 的檢查也跟著改。合併時保留 EFF-EX 的版本。
 - `eiem_entry_material_overrides.h`：`IsOverlayRule`、`MatVisit::overlayShader`，收集材質時用 `UnwrappedBaseMaterial` 連原本的材質一起維護。
 - `eiem_entry_global_cloth.h`：`StudioPhysicsConfig`、`StudioCharacter`、`SyncTeamsFromMatched` 的名單過濾、`Binding::studioBounce`。
 - `eiem_entry_global_cloth.h` 的 `PerformInit`：排除戰鬥元件時用 `ModHasGlobalRendererRules`，不要改回 `hasGlobalRendererRules`。

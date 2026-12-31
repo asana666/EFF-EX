@@ -138,6 +138,7 @@ void WriteMaterialValue(void* material,int id,Rule::Kind kind,std::array<float,4
   void* args[]={&propId,val.data()};
   const auto setter=kind==Rule::Float?api.materialFloat:kind==Rule::Color?api.materialColor:api.materialVector;
   if(setter)Call(setter,material,args);
+  if(kind!=Rule::Float)RendererCompositor::RefreshInheritedVec(material,id);
 }
 
 inline bool IsSyntheticGlowTexture(void* tex) noexcept {
@@ -2868,6 +2869,9 @@ void Frame() noexcept {
           if(checkIsFaceMat(baseMapPropId))continue;
         }
         int id=rulePropIds[ri];
+        // A swapped clone (body water streaks) already takes this colour from the material behind it.
+        if((rule.kind==Rule::Color||rule.kind==Rule::Vector)&&!visit.overlayShader.empty()&&
+           RendererCompositor::CloneInheritsVec(matPtr,id))continue;
         if(rule.kind==Rule::Keyword){
           if(rule.property.empty()||!api.keywordOn||!api.keywordOff)continue;
         }else{

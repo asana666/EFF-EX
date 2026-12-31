@@ -381,8 +381,10 @@ void SetSwitchMaterial(void* renderer,void* material){renderMaterials.at(rendere
 enum SwitchApi : uintptr_t {
   SwitchObject=0xB20,SwitchActive,SwitchSetActive,SwitchShader,SwitchName,SwitchKeyword,
   SwitchIndex,SwitchKeywordCount,SwitchHas,SwitchProperty,SwitchEmpty,SwitchClone,SwitchAssign,
-  SwitchMaterials,SwitchDestroy,SwitchReadSlot,SwitchReadGlobal,SwitchCopyBlock,SwitchNoop
+  SwitchMaterials,SwitchDestroy,SwitchReadSlot,SwitchReadGlobal,SwitchCopyBlock,SwitchNoop,
+  SwitchSetColor
 };
+std::map<void*,std::array<float,4>> materialColors;
 std::map<void*,unsigned char> switchActive;
 std::map<void*,float> switchBlocks, switchGlobalBlocks;
 std::set<void*> switchCopies;
@@ -419,8 +421,38 @@ void* InvokeSwitch(void* method,void* self,void** args,void** exception){
   case SwitchReadGlobal:switchBlocks[args[0]]=switchGlobalBlocks[self];return nullptr;
   case SwitchCopyBlock:switchBlocks[self]=switchBlocks[args[0]];return nullptr;
   case SwitchNoop:return nullptr;
+  case SwitchSetColor:std::memcpy(materialColors[self].data(),args[1],sizeof(float)*4);return nullptr;
   default:return Invoke(method,self,args,exception);
   }
+}
+// Body water streaks claim only _BaseColor.w: the clone must show the character's own skin colour and follow it when a
+// material override changes or restores it. Runs on the fakes that MaterialSwitchRegression installs.
+void InheritedCloneColorRegression(){
+  using Color=std::array<float,4>;
+  static constexpr int baseColor=21,otherColor=22;
+  UnityApi::matGetVectorIcall=[](void* m,int,UnityApi::Vec4Aligned* v){std::memcpy(v->v,materialColors.at(m).data(),sizeof(v->v));};
+  UnityApi::matSetVectorIcall=[](void* m,int,const UnityApi::Vec4Aligned* v){std::memcpy(materialColors[m].data(),v->v,sizeof(v->v));};
+  RuntimeMaterialOverrides::api.materialColor=(void*)SwitchSetColor;
+  void *skin=(void*)0xB40,*otherSkin=(void*)0xB41;
+  materialColors[skin]={.9f,.8f,.7f,1.f};materialColors[otherSkin]={.5f,.4f,.3f,1.f};
+  auto acquire=[](void* base,uint8_t mask){
+    EiemRender::VecPropOverride claim;claim.mask=mask;
+    RendererCompositor::PooledCloneKey key;key.baseMat=base;key.vecs={{baseColor,claim}};
+    return RendererCompositor::AcquirePooledClone(key,base,nullptr)->clonedMat.Get();
+  };
+  void *streaks=acquire(skin,0x8),*fixed=acquire(skin,0xF),*other=acquire(otherSkin,0x8);
+  Require(materialColors.at(streaks)==Color{.9f,.8f,.7f,0.f},"streak clone lost the character's own skin colour");
+  Require(RendererCompositor::CloneInheritsVec(streaks,baseColor)&&!RendererCompositor::CloneInheritsVec(fixed,baseColor)&&
+          !RendererCompositor::CloneInheritsVec(streaks,otherColor)&&!RendererCompositor::CloneInheritsVec(skin,baseColor),
+          "inherited colour was attributed to the wrong material or property");
+  auto write=[&](Color c){RuntimeMaterialOverrides::WriteMaterialValue(skin,baseColor,RuntimeMaterialOverrides::Rule::Color,c);};
+  write({.6f,.5f,.4f,1.f});
+  Require(materialColors.at(streaks)==Color{.6f,.5f,.4f,0.f},"streak clone did not follow a skin colour override");
+  Require(materialColors.at(fixed)==Color{0.f,0.f,0.f,0.f}&&materialColors.at(other)==Color{.5f,.4f,.3f,0.f},
+          "a skin colour override leaked into an unrelated clone");
+  write({.9f,.8f,.7f,1.f});
+  Require(materialColors.at(streaks)==Color{.9f,.8f,.7f,0.f},"streak clone kept a removed skin colour override");
+  RendererCompositor::pooledClones.clear();
 }
 void MaterialSwitchRegression(){
   il2cpp_runtime_invoke=InvokeSwitch;il2cpp_object_unbox=Unbox;il2cpp_gchandle_new=NewHandle;
@@ -1717,7 +1749,10 @@ int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--material-switch"){
       stage="merged material switch";
       Test::MaterialSwitchRegression();
-      std::cout<<"PASS material switch: keyboard, Ins, cold dual dissolve, rapid input, native override/disable, shared selection and lease retirement\n";
+      stage="inherited clone colour";
+      Test::InheritedCloneColorRegression();
+      std::cout<<"PASS material switch: keyboard, Ins, cold dual dissolve, rapid input, native override/disable, shared selection and lease retirement\n"
+                   "PASS pooled clone colour: inherited skin colour, override follow and restore\n";
       return 0;
     }
     if(argc==2&&std::string_view(argv[1])=="--global-cloth"){

@@ -1161,6 +1161,33 @@ inline std::shared_ptr<PooledCloneEntry> AcquirePooledClone(const PooledCloneKey
   return entry;
 }
 
+// EFF-EX: a rule may claim only part of a vector (body water streaks write just _BaseColor.w). The clone copies the
+// other components from its base material when it is made, so RuntimeMaterialOverrides must not apply a colour to it a
+// second time, and must pass later changes of the base on. Main thread only.
+inline const VecPropOverride* PartialVecClaim(const PooledCloneKey& key, int propId) noexcept {
+  for (const auto& [id, ov] : key.vecs) {
+    if (id == propId) return (ov.mask & 0x0Fu) != 0x0Fu ? &ov : nullptr;
+  }
+  return nullptr;
+}
+
+inline bool CloneInheritsVec(void* clone, int propId) noexcept {
+  for (const auto& [key, entry] : pooledClones) {
+    if (entry && entry->clonedMat.Get() == clone) return PartialVecClaim(key, propId) != nullptr;
+  }
+  return false;
+}
+
+inline void RefreshInheritedVec(void* baseMat, int propId) noexcept {
+  for (const auto& [key, entry] : pooledClones) {
+    if (key.baseMat != baseMat || !entry || entry->baseMat.Get() != baseMat) continue;
+    const auto* claim = PartialVecClaim(key, propId);
+    void* clone = claim ? entry->clonedMat.Get() : nullptr;
+    if (!UnityApi::Alive(clone)) continue;
+    try { WriteVecOverrideToMaterial(clone, baseMat, propId, *claim); } catch (...) {}
+  }
+}
+
 // ---- Unified Hardware Flush ----
 inline void FlushRecord(RendererRecord& rec) {
   if (rec.helperInitDetached) {

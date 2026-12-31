@@ -1,4 +1,5 @@
 #pragma once
+#include "eiem_zh_tw.h"
 // EFF-EX module (ported onto upstream v2.0.32; included in TU6 eff_runtime_surface.cpp).
 namespace Entry {
 
@@ -857,7 +858,7 @@ void Frame() noexcept {
         auto* prof = req.character.empty() ? &cfg.global
                                            : (cfg.perChar.count(req.character) ? &cfg.perChar[req.character] : nullptr);
         if (!prof || prof->rules.empty()) {
-          lastSummary = u8"当前目标没有可对齐的部件规则";
+          lastSummary = EiemZhTw::Text(u8"当前目标没有可对齐的部件规则");
           continue;
         }
         const int iStart = (req.ruleIndex >= 0 && req.ruleIndex < int(prof->rules.size())) ? req.ruleIndex : 0;
@@ -882,7 +883,7 @@ void Frame() noexcept {
           }
           if (!foundMount || !foundRig) {
             ++failCount;
-            lastSummary = u8"未找到已挂载的活体角色，请先让目标角色上场并等待部件加载完成";
+            lastSummary = EiemZhTw::Text(u8"未找到已挂载的活体角色，请先让目标角色上场并等待部件加载完成");
             continue;
           }
           RuntimeStage::AccessoryRigBones rb;
@@ -905,7 +906,7 @@ void Frame() noexcept {
           if (res.ok && res.fallback && handTuned) {
             // Nothing was measured on this body: a default would wipe the user's own values.
             ++failCount;
-            lastSummary = std::string(u8"没有量到身体特征点，已保留原本的数值: ") + itemName;
+            lastSummary = std::string(EiemZhTw::Text(u8"没有量到身体特征点，已保留原本的数值: ")) + itemName;
             Log("[GLOBAL-ATTACH-AUTOALIGN-KEEP] char=%s part=%s zone=%s reason=%s",
                 foundRig->character.c_str(), r.source.c_str(), res.zone.c_str(), res.note.c_str());
           } else if (res.ok) {
@@ -915,14 +916,14 @@ void Frame() noexcept {
             r.uniformScale = (std::fabs(res.scale[0] - res.scale[1]) < 1e-4f && std::fabs(res.scale[1] - res.scale[2]) < 1e-4f);
             anyUpdated = true;
             ++okCount;
-            const char* modeZh = res.fallback ? u8"骨架估算" : u8"身体网格";
-            lastSummary = std::string(u8"已自动对齐 ") + itemName + " (" + modeZh + "/" + res.zone + ")";
+            const char* modeZh = res.fallback ? EiemZhTw::Text(u8"骨架估算") : EiemZhTw::Text(u8"身体网格");
+            lastSummary = std::string(EiemZhTw::Text(u8"已自动对齐 ")) + itemName + " (" + modeZh + "/" + res.zone + ")";
             Log("[GLOBAL-ATTACH-AUTOALIGN] char=%s part=%s zone=%s mode=%s pos=(%.4f,%.4f,%.4f) scale=%.3f",
                 foundRig->character.c_str(), r.source.c_str(), res.zone.c_str(), res.note.c_str(),
                 res.pos[0], res.pos[1], res.pos[2], res.scale[0]);
           } else {
             ++failCount;
-            lastSummary = std::string(u8"自动对齐失败: ") + res.note;
+            lastSummary = std::string(EiemZhTw::Text(u8"自动对齐失败: ")) + res.note;
             Log("[GLOBAL-ATTACH-AUTOALIGN-GAP] char=%s part=%s reason=%s",
                 foundRig->character.c_str(), r.source.c_str(), res.note.c_str());
           }
@@ -932,8 +933,8 @@ void Frame() noexcept {
         RuntimeControls::panel.globalAttachments.WriteConfig(std::move(cfg));
         RuntimeControls::panel.globalAttachments.SaveNow();
         if (okCount > 1) {
-          lastSummary = std::string(u8"已批量自动对齐 ") + std::to_string(okCount) + u8" 个部件" +
-                        (failCount > 0 ? (std::string(u8" (") + std::to_string(failCount) + u8" 个跳过)") : "");
+          lastSummary = std::string(EiemZhTw::Text(u8"已批量自动对齐 ")) + std::to_string(okCount) + EiemZhTw::Text(u8" 个部件") +
+                        (failCount > 0 ? (std::string(u8" (") + std::to_string(failCount) + EiemZhTw::Text(u8" 个跳过)")) : "");
         }
       }
       lastAlignMessage = lastSummary;

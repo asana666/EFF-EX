@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include "eiem_zh_tw.h"
 
 // Reusable SPF-inspired glass UI widgets & vector telemetry charts.
 namespace EiemPanelWidgets {
@@ -235,18 +236,18 @@ inline void DrawDualFrametimeGraph(const char* id, const EiemPerf::PerfSnapshot&
         dl->AddCircleFilled({sx, yForMs(fMs)}, 3.5f, frameLineCol);
         dl->AddCircleFilled({sx, yForMs(eMs)}, 3.0f, effLineCol);
         ImGui::BeginTooltip();
-        ImGui::Text(english ? "Total Frame: %.2f ms (%.0f FPS)" : u8"总帧时间: %.2f ms (%.0f FPS)",
+        ImGui::Text(english ? "Total Frame: %.2f ms (%.0f FPS)" : EiemZhTw::Text(u8"总帧时间: %.2f ms (%.0f FPS)"),
                     fMs, fMs > 0.1f ? 1000.f / fMs : 0.f);
         ImGui::TextColored(p.graphEffLine, english ? "EFF CPU:     %.3f ms" : u8"EFF CPU:     %.3f ms", eMs);
-        ImGui::TextColored(p.textSecondary, english ? "Game / GPU:  %.2f ms" : u8"游戏 / GPU:  %.2f ms", gMs);
+        ImGui::TextColored(p.textSecondary, english ? "Game / GPU:  %.2f ms" : EiemZhTw::Text(u8"游戏 / GPU:  %.2f ms"), gMs);
         if (snap.historyHitch[idx]) {
-          ImGui::TextColored(p.danger, "%s", english ? "[!] Hitch Spike" : u8"[!] 检测到掉帧卡顿尖峰");
+          ImGui::TextColored(p.danger, "%s", english ? "[!] Hitch Spike" : EiemZhTw::Text(u8"[!] 检测到掉帧卡顿尖峰"));
         }
         ImGui::EndTooltip();
       }
     }
   } else {
-    const char* waiting = english ? "Collecting frame samples..." : u8"正在采集帧时间曲线...";
+    const char* waiting = english ? "Collecting frame samples..." : EiemZhTw::Text(u8"正在采集帧时间曲线...");
     const ImVec2 ts = ImGui::CalcTextSize(waiting);
     dl->AddText({x0 + (w - ts.x) * 0.5f, y0 + (h - ts.y) * 0.5f}, U32(p.textMuted), waiting);
   }
@@ -254,7 +255,7 @@ inline void DrawDualFrametimeGraph(const char* id, const EiemPerf::PerfSnapshot&
   // Compact bottom legend
   const float ly = yBottom + 3.f;
   dl->AddRectFilled({x0, ly + 3.f}, {x0 + 10.f, ly + 8.f}, U32(p.graphFrameLine), 1.5f);
-  const char* l1 = english ? "Total Frame (ms)" : u8"总帧时 (ms)";
+  const char* l1 = english ? "Total Frame (ms)" : EiemZhTw::Text(u8"总帧时 (ms)");
   dl->AddText(ImGui::GetFont(), smallFont, {x0 + 14.f, ly}, U32(p.textSecondary), l1);
   const float x2 = x0 + 14.f + ImGui::CalcTextSize(l1).x * 0.85f + 16.f;
   dl->AddRectFilled({x2, ly + 3.f}, {x2 + 10.f, ly + 8.f}, U32(p.graphEffLine), 1.5f);
@@ -264,7 +265,7 @@ inline void DrawDualFrametimeGraph(const char* id, const EiemPerf::PerfSnapshot&
   if (x3 + 60.f < x0 + w) {
     dl->AddCircleFilled({x3 + 4.f, ly + 5.5f}, 3.f, U32(p.danger));
     dl->AddText(ImGui::GetFont(), smallFont, {x3 + 11.f, ly}, U32(p.textSecondary),
-                english ? "Hitch" : u8"卡顿尖峰");
+                english ? "Hitch" : EiemZhTw::Text(u8"卡顿尖峰"));
   }
 
   ImGui::PopID();

@@ -10,6 +10,7 @@
 #include <functional>
 #include <string>
 #include <vector>
+#include "eiem_zh_tw.h"
 
 namespace EiemPanelPerfView {
 
@@ -81,7 +82,7 @@ inline ImVec4 VerdictSoftBg(EiemPerf::VerdictKind kind, const Palette& p) noexce
 inline void DrawPerfDashboard(const EiemPerf::PerfSnapshot* snap, const Palette& p,
                               UiState& ui, const Callbacks& cb, bool english,
                               bool miniHudOn, bool canDisableAppearance) {
-  auto L = [&](const char* zh, const char* en) noexcept { return english ? en : zh; };
+  auto L = [&](const char* zh, const char* en) noexcept { return english ? en : EiemZhTw::Text(zh); };
 
   if (!snap) {
     ImGui::Spacing();
@@ -779,7 +780,7 @@ inline void DrawMiniPerfHud(const EiemPerf::PerfSnapshot* snap, const Palette& p
     }
   } else {
     dl->AddText(ImGui::GetFont(), smallF, {25.f, 10.f}, U32(p.textSecondary),
-                english ? "EFF Perf HUD · Waiting for frames..." : u8"EFF 性能浮窗 · 等待采样...");
+                english ? "EFF Perf HUD · Waiting for frames..." : EiemZhTw::Text(u8"EFF 性能浮窗 · 等待采样..."));
   }
 
   ImGui::End();

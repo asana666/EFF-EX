@@ -1,5 +1,6 @@
 #pragma once
 #include "eiem_control_panel.h"
+#include "eiem_zh_tw.h"
 #include "eiem_gui_images.h"
 #include "eiem_panel_theme.h"
 #include "eiem_panel_widgets.h"
@@ -93,6 +94,7 @@ class Window {
   std::exception_ptr pendingError;
   bool layoutsDrawn=false,regionApplied=false;
   bool english=false,showSettings=false,showPerf=false,showGameUi=false;
+  bool traditional=false; // EFF-EX: Traditional Chinese (eiem_zh_tw.h); never set together with english
   char gameUiFilter[160]{};
   EiemPanelTheme::Mode themeMode=EiemPanelTheme::Mode::Dark;
   float themeOpacity=0.96f;
@@ -172,7 +174,7 @@ class Window {
   uint64_t hudLastPerfVer=0;
   int hudLastThemeMode=-1, hudLastCorner=-1;
   float hudLastOpacity=-1.f;
-  bool hudLastEnglish=false;
+  bool hudLastEnglish=false,hudLastTraditional=false;
   RECT hudLastGameRect{};
   int savedAudioMixMode=1;
   double savedAudioMaxDist=20.0;
@@ -208,7 +210,20 @@ class Window {
   ULONGLONG saveLayoutAt=0;
   std::vector<RECT> appliedRegion;
   const char* Localized(const char* chinese,const char* translated) const {
-    return english?translated:chinese;
+    return english?translated:EiemZhTw::Text(chinese);
+  }
+  enum class Language {Simplified,Traditional,English};
+  Language CurrentLanguage() const noexcept {
+    return english?Language::English:traditional?Language::Traditional:Language::Simplified;
+  }
+  void SetLanguage(Language next) {
+    english=next==Language::English;
+    traditional=next==Language::Traditional;
+    EiemZhTw::SetActive(traditional);
+    cachedActionsSnap=nullptr;
+    cachedAllStageActionsSnap=nullptr;
+    cachedAllStageActions.clear();
+    if(hwnd)UpdateWindowTitle();
   }
   void ApplyPanelOpacity() noexcept {
     if(!hwnd)return;
@@ -250,8 +265,9 @@ class Window {
         panel.insWidth=std::min(w,UINT(std::max(420,GetSystemMetrics(SM_CXMAXTRACK))));
         panel.insHeight=std::min(h,UINT(std::max(320,GetSystemMetrics(SM_CYMAXTRACK))));
       }
-      if(strcmp(line,"Language=en")==0)panel.english=true;
-      if(strcmp(line,"Language=zh-CN")==0)panel.english=false;
+      if(strcmp(line,"Language=en")==0)panel.SetLanguage(Language::English);
+      if(strcmp(line,"Language=zh-CN")==0)panel.SetLanguage(Language::Simplified);
+      if(strcmp(line,"Language=zh-TW")==0)panel.SetLanguage(Language::Traditional);
       if(strncmp(line,"CharacterHex=",13)==0){
         std::string hex=line+13,decoded;
         if(hex.size()<=8192&&hex.size()%2==0){
@@ -327,7 +343,7 @@ class Window {
       constexpr char digits[]="0123456789abcdef";
       for(unsigned char c:panel.savedCharacter){hex.push_back(digits[c>>4]);hex.push_back(digits[c&15]);}
       output->appendf("[EFF][Ins]\nSize=%u,%u\nLanguage=%s\nCharacterHex=%s\nTab=%s\nSettings=%d\nFontSize=%.1f\nTheme=%s\nOpacity=%.2f\nPanelOpacity=%.2f\nMiniHud=%d\nMiniHudCorner=%d\n",
-                      panel.insWidth,panel.insHeight,panel.english?"en":"zh-CN",hex.c_str(),
+                      panel.insWidth,panel.insHeight,panel.english?"en":panel.traditional?"zh-TW":"zh-CN",hex.c_str(),
                       panel.selectedTab.c_str(),int(panel.showSettings),panel.fontSize,
                       panel.themeMode==EiemPanelTheme::Mode::Light?"light":"dark",
                       panel.themeOpacity,panel.panelOpacity,int(panel.miniHudEnabled),panel.miniHudCorner);
@@ -806,7 +822,7 @@ class Window {
     const bool rectChanged=!EqualRect(&screenGame,&hudLastGameRect);
     const bool visualChanged=!hudShown||curVer!=hudLastPerfVer||
                              int(themeMode)!=hudLastThemeMode||
-                             miniHudCorner!=hudLastCorner||english!=hudLastEnglish||
+                             miniHudCorner!=hudLastCorner||english!=hudLastEnglish||traditional!=hudLastTraditional||
                              std::fabs(themeOpacity-hudLastOpacity)>0.005f;
     if(!rectChanged&&!visualChanged)return;
     hudLastGameRect=screenGame;
@@ -895,7 +911,7 @@ class Window {
       hudLastThemeMode=int(themeMode);
       hudLastCorner=miniHudCorner;
       hudLastOpacity=themeOpacity;
-      hudLastEnglish=english;
+      hudLastEnglish=english;hudLastTraditional=traditional;
     }else{
       SetWindowPos(hudHwnd,HWND_TOPMOST,hx,hy,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
     }
@@ -1652,7 +1668,7 @@ class Window {
             const size_t nSlots=CountHumanStageSlots(*pkg->program,pkg->program->stages.at(stageId));
             if(nSlots>1){
               char badge[32];
-              std::snprintf(badge,sizeof(badge),english?" [%zuP]":u8" [%zu人]",nSlots);
+              std::snprintf(badge,sizeof(badge),Localized(u8" [%zu人]"," [%zuP]"),nSlots);
               full+=badge;
             }
           }
@@ -1700,7 +1716,7 @@ class Window {
         const size_t nSlots=CountHumanStageSlots(*pkg->program,pkg->program->stages.at(def.stage));
         if(nSlots>1){
           char badge[32];
-          std::snprintf(badge,sizeof(badge),english?" [%zuP]":u8" [%zu人]",nSlots);
+          std::snprintf(badge,sizeof(badge),Localized(u8" [%zu人]"," [%zuP]"),nSlots);
           full+=badge;
         }
         std::string col=def.collection;
@@ -1778,7 +1794,7 @@ class Window {
     for(size_t i=0;i<buckets.size();++i)byKey.emplace(buckets[i].key,i);
     if(!filterKey.empty()&&!byKey.count(filterKey))filterKey.clear();
     char hdr[128];
-    std::snprintf(hdr,sizeof(hdr),english?enHeader:zhHeader,buckets.size());
+    std::snprintf(hdr,sizeof(hdr),Localized(zhHeader,enHeader),buckets.size());
     ImGui::TextUnformatted(hdr);
     char allBuf[128];
     std::snprintf(allBuf,sizeof(allBuf),Localized(u8"全部动作（共 %zu 个）","All Actions (%zu)"),entries.size());
@@ -1786,7 +1802,7 @@ class Window {
     if(!filterKey.empty()){
       const auto& bk=buckets[byKey.at(filterKey)];
       char oneBuf[192];
-      std::snprintf(oneBuf,sizeof(oneBuf),english?"%s (%zu)":u8"%s（%zu 个动作）",bk.label.c_str(),bk.count);
+      std::snprintf(oneBuf,sizeof(oneBuf),Localized(u8"%s（%zu 个动作）","%s (%zu)"),bk.label.c_str(),bk.count);
       preview=oneBuf;
     }
     bool changed=false;
@@ -1795,7 +1811,7 @@ class Window {
       if(ImGui::Selectable(allBuf,filterKey.empty()))filterKey.clear();
       for(const auto& bk:buckets){
         char itemBuf[192];
-        std::snprintf(itemBuf,sizeof(itemBuf),english?"%s (%zu)":u8"%s（%zu 个动作）",bk.label.c_str(),bk.count);
+        std::snprintf(itemBuf,sizeof(itemBuf),Localized(u8"%s（%zu 个动作）","%s (%zu)"),bk.label.c_str(),bk.count);
         const bool sel=(filterKey==bk.key);
         ImGui::PushID(bk.key.c_str());
         if(ImGui::Selectable(itemBuf,sel)){filterKey=bk.key;changed=true;}
@@ -2563,7 +2579,7 @@ class Window {
         const std::string heading=(u.label!=u.id&&!u.label.empty())?u.label:std::string(Localized(u8"新建播放组 · 动作选择（仅设置下一组）","Next Group Action (does not alter running groups)"));
         if(visibleCount>1){
           char hdrBuf[128];
-          std::snprintf(hdrBuf,sizeof(hdrBuf),english?"%s (%zu)":u8"%s（共 %zu 个）",heading.c_str(),visibleCount);
+          std::snprintf(hdrBuf,sizeof(hdrBuf),Localized(u8"%s（共 %zu 个）","%s (%zu)"),heading.c_str(),visibleCount);
           ImGui::TextUnformatted(hdrBuf);
         }else{
           ImGui::TextUnformatted(heading.c_str());
@@ -3323,18 +3339,18 @@ class Window {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{14.f,12.f});
     if(ImGui::BeginChild("##settings_lang_card",{0.f,0.f},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY)){
       ImGui::TextColored(palette.accent,"%s",Localized(u8"界面语言 / Language","Interface Language"));
-      bool nextEnglish=english;
-      if(ImGui::RadioButton(u8"中文 (Chinese)",!english))nextEnglish=false;
+      const Language current=CurrentLanguage();
+      Language next=current;
+      if(ImGui::RadioButton(u8"简体中文",current==Language::Simplified))next=Language::Simplified;
       Item(Action::BrowseCharacter,"settings","zh-CN");
+      FlowSameLine(CalcRadioWidth(u8"繁體中文"));
+      if(ImGui::RadioButton(u8"繁體中文",current==Language::Traditional))next=Language::Traditional;
+      Item(Action::BrowseCharacter,"settings","zh-TW");
       FlowSameLine(CalcRadioWidth("English"));
-      if(ImGui::RadioButton("English",english))nextEnglish=true;
+      if(ImGui::RadioButton("English",current==Language::English))next=Language::English;
       Item(Action::BrowseCharacter,"settings","en");
-      if(english!=nextEnglish){
-        english=nextEnglish;
-        cachedActionsSnap=nullptr;
-        cachedAllStageActionsSnap=nullptr;
-        cachedAllStageActions.clear();
-        UpdateWindowTitle();
+      if(next!=current){
+        SetLanguage(next);
         saveLayoutAt=GetTickCount64();
       }
     }
@@ -5114,7 +5130,8 @@ class Window {
             if(!workProf.heartEyeUseMatcap){
               const char* patNamesZh[]={u8"爱心眼(晶莹)",u8"爱心眼(不透)",u8"星星 (Star)",u8"漩涡 (Swirl)",u8"十字闪光 (Sparkle)",u8"双重小爱心 (Twin Hearts)",u8"自订透明贴图 (.png / .dds)"};
               const char* patNamesEn[]={"Heart-Eye (Crystal)","Heart-Eye (Opaque)","Star","Hypno Swirl","Cross Sparkle","Twin Mini Hearts","Custom Texture (.png / .dds)"};
-              const char** patNames=english?patNamesEn:patNamesZh;
+              const char* patNames[7];
+              for(int i=0;i<7;++i)patNames[i]=Localized(patNamesZh[i],patNamesEn[i]);
               static constexpr int uiToPat[7]={0,6,1,2,3,4,5};
               static constexpr int patToUi[7]={0,2,3,4,5,6,1};
               int curUi=patToUi[std::clamp(workProf.heartPattern,0,6)];
@@ -5922,7 +5939,7 @@ class Window {
     const char* f10Lbl="F10";
     const char* f11Lbl=hiddenNow?Localized(u8"恢复##f11","Show##f11"):Localized(u8"隐藏##f11","Hide##f11");
     const char* layoutLbl=(width>=940)?Localized(u8"单栏##lay","1-Col##lay"):Localized(u8"双栏##lay","2-Col##lay");
-    const char* langLbl=english?"ZH":"EN";
+    const char* langLbl=english?u8"简###lang":traditional?"EN###lang":u8"繁###lang"; // names the next one
     const char* themeLbl=(themeMode==EiemPanelTheme::Mode::Dark)?Localized(u8"浅","L"):Localized(u8"暗","D");
     const char* hudLbl="HUD";
     const char* uiLbl=showGameUi?Localized(u8"返回###game_ui","Back###game_ui"):Localized(u8"游戏 UI###game_ui","Game UI###game_ui");
@@ -5992,11 +6009,11 @@ class Window {
       ImGui::SameLine(0.f,sp);
 
       if(DrawNavPill(langLbl,false,palette)){
-        english=!english;
-        cachedActionsSnap=nullptr;cachedAllStageActionsSnap=nullptr;cachedAllStageActions.clear();
-        UpdateWindowTitle();saveLayoutAt=GetTickCount64()+300;
+        SetLanguage(english?Language::Simplified:traditional?Language::English:Language::Traditional);
+        saveLayoutAt=GetTickCount64()+300;
       }
-      if(TooltipHovered())WrappedTooltip(Localized(u8"切换界面语言 (中 / EN)","Switch language (ZH / EN)"));
+      Item(Action::BrowseCharacter,"header","language");
+      if(TooltipHovered())WrappedTooltip(Localized(u8"切换界面语言 (简 / 繁 / EN)","Switch language (Simplified / Traditional / EN)"));
       ImGui::SameLine(0.f,sp);
 
       if(DrawNavPill(themeLbl,false,palette)){
@@ -6763,6 +6780,11 @@ public:
     if(ImGui::Begin("##gpu_probe_test",nullptr,ImGuiWindowFlags_NoDecoration))DrawGpuProbe();
     ImGui::End();
   }
+  void TestDraw() {
+    width=UINT(ImGui::GetIO().DisplaySize.x);height=UINT(ImGui::GetIO().DisplaySize.y);
+    Draw();
+  }
+  const char* TestText(const char* zh,const char* en) const {return Localized(zh,en);}
   void TestDrawGameUi(bool en) {
     english=en;
     width=UINT(ImGui::GetIO().DisplaySize.x);height=UINT(ImGui::GetIO().DisplaySize.y);

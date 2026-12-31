@@ -2,6 +2,7 @@
 #include "eiem_resource_directory.h"
 #include "eiem_control_program.h"
 #include "eiem_string_util.h"
+#include "eiem_zh_tw.h"
 #include <string_view>
 
 namespace EiemCharacterMods {
@@ -34,14 +35,14 @@ inline bool IsCharacterOrNpcGroup(std::string_view id) noexcept {
 }
 inline const char* CategoryLabel(Category cat,bool english) noexcept {
   switch(cat){
-    case Category::Characters:return english?"Characters":u8"角色";
-    case Category::Weapons:return english?"Weapons":u8"武器";
-    case Category::Actions:return english?"Actions":u8"动作";
-    case Category::Effects:return english?"Effects":u8"特效";
-    case Category::Functions:return english?"Global":u8"全局";
-    case Category::Other:return english?"Other":u8"其它";
+    case Category::Characters:return english?"Characters":EiemZhTw::Text(u8"角色");
+    case Category::Weapons:return english?"Weapons":EiemZhTw::Text(u8"武器");
+    case Category::Actions:return english?"Actions":EiemZhTw::Text(u8"动作");
+    case Category::Effects:return english?"Effects":EiemZhTw::Text(u8"特效");
+    case Category::Functions:return english?"Global":EiemZhTw::Text(u8"全局");
+    case Category::Other:return english?"Other":EiemZhTw::Text(u8"其它");
   }
-  return english?"Other":u8"其它";
+  return english?"Other":EiemZhTw::Text(u8"其它");
 }
 inline std::string LowerAscii(std::string_view text) {
   return EiemStringUtil::LowerAscii(text);
@@ -155,7 +156,7 @@ inline constexpr OperatorNameEntry kKnownOperators[]={
 inline const char* KnownOperatorName(std::string_view id,bool english) noexcept {
   const auto code=ShortCharacterCode(id);
   for(const auto& row:kKnownOperators){
-    if(code==row.code)return english?row.en:row.zh;
+    if(code==row.code)return english?row.en:EiemZhTw::Text(row.zh);
   }
   return nullptr;
 }
@@ -165,20 +166,20 @@ inline const char* WeaponTypeLabel(std::string_view wpnId,bool english) noexcept
   const auto sep=rest.find('_');
   if(sep==std::string_view::npos||sep==0)return nullptr;
   const auto kind=LowerAscii(rest.substr(0,sep));
-  if(kind=="sword")return english?"Sword":u8"单手剑";
-  if(kind=="claym")return english?"Greatsword":u8"双手剑";
-  if(kind=="lance")return english?"Polearm":u8"长柄武器";
-  if(kind=="pistol")return english?"Handcannon":u8"手铳";
-  if(kind=="funnel")return english?"Arts Unit":u8"施术单元";
+  if(kind=="sword")return english?"Sword":EiemZhTw::Text(u8"单手剑");
+  if(kind=="claym")return english?"Greatsword":EiemZhTw::Text(u8"双手剑");
+  if(kind=="lance")return english?"Polearm":EiemZhTw::Text(u8"长柄武器");
+  if(kind=="pistol")return english?"Handcannon":EiemZhTw::Text(u8"手铳");
+  if(kind=="funnel")return english?"Arts Unit":EiemZhTw::Text(u8"施术单元");
   return nullptr;
 }
 inline std::string TargetDisplayLabel(const std::string& id,bool english,
     const std::map<std::string,std::string>* liveNames=nullptr) {
-  if(id==Actions)return english?"Actions":u8"动作";
-  if(id==Effects)return english?"Effects":u8"特效";
-  if(id==GlobalRules)return english?"Global Rules":u8"全局规则";
-  if(id==UiMods)return english?"UI":u8"UI 界面";
-  if(id.empty())return english?"World & Other Mods":u8"场景与其它 Mod";
+  if(id==Actions)return english?"Actions":EiemZhTw::Text(u8"动作");
+  if(id==Effects)return english?"Effects":EiemZhTw::Text(u8"特效");
+  if(id==GlobalRules)return english?"Global Rules":EiemZhTw::Text(u8"全局规则");
+  if(id==UiMods)return english?"UI":EiemZhTw::Text(u8"UI 界面");
+  if(id.empty())return english?"World & Other Mods":EiemZhTw::Text(u8"场景与其它 Mod");
   auto findLive=[&](const std::string& key)->std::string {
     if(!liveNames)return {};
     if(auto it=liveNames->find(key);it!=liveNames->end()&&!it->second.empty())return it->second;

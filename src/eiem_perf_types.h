@@ -8,6 +8,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include "eiem_zh_tw.h"
 
 // Pure C++17 performance diagnostics & stutter attribution data model.
 // Zero Windows/Unity/ImGui dependencies so it can be shared across TU4 (UI),
@@ -40,16 +41,16 @@ constexpr size_t kMaxDemandEvents = 24;
 
 inline const char* BucketName(Bucket b, bool english) noexcept {
   switch (b) {
-    case Bucket::Reload:          return english ? "Reload / Scene"   : u8"重载与场景";
-    case Bucket::InputInteract:   return english ? "Input / 3D Inter" : u8"输入与3D交互";
-    case Bucket::Animation:       return english ? "Animation / Rig"  : u8"骨骼与动画";
-    case Bucket::Shapes:          return english ? "Shapes / Parts"   : u8"部件与形态键";
-    case Bucket::ClothPhysics:    return english ? "Cloth / Physics"  : u8"物理与布料";
-    case Bucket::SurfaceMaterial: return english ? "Surface / Mat"    : u8"材质与表面规则";
-    case Bucket::StageAudio:      return english ? "Stage / Audio"    : u8"舞台与音频";
-    case Bucket::DemandIo:        return english ? "Mod Demand Load"  : u8"按需加载准备";
-    case Bucket::ForceLod:        return english ? "LOD0 Control"     : u8"LOD0 控制";
-    default:                      return english ? "Other"            : u8"其他";
+    case Bucket::Reload:          return english ? "Reload / Scene"   : EiemZhTw::Text(u8"重载与场景");
+    case Bucket::InputInteract:   return english ? "Input / 3D Inter" : EiemZhTw::Text(u8"输入与3D交互");
+    case Bucket::Animation:       return english ? "Animation / Rig"  : EiemZhTw::Text(u8"骨骼与动画");
+    case Bucket::Shapes:          return english ? "Shapes / Parts"   : EiemZhTw::Text(u8"部件与形态键");
+    case Bucket::ClothPhysics:    return english ? "Cloth / Physics"  : EiemZhTw::Text(u8"物理与布料");
+    case Bucket::SurfaceMaterial: return english ? "Surface / Mat"    : EiemZhTw::Text(u8"材质与表面规则");
+    case Bucket::StageAudio:      return english ? "Stage / Audio"    : EiemZhTw::Text(u8"舞台与音频");
+    case Bucket::DemandIo:        return english ? "Mod Demand Load"  : EiemZhTw::Text(u8"按需加载准备");
+    case Bucket::ForceLod:        return english ? "LOD0 Control"     : EiemZhTw::Text(u8"LOD0 控制");
+    default:                      return english ? "Other"            : EiemZhTw::Text(u8"其他");
   }
 }
 
@@ -354,9 +355,9 @@ inline void ClassifyVerdict(PerfSnapshot& snap) {
     snap.verdict = VerdictKind::Mixed;
     snap.culpritModId.clear();
     snap.culpritModLabel.clear();
-    snap.verdictHeadlineZh = titleZh;
+    snap.verdictHeadlineZh = EiemZhTw::Text(titleZh);
     snap.verdictHeadlineEn = titleEn;
-    snap.verdictDetailZh = detailZh;
+    snap.verdictDetailZh = EiemZhTw::Text(detailZh);
     snap.verdictDetailEn = detailEn;
   };
   if (sampling) {
@@ -387,7 +388,7 @@ inline void ClassifyVerdict(PerfSnapshot& snap) {
     }
     if (ab.lodMode != 0) {
       std::snprintf(zh, sizeof(zh),
-          u8"隐藏 Mod 并恢复游戏原生 LOD 后，帧率 %+.1f%%，EFF CPU 耗时 %+.2f ms。差值包含两项变化，不能单独归因于某个 Mod 或 LOD0。",
+          EiemZhTw::Text(u8"隐藏 Mod 并恢复游戏原生 LOD 后，帧率 %+.1f%%，EFF CPU 耗时 %+.2f ms。差值包含两项变化，不能单独归因于某个 Mod 或 LOD0。"),
           gain, -effDelta);
       std::snprintf(en, sizeof(en),
           "Mods hidden and native LOD restored: FPS %+.1f%%, EFF CPU %+.2f ms. This measures both changes, not one Mod or LOD0 alone.",
@@ -399,7 +400,7 @@ inline void ClassifyVerdict(PerfSnapshot& snap) {
       if (effDelta >= 2.0f) {
         snap.verdict = VerdictKind::ModCpuHeavy;
         std::snprintf(zh, sizeof(zh),
-            u8"A/B 实测：隐藏 Mod 后帧率提升 %.1f%%（EFF CPU 减少 %.2f ms），瓶颈在 EFF/Mod CPU 逻辑（最大项：%s）",
+            EiemZhTw::Text(u8"A/B 实测：隐藏 Mod 后帧率提升 %.1f%%（EFF CPU 减少 %.2f ms），瓶颈在 EFF/Mod CPU 逻辑（最大项：%s）"),
             gain, effDelta, BucketName(topBucket, false));
         std::snprintf(en, sizeof(en),
             "A/B Verified: Hiding Mods raised FPS by %.1f%% (EFF CPU -%.2f ms); bottleneck is EFF/Mod CPU (%s)",
@@ -407,15 +408,15 @@ inline void ClassifyVerdict(PerfSnapshot& snap) {
       } else {
         snap.verdict = VerdictKind::ModGpuVramHeavy;
         std::snprintf(zh, sizeof(zh),
-            u8"A/B 实测：隐藏 Mod 后帧率提升 %.1f%%（EFF CPU 仅 %.2f ms，显存变化 %+.0f MB），瓶颈在 Mod 模型面数或高分辨率贴图 GPU 渲染",
+            EiemZhTw::Text(u8"A/B 实测：隐藏 Mod 后帧率提升 %.1f%%（EFF CPU 仅 %.2f ms，显存变化 %+.0f MB），瓶颈在 Mod 模型面数或高分辨率贴图 GPU 渲染"),
             gain, snap.abTest.onEffMs, -vramDelta);
         std::snprintf(en, sizeof(en),
             "A/B Verified: Hiding Mods raised FPS by %.1f%% (EFF CPU only %.2f ms, VRAM %+.0f MB); bottleneck is Mod GPU geometry/textures",
             gain, snap.abTest.onEffMs, -vramDelta);
       }
       snap.verdictHeadlineZh = snap.verdict == VerdictKind::ModCpuHeavy
-          ? u8"A/B 归因：插件 / Mod CPU 开销偏高"
-          : u8"A/B 归因：Mod 高模 / 贴图 GPU 负载偏高";
+          ? EiemZhTw::Text(u8"A/B 归因：插件 / Mod CPU 开销偏高")
+          : EiemZhTw::Text(u8"A/B 归因：Mod 高模 / 贴图 GPU 负载偏高");
       snap.verdictHeadlineEn = snap.verdict == VerdictKind::ModCpuHeavy
           ? "A/B Verdict: EFF / Mod CPU Overhead"
           : "A/B Verdict: Mod GPU / VRAM Load";
@@ -426,12 +427,12 @@ inline void ClassifyVerdict(PerfSnapshot& snap) {
     if (snap.abTest.onFps < 50.f && gain < 5.f) {
       snap.verdict = VerdictKind::GameBottleneck;
       std::snprintf(zh, sizeof(zh),
-          u8"A/B 实测：隐藏全部 Mod 后帧率几乎无变化（开启 %.1f FPS vs 隐藏 %.1f FPS，EFF 仅 %.2f ms），卡顿主要来自游戏本体或系统/驱动",
+          EiemZhTw::Text(u8"A/B 实测：隐藏全部 Mod 后帧率几乎无变化（开启 %.1f FPS vs 隐藏 %.1f FPS，EFF 仅 %.2f ms），卡顿主要来自游戏本体或系统/驱动"),
           snap.abTest.onFps, snap.abTest.offFps, snap.abTest.onEffMs);
       std::snprintf(en, sizeof(en),
           "A/B Verified: Hiding all Mods barely changed FPS (ON %.1f vs OFF %.1f FPS, EFF %.2f ms); bottleneck is the base game or system",
           snap.abTest.onFps, snap.abTest.offFps, snap.abTest.onEffMs);
-      snap.verdictHeadlineZh = u8"A/B 归因：非 Mod 导致（游戏本体 / 系统瓶颈）";
+      snap.verdictHeadlineZh = EiemZhTw::Text(u8"A/B 归因：非 Mod 导致（游戏本体 / 系统瓶颈）");
       snap.verdictHeadlineEn = "A/B Verdict: Base Game / System Bottleneck";
       snap.verdictDetailZh = zh;
       snap.verdictDetailEn = en;
@@ -459,7 +460,7 @@ inline void ClassifyVerdict(PerfSnapshot& snap) {
     }
     if (cpuHigh) {
       char zh[384]{}, en[384]{};
-      std::snprintf(zh, sizeof(zh), u8"热点：%s（%.2f ms）。此项包含场景更新，不能直接归因于某个 Mod。",
+      std::snprintf(zh, sizeof(zh), EiemZhTw::Text(u8"热点：%s（%.2f ms）。此项包含场景更新，不能直接归因于某个 Mod。"),
                     BucketName(topBucket, false), topBucketMs);
       std::snprintf(en, sizeof(en), "Hotspot: %s (%.2f ms). This includes scene updates and cannot isolate any single Mod.",
                     BucketName(topBucket, true), topBucketMs);
@@ -469,11 +470,11 @@ inline void ClassifyVerdict(PerfSnapshot& snap) {
   }
   if (cpuHigh) {
     snap.verdict = VerdictKind::ModCpuHeavy;
-    snap.verdictHeadlineZh = u8"插件 CPU 偏高";
+    snap.verdictHeadlineZh = EiemZhTw::Text(u8"插件 CPU 偏高");
     snap.verdictHeadlineEn = "High EFF CPU Overhead";
     char zh[384]{}, en[384]{};
     std::snprintf(zh, sizeof(zh),
-        u8"EFF 每帧耗时 %.2f ms（占总帧时 %.1f%%），热点子系统：%s（%.2f ms）。建议检查对应物理/规则或高频繁更新脚本。",
+        EiemZhTw::Text(u8"EFF 每帧耗时 %.2f ms（占总帧时 %.1f%%），热点子系统：%s（%.2f ms）。建议检查对应物理/规则或高频繁更新脚本。"),
         snap.effAvgMs, snap.effSharePct, BucketName(topBucket, false), topBucketMs);
     std::snprintf(en, sizeof(en),
         "EFF spends %.2f ms/frame (%.1f%% of frame time); hotspot: %s (%.2f ms).",
@@ -486,17 +487,17 @@ inline void ClassifyVerdict(PerfSnapshot& snap) {
   if (snap.vramOverBudget || (snap.vramNearBudget && snap.totalActiveModVramBytes >= (256ULL << 20))) {
     snap.verdict = VerdictKind::ModGpuVramHeavy;
     snap.verdictHeadlineZh = snap.vramOverBudget
-        ? u8"显存溢出告警（可能触发共享内存换页暴卡）"
-        : u8"显存接近上限（Mod 贴图负载偏高）";
+        ? EiemZhTw::Text(u8"显存溢出告警（可能触发共享内存换页暴卡）")
+        : EiemZhTw::Text(u8"显存接近上限（Mod 贴图负载偏高）");
     snap.verdictHeadlineEn = snap.vramOverBudget
         ? "VRAM Over Budget (Paging Stutter Risk)"
         : "VRAM Near Budget (Heavy Mod Textures)";
     const double activeModMb = double(snap.totalActiveModVramBytes) / (1024.0 * 1024.0);
     char zh[384]{}, en[384]{};
     std::snprintf(zh, sizeof(zh),
-        u8"当前显存 %.0f / %.0f MB（%.0f%%），在场 Mod 估算贴图显存 %.0f MB%s。建议降低 8K/4K 贴图分辨率或设置 mod_texture_max_size。",
+        EiemZhTw::Text(u8"当前显存 %.0f / %.0f MB（%.0f%%），在场 Mod 估算贴图显存 %.0f MB%s。建议降低 8K/4K 贴图分辨率或设置 mod_texture_max_size。"),
         snap.vramUsedMb, snap.vramBudgetMb, vramRatio * 100.f, activeModMb,
-        snap.culpritModLabel.empty() ? "" : (std::string(u8"，最大占用：") + snap.culpritModLabel).c_str());
+        snap.culpritModLabel.empty() ? "" : (std::string(EiemZhTw::Text(u8"，最大占用：")) + snap.culpritModLabel).c_str());
     std::snprintf(en, sizeof(en),
         "VRAM %.0f / %.0f MB (%.0f%%); active Mods ~%.0f MB%s. Lower 8K/4K textures or configure mod_texture_max_size.",
         snap.vramUsedMb, snap.vramBudgetMb, vramRatio * 100.f, activeModMb,
@@ -511,23 +512,23 @@ inline void ClassifyVerdict(PerfSnapshot& snap) {
       (activeModMbForTex >= 256.0 || (snap.texBudgetMb > 64.f && activeModMbForTex >= double(snap.texBudgetMb) * 0.15));
   if (snap.texStreamOverBudget && modsSubstantialForPool) {
     snap.verdict = VerdictKind::ModGpuVramHeavy;
-    snap.verdictHeadlineZh = u8"Unity 贴图流式池承压（Mod 贴图占比偏高）";
+    snap.verdictHeadlineZh = EiemZhTw::Text(u8"Unity 贴图流式池承压（Mod 贴图占比偏高）");
     snap.verdictHeadlineEn = "Unity Texture Streaming Pool Starved (Heavy Mod Textures)";
     char zh[384]{}, en[384]{};
     if (snap.texNonStreamAvailable) {
       std::snprintf(zh, sizeof(zh),
-          u8"Unity 贴图非流式常驻 %.0f MB / 当前 %.0f MB 逼近或超出 %.0f MB 预算，且在场 Mod 已加载约 %.0f MB%s。建议限制 8K/无Mip 贴图或调低 mod_texture_max_size。",
+          EiemZhTw::Text(u8"Unity 贴图非流式常驻 %.0f MB / 当前 %.0f MB 逼近或超出 %.0f MB 预算，且在场 Mod 已加载约 %.0f MB%s。建议限制 8K/无Mip 贴图或调低 mod_texture_max_size。"),
           snap.texNonStreamMb, snap.texCurrentMb, snap.texBudgetMb, activeModMbForTex,
-          snap.culpritModLabel.empty() ? "" : (std::string(u8"，最大占用：") + snap.culpritModLabel).c_str());
+          snap.culpritModLabel.empty() ? "" : (std::string(EiemZhTw::Text(u8"，最大占用：")) + snap.culpritModLabel).c_str());
       std::snprintf(en, sizeof(en),
           "Unity non-streaming textures %.0f MB / current %.0f MB press %.0f MB budget with ~%.0f MB loaded Mods%s. Cap 8K/single-mip textures or lower mod_texture_max_size.",
           snap.texNonStreamMb, snap.texCurrentMb, snap.texBudgetMb, activeModMbForTex,
           snap.culpritModLabel.empty() ? "" : (std::string(", top Mod: ") + snap.culpritModLabel).c_str());
     } else {
       std::snprintf(zh, sizeof(zh),
-          u8"Unity 全游戏贴图当前 %.0f MB（目标 %.0f MB）超出 %.0f MB 流式预算，且在场 Mod 已加载约 %.0f MB%s。建议检查高分辨率贴图或调低 mod_texture_max_size。",
+          EiemZhTw::Text(u8"Unity 全游戏贴图当前 %.0f MB（目标 %.0f MB）超出 %.0f MB 流式预算，且在场 Mod 已加载约 %.0f MB%s。建议检查高分辨率贴图或调低 mod_texture_max_size。"),
           snap.texCurrentMb, snap.texTargetMb, snap.texBudgetMb, activeModMbForTex,
-          snap.culpritModLabel.empty() ? "" : (std::string(u8"，最大占用：") + snap.culpritModLabel).c_str());
+          snap.culpritModLabel.empty() ? "" : (std::string(EiemZhTw::Text(u8"，最大占用：")) + snap.culpritModLabel).c_str());
       std::snprintf(en, sizeof(en),
           "Unity texture pool %.0f MB (target %.0f MB) exceeds %.0f MB budget with ~%.0f MB loaded Mods%s. Lower high-res textures or mod_texture_max_size.",
           snap.texCurrentMb, snap.texTargetMb, snap.texBudgetMb, activeModMbForTex,
@@ -540,7 +541,7 @@ inline void ClassifyVerdict(PerfSnapshot& snap) {
 
   if (recentDemandSpike || (snap.bucketPeakMs[static_cast<size_t>(Bucket::DemandIo)] >= 150.f && snap.hitchCountRecent > 0)) {
     snap.verdict = VerdictKind::ModLoadHitch;
-    snap.verdictHeadlineZh = u8"检测到 Mod 按需加载瞬时卡顿";
+    snap.verdictHeadlineZh = EiemZhTw::Text(u8"检测到 Mod 按需加载瞬时卡顿");
     snap.verdictHeadlineEn = "Mod On-Demand Load Hitch Detected";
     const float ms = !snap.demandLoads.empty() ? snap.demandLoads.front().prepareMs
                                                : snap.bucketPeakMs[static_cast<size_t>(Bucket::DemandIo)];
@@ -549,8 +550,8 @@ inline void ClassifyVerdict(PerfSnapshot& snap) {
         : (topPrep ? topPrep->label : snap.culpritModLabel);
     char zh[384]{}, en[384]{};
     std::snprintf(zh, sizeof(zh),
-        u8"最近角色/场景切换触发了 Mod 资源打包准备（%.0f ms%s），属于一次性加载抖动，稳态帧时正常。",
-        ms, who.empty() ? "" : (std::string(u8"，涉及：") + who).c_str());
+        EiemZhTw::Text(u8"最近角色/场景切换触发了 Mod 资源打包准备（%.0f ms%s），属于一次性加载抖动，稳态帧时正常。"),
+        ms, who.empty() ? "" : (std::string(EiemZhTw::Text(u8"，涉及：")) + who).c_str());
     std::snprintf(en, sizeof(en),
         "Recent scene/character load prepared Mod resources (%.0f ms%s); one-time load hitch, steady-state frame time is fine.",
         ms, who.empty() ? "" : (std::string(", mods: ") + who).c_str());
@@ -567,11 +568,11 @@ inline void ClassifyVerdict(PerfSnapshot& snap) {
   }
   if (slow && snap.effAvgMs < 1.2f) {
     snap.verdict = VerdictKind::GameBottleneck;
-    snap.verdictHeadlineZh = u8"EFF CPU 极低，瓶颈在 GPU 渲染或游戏本体";
+    snap.verdictHeadlineZh = EiemZhTw::Text(u8"EFF CPU 极低，瓶颈在 GPU 渲染或游戏本体");
     snap.verdictHeadlineEn = "Low EFF CPU; GPU or Base Game Bottleneck";
     char zh[384]{}, en[384]{};
     std::snprintf(zh, sizeof(zh),
-        u8"EFF 自身仅占 %.2f ms/帧（%.1f%%），当前平均帧时 %.1f ms（1%% Low %.0f FPS）。点击「3秒卡顿归因」可自动隐藏 Mod 实测是否为 Mod 高模/贴图 GPU 开销。",
+        EiemZhTw::Text(u8"EFF 自身仅占 %.2f ms/帧（%.1f%%），当前平均帧时 %.1f ms（1%% Low %.0f FPS）。点击「3秒卡顿归因」可自动隐藏 Mod 实测是否为 Mod 高模/贴图 GPU 开销。"),
         snap.effAvgMs, snap.effSharePct, snap.avgFrameMs, snap.p1LowFps);
     std::snprintf(en, sizeof(en),
         "EFF itself uses only %.2f ms/frame (%.1f%%) while frame time is %.1f ms (1%% Low %.0f FPS). Run '3s A/B Test' to isolate Mod GPU cost vs base game.",
@@ -582,11 +583,11 @@ inline void ClassifyVerdict(PerfSnapshot& snap) {
   }
 
   snap.verdict = VerdictKind::Healthy;
-  snap.verdictHeadlineZh = u8"运行健康 · EFF 性能开销极低";
+  snap.verdictHeadlineZh = EiemZhTw::Text(u8"运行健康 · EFF 性能开销极低");
   snap.verdictHeadlineEn = "Healthy · Minimal EFF Overhead";
   char zh[384]{}, en[384]{};
   std::snprintf(zh, sizeof(zh),
-      u8"当前 %.0f FPS（1%% Low %.0f FPS），EFF 每帧仅 %.2f ms（占帧时 %.1f%%），显存与内存处于安全区间。",
+      EiemZhTw::Text(u8"当前 %.0f FPS（1%% Low %.0f FPS），EFF 每帧仅 %.2f ms（占帧时 %.1f%%），显存与内存处于安全区间。"),
       snap.currentFps, snap.p1LowFps, snap.effAvgMs, snap.effSharePct);
   std::snprintf(en, sizeof(en),
       "Running at %.0f FPS (1%% Low %.0f FPS); EFF uses %.2f ms/frame (%.1f%%), RAM/VRAM within safe limits.",

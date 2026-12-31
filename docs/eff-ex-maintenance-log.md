@@ -2,7 +2,7 @@
 
 > **用途**：記錄 EFF-EX 每次同步上游與修正時做了什麼、目前狀態、還沒做完的事。之後接手時（不論人或 AI）先讀這份，不需要重新翻對話。
 > 每次有新動作就更新「目前狀態」和「待辦」，並在「時間軸」最上面加一筆。
-> 最後更新：2026-12-31 14:55（台北時間）
+> 最後更新：2026-12-31 15:13（台北時間）
 
 ## 作業規則（使用者指定）
 
@@ -17,8 +17,8 @@
 
 | 項目 | 狀態 |
 | --- | --- |
-| 版本 | **EFF-EX v1.2**（`VERSION` 第一行 `1.2`），上游基準 ssice-a/EFF **v2.0.47**（`a75ed45`，12-31 14:35 併入，尚未在遊戲內實測） |
-| GitHub `asana666/EFF-EX` main | 基準 `fa14e68` ＋ v1.2 維護紀錄提交（2026-12-29 發布 tag `v1.2`），上游基準 v2.0.43 |
+| 版本 | **EFF-EX v1.2**（`VERSION` 第一行 `1.2`），上游基準 ssice-a/EFF **v2.0.47**（`a75ed45`，12-31 14:35 併入，已提交並推送為 `a1720c1`，尚未在遊戲內實測） |
+| GitHub `asana666/EFF-EX` main | `a1720c1`（2026-12-31 14:54，上游 v2.0.47 合併與 UID「記住我的選擇」在同一個提交）。最近一次發布是 2026-12-29 的 tag `v1.2` |
 | 本機原始碼 | `C:\Users\asus\Desktop\EFF-EX\repo`（已通過 MSVC x64 完整建置與遊戲實測） |
 | 換行 | 使用者資料夾由 Windows git checkout，檔案是 **CRLF**。之後寫入檔案請維持 CRLF，避免整檔 diff |
 | 建置／實測 | v1.2（`fa14e68`）已於 2026-12-29 16:58 建置並部署至遊戲 `plugin\eff.dll`（12,601,344 bytes，`SHA256: B1A15E6CC3BDD863FE78367D2B6BD43D496045CA3236F852953845A7D6E20288`），切主控雨水／清晰水流零延遲、關閉覆寫即時還原與半透衣物下發光淫紋均已實測驗證 |
@@ -27,6 +27,7 @@
 
 ## 待辦
 
+- [ ] **Ins 面板繁體中文**：12-31 15:13 新增並通過編譯與測試，等遊戲內實測（步驟見時間軸）。
 - [ ] **UID 開關「記住我的選擇」**：12-31 14:55 新增並通過編譯與測試，等遊戲內實測（步驟見時間軸）。
 - [ ] **併上游 v2.0.47**：12-31 14:35 合併並通過編譯與測試，等遊戲內實測（步驟見時間軸）。
 - [x] **清晰水流的膚色與三檔**：12-31 修改（`7a8dbba`），使用者同日遊戲內實測，回報「水流與IK都正常」。
@@ -65,6 +66,31 @@
   - 合成後釋放快取，省 RAM。
 
 ## 時間軸（新的在上）
+
+### 2026-12-31 15:13 — Ins 面板新增繁體中文
+
+使用者選擇「對照表」做法。**尚未在遊戲內實測。**
+
+- **用法**：設定頁「界面语言」多一個「繁體中文」；標題列的語言按鈕改成「简 → 繁 → EN」輪流切換，按鈕上寫的是下一個語言。點了馬上生效，存進 `eff_ui.ini`（`Language=zh-TW`）。預設仍是簡體。
+- **做法**：程式裡的簡體原文不動，把它當成鍵去查 `src/eiem_zh_tw.h`（952 條，台灣用語）。查不到就顯示簡體。
+  - 面板文字都經過 `Localized`，只改那一處；性能頁是 `L`。
+  - 不經過它們的地方改呼叫 `EiemZhTw::Text`：`eiem_character_mods.h`、`eiem_panel_widgets.h`、`eiem_panel_perf_view.h`、`eiem_perf_types.h`、`eiem_entry_perf_monitor.h`、`eiem_entry_global_attachments.h`、`eiem_entry_stage_spawn.h`。
+  - 角色選單的「[在场]」等文字是遊戲主執行緒產生的，切換語言時 `PublishGlobalStageChoices` 會重建一次。
+- **不會變成繁體**：Mod 作者寫的名稱與選項、從遊戲讀到的角色名稱、`eff_log.txt`。匯出的效能報告是中英並列，面板選繁體時中文部分就是繁體。
+- **驗證**（暫存副本，沒有動到使用者的 `bin`）
+  - `build.bat`（DLL 12,835,328 bytes，比上一版多約 64 KB）、正式 DLL 檢查、DLL 載入、作者目錄測試通過。
+  - `control_panel_smoke` 五種模式通過，其中 `--zh-tw` 是新增的：每一條都查得到、點設定頁與標題列切換、存檔後重開仍是繁體、微軟雅黑沒有缺漢字（▶、✓ 兩個符號本來就沒有，簡體原文也用了）。
+  - `runtime_shape_bridge_smoke` 五種模式、時間軸、遊戲 UI、LOD0、快捷鍵可見度測試通過。
+  - 查表時間實測每次約 30 奈秒；一個畫面以 200 段文字計，約 0.006 毫秒。沒選繁體時不查表。
+  - 用測試程式擷取 10 個頁面看過，沒有缺字或文字被切掉。性能頁與需要場上角色的內容在測試程式裡沒有資料，要在遊戲內看。
+- **確認只改到語言**（使用者要求，同日再查一次，對照 `a1720c1`）
+  - 拿掉 `EiemZhTw::Text(...)` 包裝與 include 後，8 個原有檔案裡 6 個和提交前一字不差。
+  - 其餘差異只有兩處：`eiem_control_panel_win32.h` 的語言狀態、選項、按鈕、存檔，與測試用函式；`eiem_entry_stage_spawn.h` 在切進或切出繁體時重建角色清單的文字。
+  - 沒有程式拿面板文字做比較、當識別碼或存檔。`KnownCharacterZhName` 有兩處用在判斷，但只看有沒有這個角色。
+  - 搜尋框比對的是畫面上顯示的文字，所以選繁體時要用繁體字找角色（代號照舊可用）。
+  - 新舊版各擷取 10 頁 × 簡體／英文比對：`eff_ui.ini` 內容相同，畫面只差語言按鈕（旁邊按鈕跟著移位）和設定頁語言選項。另有 610 個零星像素不同，舊版改變先畫的字之後跟自己比也有同樣的差異，是字型貼圖排列造成的。
+- **實測步驟**：Ins → 設定 → 選「繁體中文」，看各分頁與性能頁；重開遊戲確認還是繁體；再切回簡體與 English。
+- **之後併上游**：跑 `python tools/diagnostics/test_zh_tw.py`，它會列出沒翻的、不再使用的、`%` 欄位不一致的、殘留簡體字的，以及沒走對照表的文字。照著補 `eiem_zh_tw.h`。
 
 ### 2026-12-31 14:55 — 「隐藏 UID」下方新增「记住我的选择」
 
@@ -113,7 +139,7 @@
   4. 有按鍵切換的 Mod：角色在畫面上時按鍵有效；掛伊冯玩具但伊冯不在場時，動畫快捷鍵仍有效。
   5. UID 預設隱藏，可取消；F11 隱藏再恢復正常。
   6. （可選）設定頁把 LOD0 鎖定開到「角色」，看遠處角色和幀數，再關掉確認恢復。
-- 出問題時：`git revert` 這個合併提交即可。
+- 出問題時：`git revert a1720c1`。使用者把這次合併和下一項 UID「記住我的選擇」放在同一個提交，所以會一起退回。
 
 ### 2026-12-31 12:20 — 身體清晰水流：保留角色膚色，拉開三檔差距
 
@@ -771,6 +797,7 @@ EFF-EX 模組與所在編譯單元（分割建置）：
 - `eiem_entry_global_cloth.h`：`StudioPhysicsConfig`、`StudioCharacter`、`SyncTeamsFromMatched` 的名單過濾、`Binding::studioBounce`。
 - `eiem_entry_global_cloth.h` 的 `PerformInit`：排除戰鬥元件時用 `ModHasGlobalRendererRules`，不要改回 `hasGlobalRendererRules`。
 - `eiem_control_panel_win32.h`：`DrawStudioNav`、`StudioText`／`StudioFill`、`StudioWantsFrame`、`SortStudioTargets`／`DrawStudioLiveToggle`（共用 `onlyLiveCharacters`），以及 `showSettings`／`showPerf`／`showGameUi` 蓋住目前分頁的判斷順序。上游再加新頁面時，`DrawStudioNav` 和 `StudioWantsFrame` 都要一起加。
+- 繁體中文：`eiem_control_panel_win32.h` 的 `Localized`、`SetLanguage`、語言按鈕，以及上面「2026-12-31 — Ins 面板新增繁體中文」列出的 `EiemZhTw::Text` 呼叫。合併後跑 `tools/diagnostics/test_zh_tw.py`，把上游新增的文字補進 `eiem_zh_tw.h`。
 - `eiem_dds_texture.h`：新增 `MipBytesAny`、`ParseAny`、`LimitSizeAny`（只新增，不改上游函式）。
 - `eiem_global_settings.h`：接受 `auto_mipmap_single_dds`、`mod_texture_streaming`、`lazy_load_hidden_parts`，但不做任何事。
 - `eiem_efmi_bridge.h`：只有 `%APPDATA%\XXMI Launcher\EFMI\Mods` 存在才寫出。

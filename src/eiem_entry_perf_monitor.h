@@ -3,6 +3,7 @@
 #include "eiem_file_io.h"
 #include "eiem_perf_types.h"
 #include "eiem_version.h"
+#include "eiem_zh_tw.h"
 #include <dxgi1_4.h>
 #include <psapi.h>
 #include <wrl/client.h>
@@ -650,7 +651,7 @@ inline void StartAbTest(MonitorState& st, ULONGLONG now, bool hidden, bool busy)
   st.lastPublishTick = 0;
   auto reject = [&](const char* zh, const char* en) {
     st.ab.phase = AbPhase::Cancelled;
-    st.ab.cancelReasonZh = zh;
+    st.ab.cancelReasonZh = EiemZhTw::Text(zh);
     st.ab.cancelReasonEn = en;
   };
   if (busy || !Entry::active.load() || RuntimeControls::panel.stopping.load())
@@ -687,7 +688,7 @@ inline void CancelAbTest(MonitorState& st, const char* zh, const char* en,
   if (prevPhase == AbPhase::Idle || prevPhase == AbPhase::Done || prevPhase == AbPhase::Cancelled) return;
   st.ab.phase = AbPhase::Cancelled;
   st.ab.progress01 = 0.f;
-  st.ab.cancelReasonZh = zh ? zh : "";
+  st.ab.cancelReasonZh = zh ? EiemZhTw::Text(zh) : "";
   st.ab.cancelReasonEn = en ? en : "";
   FinishAbTest(st);
   if (preserveManualToggle) return;

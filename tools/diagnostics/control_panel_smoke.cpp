@@ -1304,6 +1304,98 @@ void RememberUidChecks(){
   }
   std::cout<<"PASS damaged UID settings stay hidden\n";
 }
+// EFF-EX: Traditional Chinese is a table keyed by the Simplified text (src/eiem_zh_tw.h).
+void TraditionalChineseChecks(){
+  struct Reset {~Reset(){EiemZhTw::SetActive(false);}} reset;
+  auto same=[](const char* a,const char* b){return std::strcmp(a,b)==0;};
+  // Table: every entry is found; unknown text and the other languages are untouched.
+  EiemZhTw::SetActive(false);
+  for(const auto& pair:EiemZhTw::kPairs)Require(EiemZhTw::Text(pair.zh)==pair.zh,"table used while Traditional is off");
+  EiemZhTw::SetActive(true);
+  for(const auto& pair:EiemZhTw::kPairs)
+    Require(same(EiemZhTw::Text(std::string(pair.zh).c_str()),pair.tw),std::string("table lookup: ")+pair.zh);
+  const char* unknown=u8"没有这一条";
+  Require(EiemZhTw::Text(unknown)==unknown&&EiemZhTw::Text(nullptr)==nullptr&&same(EiemZhTw::Text(""),""),"unknown text changed");
+  Require(same(EiemCharacterMods::KnownOperatorName("yvonne",false),u8"伊馮")&&
+          same(EiemCharacterMods::KnownOperatorName("yvonne",true),"Yvonne")&&
+          same(EiemPerf::BucketName(EiemPerf::Bucket::SurfaceMaterial,false),u8"材質與表面規則"),"shared names ignore Traditional");
+  {
+    using Clock=std::chrono::steady_clock;
+    constexpr int rounds=400;size_t sink=0;
+    const auto from=Clock::now();
+    for(int i=0;i<rounds;++i)for(const auto& pair:EiemZhTw::kPairs)sink+=size_t(EiemZhTw::Text(pair.zh)[0]!=0);
+    const double ns=std::chrono::duration<double,std::nano>(Clock::now()-from).count()/double(rounds*EiemZhTw::kPairCount);
+    Require(sink==size_t(rounds)*EiemZhTw::kPairCount,"table lookup returned an empty text");
+    std::cout<<"PASS Traditional table "<<EiemZhTw::kPairCount<<" entries, "<<ns<<" ns per lookup\n";
+  }
+  EiemZhTw::SetActive(false);
+  std::string saved;
+  // One Ins session: load what the last one saved, click, keep what this one saves.
+  auto session=[&](const std::string& before,std::initializer_list<std::pair<const char*,const char*>> clicks,
+                   const std::string& after,const char* title){
+    struct Context {
+      Context(){ImGui::CreateContext();ImGui::GetIO().IniFilename=nullptr;}
+      ~Context(){ImGui::DestroyContext();}
+    } context;
+    auto& io=ImGui::GetIO();
+    unsigned char* pixels;int width,height;io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+    EiemControlPanel::Store isolated;
+    EiemControlPanel::Window window(isolated);
+    window.TestRegisterInsSettings();
+    if(!saved.empty())ImGui::LoadIniSettingsFromMemory(saved.data(),saved.size());
+    auto is=[&](const std::string& language){
+      saved=ImGui::SaveIniSettingsToMemory();
+      return saved.find("Language="+language+"\n")!=std::string::npos&&EiemZhTw::Active()==(language=="zh-TW");
+    };
+    Require(is(before),"language at start is not "+before);
+    io.DisplaySize={980.f,820.f};
+    auto draw=[&]{ImGui::NewFrame();window.TestDraw();ImGui::Render();};
+    draw();draw();
+    for(const auto& [part,name]:clicks){
+      const auto r=window.TestRect(Action::BrowseCharacter,part,name);
+      Require(r.left>=0&&r.top>=0&&r.right<=io.DisplaySize.x&&r.bottom<=io.DisplaySize.y&&r.right>r.left,
+              std::string("language control out of frame: ")+part+"/"+name);
+      io.AddMousePosEvent((r.left+r.right)*.5f,(r.top+r.bottom)*.5f);
+      draw();io.AddMouseButtonEvent(0,true);draw();io.AddMouseButtonEvent(0,false);draw();draw();
+    }
+    Require(is(after),"language after clicks is not "+after);
+    Require(same(window.TestText(u8"显示主体：","Body:"),title),"panel text does not follow "+after);
+  };
+  // The settings page stays open from here on; that is saved too.
+  session("zh-CN",{{"settings",""},{"settings","zh-TW"}},"zh-TW",u8"顯示主體：");
+  session("zh-TW",{},"zh-TW",u8"顯示主體：");
+  session("zh-TW",{{"settings","en"}},"en","Body:");
+  session("en",{{"settings","zh-CN"}},"zh-CN",u8"显示主体：");
+  // Toolbar button: Simplified, Traditional, English and around.
+  session("zh-CN",{{"header","language"}},"zh-TW",u8"顯示主體：");
+  session("zh-TW",{{"header","language"}},"en","Body:");
+  session("en",{{"header","language"}},"zh-CN",u8"显示主体：");
+  std::cout<<"PASS Traditional Chinese settings and toolbar switch, saved across sessions\n";
+  // The panel font must have every character of the table.
+  char windows[MAX_PATH]{};GetWindowsDirectoryA(windows,MAX_PATH);
+  const auto font=std::string(windows)+"/Fonts/msyh.ttc";
+  if(std::filesystem::exists(font)){
+    ImGui::CreateContext();
+    struct Destroy {~Destroy(){ImGui::DestroyContext();}} destroy;
+    ImGui::GetIO().IniFilename=nullptr;
+    auto* face=ImGui::GetIO().Fonts->AddFontFromFileTTF(font.c_str(),17.f);
+    unsigned char* pixels;int width,height;ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+    std::string missing;
+    for(const auto& pair:EiemZhTw::kPairs)for(const char* s=pair.tw;*s;){
+      unsigned int code=0;const int bytes=ImTextCharFromUtf8(&code,s,nullptr);
+      if(code>=0x80&&!face->IsGlyphInFont(ImWchar(code)))missing.append(s,size_t(bytes));
+      s+=std::max(bytes,1);
+    }
+    std::cout<<(missing.empty()?"PASS":"NOTE")<<" Traditional characters in msyh.ttc, missing: "<<(missing.empty()?"none":missing)<<"\n";
+    for(const auto& pair:EiemZhTw::kPairs){ // symbols such as arrows are the same in the Simplified text
+      for(const char* s=pair.tw;*s;){
+        unsigned int code=0;const int bytes=ImTextCharFromUtf8(&code,s,nullptr);
+        Require(code<0x3400||code>0x9fff||face->IsGlyphInFont(ImWchar(code)),"panel font lacks a Traditional character: "+std::string(s,size_t(bytes)));
+        s+=std::max(bytes,1);
+      }
+    }
+  }
+}
 void ForceLodChecks(){
   // Exercise the real Stage ownership query, including a secondary instance.
   {
@@ -2802,6 +2894,6 @@ int main(int argc,char** argv) {
   std::cout.setf(std::ios::unitbuf);
   _set_error_mode(_OUT_TO_STDERR);_set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
   if(argc==3&&std::string(argv[1])=="--animation-package")try{auto p=EiemDirectory::Load(std::filesystem::u8path(argv[2]));Require(p.shapeAnimations.size()==1,"Python animation package lost clips");const auto& clip=p.shapeAnimations.begin()->second;Require(clip.label==u8"翅膀运动"&&clip.key.vk==VK_F6&&clip.duration==1&&clip.tracks.size()==1,"Python/C++ animation fields differ");std::cout<<"PASS Python/C++ animation package\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
-  try {if(argc>1&&std::string(argv[1])=="--game-ui"){TestPanel::GameUiChecks();TestPanel::RememberUidChecks();return 0;}if(argc>1&&std::string(argv[1])=="--force-lod"){TestPanel::ForceLodChecks();return 0;}if(argc>1&&std::string(argv[1])=="--shortcut-visibility"){TestPanel::ShortcutVisibilityChecks();return 0;}if(argc>1&&std::string(argv[1])=="--ini-render-rules"){TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();return 0;}if(argc>1&&std::string(argv[1])=="--graphics-recovery"){TestPanel::GraphicsRecoveryChecks();return 0;}if(argc>1&&std::string(argv[1])=="--cross-thread-window"){TestPanel::CrossThreadWindowChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-images"){TestPanel::GuiImageChecks();return 0;}if(argc>1&&std::string(argv[1])=="--custom-gui"){TestPanel::CustomGuiChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-persistence"){TestPanel::GuiPersistenceChecks();return 0;}if(argc>1&&std::string(argv[1])=="--perf"){TestPanel::PerfDiagnosticsChecks();return 0;}TestPanel::PerfDiagnosticsChecks();TestPanel::InstalledAnimationKeyChecks();TestPanel::Checks();TestPanel::GameUiChecks();TestPanel::RememberUidChecks();TestPanel::ForceLodChecks();TestPanel::ShortcutVisibilityChecks();TestPanel::SavedPreferencesChecks();TestPanel::StageMultiGroupAudioAndDraftChecks();TestPanel::KeySettingsChecks();TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();TestPanel::CustomGuiChecks();TestPanel::GuiPersistenceChecks();TestPanel::GuiImageChecks();if(argc>1) TestPanel::WindowChecks(std::string(argv[1])=="--demo");return 0;}
+  try {if(argc>1&&std::string(argv[1])=="--game-ui"){TestPanel::GameUiChecks();TestPanel::RememberUidChecks();return 0;}if(argc>1&&std::string(argv[1])=="--zh-tw"){TestPanel::TraditionalChineseChecks();return 0;}if(argc>1&&std::string(argv[1])=="--force-lod"){TestPanel::ForceLodChecks();return 0;}if(argc>1&&std::string(argv[1])=="--shortcut-visibility"){TestPanel::ShortcutVisibilityChecks();return 0;}if(argc>1&&std::string(argv[1])=="--ini-render-rules"){TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();return 0;}if(argc>1&&std::string(argv[1])=="--graphics-recovery"){TestPanel::GraphicsRecoveryChecks();return 0;}if(argc>1&&std::string(argv[1])=="--cross-thread-window"){TestPanel::CrossThreadWindowChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-images"){TestPanel::GuiImageChecks();return 0;}if(argc>1&&std::string(argv[1])=="--custom-gui"){TestPanel::CustomGuiChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-persistence"){TestPanel::GuiPersistenceChecks();return 0;}if(argc>1&&std::string(argv[1])=="--perf"){TestPanel::PerfDiagnosticsChecks();return 0;}TestPanel::PerfDiagnosticsChecks();TestPanel::InstalledAnimationKeyChecks();TestPanel::Checks();TestPanel::GameUiChecks();TestPanel::RememberUidChecks();TestPanel::TraditionalChineseChecks();TestPanel::ForceLodChecks();TestPanel::ShortcutVisibilityChecks();TestPanel::SavedPreferencesChecks();TestPanel::StageMultiGroupAudioAndDraftChecks();TestPanel::KeySettingsChecks();TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();TestPanel::CustomGuiChecks();TestPanel::GuiPersistenceChecks();TestPanel::GuiImageChecks();if(argc>1) TestPanel::WindowChecks(std::string(argv[1])=="--demo");return 0;}
   catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
 }

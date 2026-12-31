@@ -1,4 +1,5 @@
 #pragma once
+#include "eiem_zh_tw.h"
 namespace Entry { namespace RuntimeStage {
 // Sub-header of eiem_entry_stage.h (included inside namespace RuntimeStage): prefab spawning, solvers & choices.
 std::string ResolveGamePrefabPath(const EiemControlProgram::Program::ActorSlot& slot,
@@ -2582,11 +2583,11 @@ void AppendSortedGameChoices(const std::map<std::string, std::string>& allGame,
     if (isNpc && label.rfind("NPC", 0) != 0 && label.rfind("[NPC]", 0) != 0) label = "[NPC] " + label;
     if (hasMod) label += " [Mod]";
     if (isNpc) {
-      if (inScene) npcLive.push_back({"game:" + stem, std::string(u8"[在场] ") + label});
+      if (inScene) npcLive.push_back({"game:" + stem, std::string(EiemZhTw::Text(u8"[在场] ")) + label});
       else if (hasMod) npcModded.push_back({"game:" + stem, std::move(label)});
       else npcStock.push_back({"game:" + stem, std::move(label)});
     } else {
-      if (inScene) charLive.push_back({"game:" + stem, std::string(u8"[在场] ") + label});
+      if (inScene) charLive.push_back({"game:" + stem, std::string(EiemZhTw::Text(u8"[在场] ")) + label});
       else if (hasMod) charModded.push_back({"game:" + stem, std::move(label)});
       else charStock.push_back({"game:" + stem, std::move(label)});
     }
@@ -2611,6 +2612,12 @@ void AppendSortedGameChoices(const std::map<std::string, std::string>& allGame,
 }
 
 bool PublishGlobalStageChoices() noexcept {
+  // EFF-EX: these labels are built in the panel's language; a switch must rebuild them.
+  static bool labelsTraditional = false;
+  if (const bool now = EiemZhTw::Active(); now != labelsTraditional) {
+    labelsTraditional = now;
+    ++choicesRevision;
+  }
   if (publishedGlobalChoicesRev == choicesRevision &&
       RuntimeControls::stageEngine.choices.squadChoices &&
       RuntimeControls::stageEngine.choices.gameChoices) {
@@ -2621,7 +2628,7 @@ bool PublishGlobalStageChoices() noexcept {
     if (sq.slotIndex < 0 || sq.slotIndex >= 4 || sq.code.empty()) continue;
     const auto squadLbl = EiemCharacterMods::TargetDisplayLabel(sq.code, false, &RuntimeControls::liveDisplayNames);
     squadList->push_back({"squad:" + std::to_string(sq.slotIndex),
-                          std::string(sq.visible ? u8"[在场小队] " : u8"[小队·暂离] ") + squadLbl});
+                          std::string(sq.visible ? EiemZhTw::Text(u8"[在场小队] ") : EiemZhTw::Text(u8"[小队·暂离] ")) + squadLbl});
   }
   auto gameList = std::make_shared<std::vector<EiemControlPanel::StageActorChoice>>();
   AppendSortedGameChoices(discoveredGamePrefabs, *gameList);
@@ -2640,13 +2647,13 @@ void BuildChoicesForSlot(const EiemControlProgram::Program& prog,
                          const EiemControlProgram::Program::ActorSlot& slot,
                          std::vector<EiemControlPanel::StageActorChoice>& out) {
   out.clear();
-  out.push_back({"none", u8"隐藏"});
+  out.push_back({"none", EiemZhTw::Text(u8"隐藏")});
   if (slot.allowSquad) {
     for (const auto& sq : cachedSquad) {
       if (sq.slotIndex < 0 || sq.slotIndex >= 4 || sq.code.empty()) continue;
       const auto squadLbl = EiemCharacterMods::TargetDisplayLabel(sq.code, false, &RuntimeControls::liveDisplayNames);
       out.push_back({"squad:" + std::to_string(sq.slotIndex),
-                     std::string(sq.visible ? u8"[在场小队] " : u8"[小队·暂离] ") + squadLbl});
+                     std::string(sq.visible ? EiemZhTw::Text(u8"[在场小队] ") : EiemZhTw::Text(u8"[小队·暂离] ")) + squadLbl});
     }
   }
   for (const auto& prefabId : slot.allowAuthor) {

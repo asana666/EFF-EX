@@ -382,13 +382,21 @@ enum SwitchApi : uintptr_t {
   SwitchObject=0xB20,SwitchActive,SwitchSetActive,SwitchShader,SwitchName,SwitchKeyword,
   SwitchIndex,SwitchKeywordCount,SwitchHas,SwitchProperty,SwitchEmpty,SwitchClone,SwitchAssign,
   SwitchMaterials,SwitchDestroy,SwitchReadSlot,SwitchReadGlobal,SwitchCopyBlock,SwitchNoop,
-  SwitchSetColor
+  SwitchGetColor,SwitchSetColor,SwitchGetBlockVector,SwitchSetBlockColor,SwitchSetShader
 };
 std::map<void*,std::array<float,4>> materialColors;
+std::map<void*,void*> materialShaders;
 std::map<void*,unsigned char> switchActive;
 std::map<void*,float> switchBlocks, switchGlobalBlocks;
 std::set<void*> switchCopies;
 unsigned switchObjects=0;
+std::map<void*,float> materialAlpha;
+float blockAlpha=0;
+void* foreignShaderMaterial=nullptr;
+void ClearSwitchArray(void* renderer,void*,int count){
+  Require(count==0,"expected a zero-length material array");
+  renderMaterials.at(renderer)=nullptr;
+}
 void SwitchWrite(void* renderer,void* block,int){switchBlocks[renderer]=block?switchBlocks[block]:0.f;}
 void SwitchGlobal(void* renderer,void* block){switchGlobalBlocks[renderer]=block?switchBlocks[block]:0.f;}
 void SwitchRead(void* renderer,void* block,int){switchBlocks[block]=switchBlocks[renderer];}
@@ -402,7 +410,14 @@ void* InvokeSwitch(void* method,void* self,void** args,void** exception){
   case SwitchObject:return self;
   case SwitchActive:return &switchActive.at(self);
   case SwitchSetActive:switchActive.at(self)=*static_cast<unsigned char*>(args[0]);return nullptr;
-  case SwitchShader:return (void*)0xB80;
+  case SwitchShader:if(auto set=materialShaders.find(self);set!=materialShaders.end())return set->second;
+    return self==foreignShaderMaterial?(void*)0xB82:(void*)0xB80;
+  case SwitchGetColor:{static std::array<float,4> color{1,1,1,1};return &color;}
+  case SwitchGetBlockVector:{static std::array<float,4> zero{};return &zero;}
+  case SwitchSetColor:materialAlpha[self]=static_cast<float*>(args[1])[3];
+    std::memcpy(materialColors[self].data(),args[1],sizeof(float)*4);return nullptr;
+  case SwitchSetShader:materialShaders[self]=args[0];return nullptr;
+  case SwitchSetBlockColor:blockAlpha=static_cast<float*>(args[1])[3];return nullptr;
   case SwitchName:return motionNames.at(self).data();
   case SwitchKeyword:return &no;
   case SwitchIndex:return &zero;
@@ -421,7 +436,6 @@ void* InvokeSwitch(void* method,void* self,void** args,void** exception){
   case SwitchReadGlobal:switchBlocks[args[0]]=switchGlobalBlocks[self];return nullptr;
   case SwitchCopyBlock:switchBlocks[self]=switchBlocks[args[0]];return nullptr;
   case SwitchNoop:return nullptr;
-  case SwitchSetColor:std::memcpy(materialColors[self].data(),args[1],sizeof(float)*4);return nullptr;
   default:return Invoke(method,self,args,exception);
   }
 }
@@ -453,6 +467,55 @@ void InheritedCloneColorRegression(){
   write({.9f,.8f,.7f,1.f});
   Require(materialColors.at(streaks)==Color{.9f,.8f,.7f,0.f},"streak clone kept a removed skin colour override");
   RendererCompositor::pooledClones.clear();
+}
+// The native renderer can wake without changing a single outfit variable.
+// Exercise both notification routes through the frame scheduler, not by
+// directly forcing a second ApplyVisibility call.
+void DeferredMaterialWakeRegression(Package mod,const Identity& target){
+  mod.id="deferred-wake";mod.defaults["$outfit"]=2;
+  RuntimeShapes::LoadControls(std::make_shared<const std::vector<Package>>(std::vector<Package>{mod}));
+  const auto marker=EiemMaterialSwitch::Marker(RuntimePartName(mod,"Part0",target));
+  const auto* merged=RuntimeControls::FindPartSpec(EiemMaterialSwitch::ScopedMarker(marker,42));
+  const auto* trim=RuntimeControls::FindPartSpec(RuntimePartName(mod,"PartTrim",target));
+  Require(merged&&merged->materialSwitch&&trim&&!trim->materialSwitch,"deferred wake fixture specs");
+  auto previousWarm=RuntimeShapes::isSwitchMaterialWarm;
+  RuntimeShapes::isSwitchMaterialWarm=[](const RuntimeShapes::MaterialSwitchOwner&,
+      const std::string&,const std::string&,bool,bool) noexcept {return false;};
+  void *mesh=(void*)0xBA0,*original=(void*)0xBA1,*ready=(void*)0xBA2;
+  int frame=0;
+  auto advance=[&]{for(int i=0;i<8;++i)RuntimeShapes::ApplyOutputs(++frame);};
+  for(bool lazy:{false,true})for(bool poll:{false,true}){
+    auto* renderer=reinterpret_cast<void*>(uintptr_t(0xBB0+2*lazy+poll));
+    const auto& spec=lazy?*trim:*merged;
+    const auto label=std::string(lazy?"lazy":"switch")+(poll?" poll":" setter");
+    renderEnabled[renderer]=0;renderMaterials[renderer]=original;
+    renderMeshes[renderer]=mesh;switchActive[renderer]=1;
+    RuntimeShapes::Bind(renderer,mesh,spec,0,nullptr,lazy);
+    auto& b=RuntimeShapes::bound.at(renderer);
+    b.modelReady=true;
+    RuntimeShapes::ApplyVisibility(renderer,b,spec);
+    const auto revision=RuntimeControls::shapeValueRevision;
+    advance();
+    Require(switchRequests.empty()&&!renderEnabled.at(renderer)&&
+      (lazy?b.lazyMaterial->deferredForInactive:b.materialSwitch->deferredForInactive),
+      label+": inactive renderer must defer a cold material");
+    if(poll)renderEnabled.at(renderer)=1;
+    else RendererCompositor::HookSetEnabled(renderer,true);
+    advance();
+    const char* material=lazy?"Trim":"Material2";
+    Require(switchRequests.count(material)==1,label+": no material request after native enable");
+    auto& request=*switchRequests.at(material);
+    request.object=RuntimeShapes::Ref::Make(ready,false);
+    request.status=RuntimeShapes::SwitchMaterial::Ready;
+    advance();
+    Require(RuntimeControls::shapeValueRevision==revision&&b.nativeEnabled&&b.authorVisible&&
+      renderEnabled.at(renderer)&&renderMaterials.at(renderer)==ready,
+      label+": deferred material did not become visible with unchanged controls");
+    RuntimeShapes::RetireRenderer(renderer,false);
+    switchRequests.clear();
+    std::cout<<"PASS deferred material wake: "<<label<<"\n";
+  }
+  RuntimeShapes::isSwitchMaterialWarm=previousWarm;
 }
 void MaterialSwitchRegression(){
   il2cpp_runtime_invoke=InvokeSwitch;il2cpp_object_unbox=Unbox;il2cpp_gchandle_new=NewHandle;
@@ -636,6 +699,170 @@ void MaterialSwitchRegression(){
     renderMaterials.at(outgoing)==original&&!switchActive.at(outgoing)&&switchCopies.empty()&&RuntimeMaterials::dissolving.empty(),
     "retired renderer retained an authored material slot or transition");
   switchRequests.clear();RendererCompositor::records.clear();UnityApi::internedStrings.clear();
+  DeferredMaterialWakeRegression(mod,target);
+}
+// Run after MaterialSwitchRegression installs the Unity doubles. Drive the real
+// setter, retirement, registration, and frame paths rather than seeding flags.
+void MaterialLifecycleRegression(){
+  namespace R=RendererCompositor;
+  namespace M=RuntimeMaterials;
+  namespace C=RuntimeControls;
+  using UnityApi::Ref;
+  UnityApi::matGetColor=(void*)SwitchGetColor;
+  UnityApi::matSetColor=(void*)SwitchSetColor;
+  UnityApi::mpbGetVector=(void*)SwitchGetBlockVector;
+  UnityApi::mpbSetColor=(void*)SwitchSetBlockColor;
+  UnityApi::mpbSetVector=(void*)SwitchNoop;
+  R::originalSetMaterialArrayLen=ClearSwitchArray;
+  void *r=(void*)0xE01,*base=(void*)0xE02,*choice=(void*)0xE03,*vfx=(void*)0xE04;
+  void *mesh=(void*)0xE05,*s=(void*)0xE06,*next=(void*)0xE07,*foreign=(void*)0xE08;
+  foreignShaderMaterial=foreign;
+  MotionNode(base,nullptr,L"Cloth");
+  MotionNode(choice,nullptr,L"Choice");
+  MotionNode(next,nullptr,L"Next");
+  MotionNode(vfx,nullptr,L"Cloth_VFXInstance");
+  MotionNode(foreign,nullptr,L"Cloth_VFXInstance");
+  for(void* obj:{r,s}){
+    renderEnabled[obj]=1;switchActive[obj]=1;renderMaterials[obj]=base;renderMeshes[obj]=mesh;
+  }
+  unsigned failures=0;
+  auto check=[&](bool pass,const char* label){
+    std::cout<<(pass?"PASS ":"FAIL ")<<label<<"\n";
+    if(!pass)++failures;
+  };
+  R::SetSwitchMaterial(s,Ref::Make(base,false),Ref::Make(choice,false));
+  Require(renderMaterials[s]==choice&&!R::CurrentClonedMaterial(s),"switch setup requires no EFF clone");
+  RendererArray empty{};empty.header.count=0;
+  R::HookSetMaterialArrayLen(s,&empty,0);
+  check(!renderMaterials[s]&&R::HasExternalMaterialOverride(s),"empty slot yields even without a clone");
+  R::SetSwitchMaterial(s,Ref::Make(base,false),Ref::Make(next,false));
+  R::CheckPendingMaterialRestores(8);
+  check(!renderMaterials[s],"pending switch cannot end a game vanish");
+  renderMaterials[s]=base; // silent game restore
+  R::CheckPendingMaterialRestores(16);
+  check(renderMaterials[s]==next&&!R::HasExternalMaterialOverride(s),"latest selection after silent restore");
+  R::HookSetMaterialArrayLen(s,&empty,0);
+  R::RetireRenderer(s,false,false);
+  check(!renderMaterials[s],"retiring a switch does not end a game vanish");
+
+  Package p;p.id="material-lifecycle";
+  auto& track=p.materialTracks["$alpha"];
+  track.material="Cloth";track.property="_BaseColor";track.kind="COLOR";track.component=3;
+  C::controlGraph=std::make_shared<const std::vector<Package>>(std::vector<Package>{p});
+  C::continuousChannels[p.id].insert("$alpha");C::animations.try_emplace(p.id);
+  C::variables[p.id]["$alpha"]=.25;C::stateRevisions[p.id]=10;M::revision=C::revision;
+  C::Spec spec;spec.package=p.id;spec.part="sheer";spec.marker="sheer";spec.material=track.material;
+  auto bind=[&]{
+    Require(M::Register(r,mesh,spec)&&M::bound.count(r),"register alpha track");
+    M::bound.at(r).observeAt=0;
+    M::Frame();
+  };
+  // EFF-EX: material tracks follow materialStateRevisions, which every control write advances together with stateRevisions.
+  auto slider=[&](double value){C::variables[p.id]["$alpha"]=value;C::materialStateRevisions[p.id]=++C::stateRevisions[p.id];M::Frame();};
+  auto retire=[&]{
+    RuntimeShapes::RetireRenderer(r,false);
+    M::Forget(r);
+    R::RetireRenderer(r,false,false);
+  };
+  bind();
+  Require(materialAlpha.at(renderMaterials[r])==.25f,"initial alpha");
+  R::HookSetMaterial(r,vfx);
+  slider(.75);
+  check(R::IsGameReplacingSlot0(r)&&materialAlpha[vfx]==.75f,"direct alpha before reuse");
+  slider(.25);
+  retire();
+  Require(renderMaterials[r]==vfx&&!R::FindRecord(r),"fixture must retain only the live game clone");
+  bind();
+  slider(.75);
+  for(int frame=1;frame<=80;++frame){
+    RuntimeShapes::lastFrame=frame;R::CheckPendingMaterialRestores(frame);M::Frame();
+  }
+  check(renderMaterials[r]==vfx&&materialAlpha[vfx]==.75f&&blockAlpha==.75f,
+        "same renderer rebound during VFX: direct and block alpha agree");
+  check(M::bound.at(r).sourceMaterial.Get()==base&&R::IsGameReplacingSlot0(r)&&
+        R::pendingMaterialRestores.count(r),"rebound VFX retains real base and schedules restore");
+  M::Suspend(r);
+  R::RetireRenderer(r,true,false);
+  bind();
+  slider(.625);
+  check(materialAlpha[vfx]==.625f&&M::bound.at(r).sourceMaterial.Get()==base,
+        "suspend and resume reuse the verified source");
+  slider(.75);
+  renderMaterials[r]=base;
+  R::CheckPendingMaterialRestores(88);
+  check(!R::pendingMaterialRestores.count(r)&&renderMaterials[r]!=base&&
+        materialAlpha[renderMaterials[r]]==.75f,"silent VFX exit reapplies latest alpha without slider change");
+  R::HookSetMaterial(r,foreign);
+  slider(.5);
+  check(renderMaterials[r]==foreign&&R::HasExternalMaterialOverride(r)&&!materialAlpha.count(foreign),
+        "different-shader VFX is not a writable clone");
+  R::HookSetMaterial(r,base);
+  M::Frame();
+  check(materialAlpha[renderMaterials[r]]==.5f,"hooked restore applies latest alpha");
+  check(!materialAlpha.count(base),"shared source is never mutated");
+  R::HookSetMaterial(r,vfx);
+  renderMaterials[r]=foreign;
+  slider(.625);
+  check(!materialAlpha.count(foreign)&&R::HasExternalMaterialOverride(r),
+        "silent change to a different-shader VFX stops direct writes");
+  R::HookSetMaterial(r,base);
+  R::HookSetMaterial(r,vfx);
+  retire();
+  // The renderer address alone cannot authorize reuse after a mesh change.
+  mesh=(void*)0xE09;
+  renderMeshes[r]=mesh;
+  bind();
+  slider(.875);
+  check(!M::bound.at(r).installed&&materialAlpha[vfx]!=.875f,
+        "same renderer with a different mesh rejects the previous source");
+  retire();
+
+  // Cold registration on a replacement with no verified source must not
+  // infer compatibility by comparing the VFX shader with itself.
+  renderMaterials[r]=foreign;
+  bind();
+  slider(.375);
+  check(renderMaterials[r]==foreign&&!materialAlpha.count(foreign)&&!M::bound.at(r).installed,
+        "unverified replacement waits without writes");
+  renderMaterials[r]=base;
+  RuntimeShapes::lastFrame=96;
+  M::Frame();
+  check(renderMaterials[r]!=base&&materialAlpha[renderMaterials[r]]==.375f,
+        "cold binding recovers on silent return of the base");
+  retire();
+  Require(!failures,"material lifecycle regressions");
+}
+// Body streaks swap the shader. FlushRecord also puts that shader on the game's own switch-in clone, so the clone stops
+// matching its source; later flushes must still treat it as the game's compatible clone instead of a foreign effect.
+void StreakVfxCloneRegression(){
+  namespace R=RendererCompositor;
+  using UnityApi::Ref;
+  UnityApi::matShaderSet=(void*)SwitchSetShader;
+  void *r=(void*)0xE20,*skin=(void*)0xE21,*vfx=(void*)0xE22,*foreign=(void*)0xE23,*mesh=(void*)0xE24,*cloth=(void*)0xE25;
+  foreignShaderMaterial=foreign;
+  MotionNode(skin,nullptr,L"Skin");MotionNode(vfx,nullptr,L"Skin_VFXInstance");MotionNode(foreign,nullptr,L"Skin_VFXInstance");
+  renderEnabled[r]=1;switchActive[r]=1;renderMaterials[r]=skin;renderMeshes[r]=mesh;
+  R::SurfaceLayer streaks;
+  streaks.active=true;streaks.shaderName="cloth";streaks.resolvedShader=Ref::Make(cloth,true);
+  R::SetSurfaceLayer(r,streaks);
+  Require(renderMaterials[r]!=skin&&materialShaders[renderMaterials[r]]==cloth,"streaks did not install their clone");
+  R::HookSetMaterial(r,vfx);
+  Require(renderMaterials[r]==vfx&&R::IsGameReplacingSlot0(r)&&materialShaders[vfx]==cloth,
+          "streaks were not applied to the game's switch-in clone");
+  streaks.keywords={{"_STREAK_LEVEL",true}};
+  R::SetSurfaceLayer(r,streaks);
+  R::CheckPendingMaterialRestores(104);
+  Require(renderMaterials[r]==vfx&&R::IsGameReplacingSlot0(r)&&!R::HasExternalMaterialOverride(r),
+          "a streak update mistook the patched game clone for a foreign effect");
+  R::HookSetMaterial(r,foreign);
+  Require(renderMaterials[r]==foreign&&R::HasExternalMaterialOverride(r)&&!materialShaders.count(foreign),
+          "a foreign effect shader was overwritten by streaks");
+  R::HookSetMaterial(r,skin);
+  Require(renderMaterials[r]!=skin&&materialShaders[renderMaterials[r]]==cloth&&!R::HasExternalMaterialOverride(r)&&
+          !materialShaders.count(skin),"streaks did not return after the effect");
+  R::ClearSurfaceLayer(r);
+  Require(renderMaterials[r]==skin,"clearing streaks did not restore the skin material");
+  R::RetireRenderer(r,false,false);
 }
 void Init(void* self,void* roots,void*,void*,bool,void* info) { ++inits;lastSelf=self;lastRoot=roots;lastInfo=info; }
 void* Getter(void* self) { ++getters;lastSelf=self;return renderMeshes.count(self)?renderMeshes.at(self):controlledMesh?controlledMesh:(void*)0xCC00; }
@@ -1743,15 +1970,21 @@ void FaceOverrideRegression() {
 }
 int main(int argc,char** argv) {
   using namespace Entry;
+  // This fixture owns no game camera. Its simulated renderers are in view.
+  RuntimeControls::shortcutModelRendered=[](const std::string&){return true;};
   const char* stage="capture callbacks";
   try {
     struct ExitGuard { ~ExitGuard() { UnityApi::managedAlive.store(false, std::memory_order_release); } } exitGuard;
     if(argc==2&&std::string_view(argv[1])=="--material-switch"){
       stage="merged material switch";
       Test::MaterialSwitchRegression();
+      Test::MaterialLifecycleRegression();
+      stage="streaks on a game clone";
+      Test::StreakVfxCloneRegression();
       stage="inherited clone colour";
       Test::InheritedCloneColorRegression();
       std::cout<<"PASS material switch: keyboard, Ins, cold dual dissolve, rapid input, native override/disable, shared selection and lease retirement\n"
+                   "PASS streaks on a game clone: patched shader stays compatible, foreign shader yields, restore\n"
                    "PASS pooled clone colour: inherited skin colour, override follow and restore\n";
       return 0;
     }

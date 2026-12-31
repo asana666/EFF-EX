@@ -1,3 +1,35 @@
+# EFF v2.0.47
+
+- **Distance detail ([PR #42](https://github.com/ssice-a/EFF/pull/42))**: Open **Ins > Settings > Engine Force LOD0 Lock**. Choose Off (default), Characters & NPCs, or All Scene. The character setting keeps the environment at native detail. All Scene can increase GPU load. Distant cloth and facial updates are optional for eligible, loaded characters.
+- **Native comparison**: F11 hides Mods and suspends EFF's LOD and distant-update overrides together. Press F11 again to reapply your settings. The performance panel uses the same comparison and reports LOD control time separately.
+- **Restoration**: Preserve Stage actors and their mirrors, track changes to the game's LOD requests and quality settings, and restore native character tags when overrides end.
+- **Ins panel**: Prefer the Windows system D3D11 library for the offscreen panel to avoid conflicts with local graphics wrappers. Thanks to @BakaMai for both contributions to PR #42.
+
+Download `EFF_v2.0.47_dll.zip` for Windows x64. Keep your existing `plugin/eff.ini` and Mods when upgrading.
+
+# EFF v2.0.46
+
+- **Pointer interactions ([PR #41](https://github.com/ssice-a/EFF/pull/41))**: Skip expired or replaced renderers before reading their transforms. Thanks to @zhixhangPaperIM.
+- **UID masking ([#39](https://github.com/ssice-a/EFF/issues/39))**: Check newly opened and reused controls before drawing and recheck after UI fades. Diagnostics record mask events, not account text. Check the actual screen before sharing.
+- **Character physics ([#40](https://github.com/ssice-a/EFF/issues/40))**: Preload the scripts used by added physics components before the components themselves. This fixes missing dependencies when opening a character preview first. The reported hang still needs confirmation with the original Mod.
+- **Optional GPU diagnostic**: Use **Ins > Settings** to run a one-shot compute and readback check on the current graphics device. This is a diagnostic, not a visual effect. [Vulkan and DX11 test guide](https://github.com/ssice-a/EFF/blob/v2.0.46/docs/gpu-compute-probe.md)
+
+# EFF v2.0.45
+
+- **Game UI and UID**: Open **Ins > Game UI** to search active canvases and groups, hide individual layers, or hide all game UI. Restore layers keeps the UID setting. UID masking is on by default for each session. It only changes visuals, not game input. New or custom UI may still show a UID, so check the screen before sharing. [Layer controls](https://github.com/ssice-a/EFF/blob/v2.0.45/docs/game-ui-layers.md)
+- **Appearance shortcuts**: Keyboard switches, animation keys and scripted key events now check the visible model in the current world, preview or real-time story. Off-screen characters no longer qualify just because another Mod is drawn. Intentionally hidden outfits can still be switched back on when the same character is visible.
+- **Character rendering**: Keep native bundle lookups separate from replacement dependencies to address intermittent missing eye meshes in character previews. Recheck visibility when the game wakes a renderer even if the Mod's controls haven't changed. The intermittent preview issue still needs in-game confirmation.
+
+Download `EFF_v2.0.45_dll.zip` for Windows x64. Keep your existing `plugin/eff.ini` and Mods when upgrading.
+
+# EFF v2.0.44
+
+- **Character names ([#38](https://github.com/ssice-a/EFF/issues/38))**: The Ins panel now reads localized names from the game's character table even without Stage Mods. It retries while translations load, caches complete results, and corrects the fallback for Arcane (诀).
+- **Material recovery ([#37](https://github.com/ssice-a/EFF/issues/37), [#26](https://github.com/ssice-a/EFF/issues/26))**: Reapply the selected material and opacity when the game restores a reused renderer after a temporary effect. Keep intentionally empty slots hidden. The Vulkan party-switch and photo-mode sequences still need in-game confirmation.
+- **Mesh loading**: Keep snapshots up to 512 KiB in memory within a 64 MiB budget to reduce temporary file I/O. Larger snapshots still use disk.
+
+Download `EFF_v2.0.44_dll.zip` for Windows x64. Keep your existing `plugin/eff.ini` and Mods when upgrading.
+
 # EFF v2.0.43
 
 - **Open-World Zero-Intercept 3D Pointer & Input Capture Hardening**:

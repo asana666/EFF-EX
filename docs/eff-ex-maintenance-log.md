@@ -2,7 +2,7 @@
 
 > **用途**：記錄 EFF-EX 每次同步上游與修正時做了什麼、目前狀態、還沒做完的事。之後接手時（不論人或 AI）先讀這份，不需要重新翻對話。
 > 每次有新動作就更新「目前狀態」和「待辦」，並在「時間軸」最上面加一筆。
-> 最後更新：2026-12-31 12:00（台北時間）
+> 最後更新：2026-12-31 14:55（台北時間）
 
 ## 作業規則（使用者指定）
 
@@ -17,7 +17,7 @@
 
 | 項目 | 狀態 |
 | --- | --- |
-| 版本 | **EFF-EX v1.2**（`VERSION` 第一行 `1.2`），上游基準 ssice-a/EFF **v2.0.43**（`994df12`） |
+| 版本 | **EFF-EX v1.2**（`VERSION` 第一行 `1.2`），上游基準 ssice-a/EFF **v2.0.47**（`a75ed45`，12-31 14:35 併入，尚未在遊戲內實測） |
 | GitHub `asana666/EFF-EX` main | 基準 `fa14e68` ＋ v1.2 維護紀錄提交（2026-12-29 發布 tag `v1.2`），上游基準 v2.0.43 |
 | 本機原始碼 | `C:\Users\asus\Desktop\EFF-EX\repo`（已通過 MSVC x64 完整建置與遊戲實測） |
 | 換行 | 使用者資料夾由 Windows git checkout，檔案是 **CRLF**。之後寫入檔案請維持 CRLF，避免整檔 diff |
@@ -27,8 +27,11 @@
 
 ## 待辦
 
-- [ ] **清晰水流的膚色與三檔**：12-31 已修改，等遊戲內實測：關閉材質覆寫，同角色同位置比較關閉／自然／清晰／強化四張截圖，看脖子接縫、三檔差距、強化檔在陽光下有沒有刺眼光斑；再開材質覆寫調膚色，確認身體和臉一起變、關閉後一起還原。
-- [ ] **腿長浮空（issue 1）**：12-31 已修正並通過離線測試與建置，等遊戲內實測：腿長 0.85／1.25 各看站立、上下樓梯、斜坡、跑步、蹲下、角色詳情頁，並確認裙子布料正常、F11 可還原。
+- [ ] **UID 開關「記住我的選擇」**：12-31 14:55 新增並通過編譯與測試，等遊戲內實測（步驟見時間軸）。
+- [ ] **併上游 v2.0.47**：12-31 14:35 合併並通過編譯與測試，等遊戲內實測（步驟見時間軸）。
+- [x] **清晰水流的膚色與三檔**：12-31 修改（`7a8dbba`），使用者同日遊戲內實測，回報「水流與IK都正常」。
+- [x] **腿長浮空（issue 1）**：12-31 修正（`55765d0`），使用者同日遊戲內實測，回報「水流與IK都正常」。
+- [ ] （小問題，合併時發現，未改）**滑鼠／互動驅動的材質動畫可能不更新**：`eiem_entry_controls.h` 處理 `usesMouseTokens`／`usesInteractTokens` 的那段只累加 `stateRevisions`，沒有累加 EFF-EX 的 `materialStateRevisions`，而材質動畫看的是後者。由程式推得，還沒有遇到實際案例。
 - [x] **`runtime_shape_bridge_smoke` 編譯失敗**：`f9f5d08` 就有的問題，12-31 以 `7179900` 修好並併入 `main`。
 - [x] **臉部疊圖變慢／不出現**：14:30 修正，使用者 14:48 確認正常。
 - [ ] **2026-12-22 12:50 的 6 項修正**：第 3 項（李芷妍衝刺）、第 4 項（自動對齊保留手調值）使用者已確認正常；第 1 項造成上一條的問題；磁碟快取的檔案數量尚未回報。
@@ -62,6 +65,55 @@
   - 合成後釋放快取，省 RAM。
 
 ## 時間軸（新的在上）
+
+### 2026-12-31 14:55 — 「隐藏 UID」下方新增「记住我的选择」
+
+使用者要求。上游的 UID 開關只在這次開遊戲期間有效，每次啟動都會變回隱藏。**尚未在遊戲內實測。**
+
+- **行為**：預設不勾，和上游一樣每次啟動都隱藏。勾選後，UID 開關存進 `eff_ui.ini`（`HideUid=0` 或 `1`），重開遊戲沿用；取消勾選就刪掉那一行。「隐藏全部游戏 UI」和單層隱藏仍不儲存。
+- **修改**
+  - `eiem_control_panel_win32.h`：`DrawGameUi` 加勾選框（「尚未识别 UID」的提示移到它下面）；`RegisterInsSettings` 讀寫 `HideUid`；`PeekSavedMiniHudEnabled` 改成通用的 `PeekInsSetting`，新增 `ApplySavedStartup`，面板執行緒一啟動就套用，不必先開 Ins。
+  - `eiem_game_ui.h` 只改註解。`docs/game-ui-layers.md` 補說明。
+  - 只有完全等於 `HideUid=0` 才會顯示 UID；檔案不存在或內容損壞都維持隱藏。
+- **驗證**（暫存副本，沒有動到使用者的 `bin`）：`build.bat`（DLL 12,770,304 bytes）、正式 DLL 檢查、DLL 載入、`control_panel_smoke`（完整、`--game-ui`、`--force-lod`、`--shortcut-visibility`）、`test_game_ui`、`test_shortcut_visibility` 通過。新增測試 `RememberUidChecks`，用中英文面板模擬多次重開遊戲。
+- **實測步驟**：取消「隐藏 UID」並勾「记住我的选择」，重開遊戲後不開 Ins 就應看得到 UID；取消「记住我的选择」再重開，應恢復隱藏。
+- **之後併上游要注意**：`DrawGameUi` 的 UID 區塊和 `Run` 開頭已和上游不同。
+
+### 2026-12-31 14:35 — 併入上游 v2.0.44～v2.0.47（`a75ed45`）
+
+使用者先實測了上一版（水流與腿長正常），再併上游。以 `7a8dbba` 為底，套用上游 `v2.0.43..v2.0.47` 的完整差異（55 檔）。**尚未在遊戲內實測。**
+
+- **上游主要內容**
+  - v2.0.44：沒有 Stage 類 Mod 也能顯示角色在地化名稱；技能特效結束後，重新套用 Mod 的材質與透明度；512 KiB 以下的網格快照留在記憶體。
+  - v2.0.45：新增「游戏 UI」頁（隱藏 UID、單層或全部遊戲介面）；快捷鍵只對畫面上看得到的角色有效；處理角色預覽偶爾缺眼睛。
+  - v2.0.46：加強 UID 遮罩；預先載入物理元件用到的腳本；新增 GPU 自檢。
+  - v2.0.47：可鎖定遠處角色或全場景為 LOD0（預設關閉，F11 時一起停用）；Ins 面板優先用系統的 `d3d11.dll`。
+- **行為改變**：**UID 每次啟動都預設隱藏**，要顯示得到「游戏 UI」頁取消。這是上游的預設，沒有改。
+- **衝突 10 處，6 個檔案**
+  - `eiem_entry_renderer_compositor.h`（3 處）：改用上游的共用判斷 `CompatibleGameClone`，並把 EFF-EX 的條件補進去：材質的 Shader 等於第 1 層規則換上的 Shader 時，也算相容。空材質槽改用上游的處理；舊複製品仍照 EFF-EX 的順序，先判斷能不能保留再釋放。
+  - `eiem_control_panel_win32.h`（1 處）、`eiem_global_settings.h`（1 處）、`eiem_entry_runtime_shapes.h`（1 處）：兩邊都保留。
+  - `README.md`：保留 EFF-EX 自己的內容。
+  - `runtime_shape_bridge_smoke.cpp`（3 處）：兩邊的測試都保留。
+- **沒有報衝突、另外處理的地方**
+  - `FlushRecord` 與 `SetMaterialAnimLayer` 也改用了 `CompatibleGameClone`。少了上面那個條件，水流套在切換角色的臨時材質（`*_VFXInstance`）上之後，下一次更新就會被當成外來特效而停用。新增測試 `StreakVfxCloneRegression`。
+  - 面板：`DrawStudioNav`、`StudioWantsFrame` 加上 `showGameUi`，不然從「游戏 UI」頁點 EFF-EX 分頁會沒有反應。
+  - 上游的 `MaterialLifecycleRegression` 只更新 `stateRevisions`；EFF-EX 的材質動畫看 `materialStateRevisions`，所以測試改成兩個一起更新。正式程式的一般參數變更本來就會兩個都更新（例外見待辦）。
+- 三個子模組上游沒有更新，維持原狀。
+- **驗證**（MSVC 2022 x64，全部在暫存副本，沒有動到使用者的 `bin`）
+  - `build.bat`、正式 DLL 檢查、DLL 載入測試：通過。DLL 12,769,792 bytes。
+  - `runtime_shape_bridge_smoke` 五種模式：通過。拿掉 EFF-EX 條件的對照版只在 `StreakVfxCloneRegression` 失敗；原版 v2.0.47 的 `--material-switch` 也通過。
+  - 上游新增或修改的測試（LOD0、遊戲 UI、GPU 自檢、快捷鍵可見度、執行期恢復、面板、原生隨機讀取、作者目錄、Demand 資源）：通過。
+  - 材質合成、規則、腿長、時間軸、鏡頭音訊、骨鏈姿勢、DDS、資料夾連結等其餘測試：通過。`story_prefab_read_smoke` 只確認能編譯（執行需要遊戲檔案）。
+  - 與上游 v2.0.47 逐檔比對，差異只在 EFF-EX 改過的檔案。
+  - 沒有跑：`prepare_local_release.ps1` 整份流程、遊戲實測。
+- **實測步驟**
+  1. 按 Ins：6 個 EFF-EX 分頁、「游戏 UI」、性能、設定之間都能互相切換。
+  2. 開清晰水流，連續切換角色、衝刺、放技能：水流不能中途消失，結束後膚色正常。
+  3. 淫紋、臉部與身體疊圖、愛心眼在切換角色和放技能後仍在。
+  4. 有按鍵切換的 Mod：角色在畫面上時按鍵有效；掛伊冯玩具但伊冯不在場時，動畫快捷鍵仍有效。
+  5. UID 預設隱藏，可取消；F11 隱藏再恢復正常。
+  6. （可選）設定頁把 LOD0 鎖定開到「角色」，看遠處角色和幀數，再關掉確認恢復。
+- 出問題時：`git revert` 這個合併提交即可。
 
 ### 2026-12-31 12:20 — 身體清晰水流：保留角色膚色，拉開三檔差距
 
@@ -712,12 +764,13 @@ EFF-EX 模組與所在編譯單元（分割建置）：
 - `eiem_entry_stage.h`：`Api` 多 4 個欄位（`setMeshBindPoses`、`matrixClass`、`getSkinRootBone`、`getSkinningRoot`）與綁定；檔尾 include `eiem_entry_accessory_parts.h`。配飾依賴 Stage 的 `AuthorPartMeshLoad`、`authorPartMeshQueue`、`RequestAuthorMemoryBundle`、`AdvanceAuthorBundles`，上游改這些時要一起檢查。
 - `entry_stage_api.h`：檔尾的配飾介面。
 - `eiem_entry_controls.h` 的 `PollControls`：`isRendered` 多了 `AccessoryPackageVisible`。
+- `eiem_entry_renderer_compositor.h` 的 `CompatibleGameClone`（上游函式，四處共用）：多一個「Shader 等於 `rec.layer1.resolvedShader`」的條件，不要拿掉。`HandleSetMaterialsImpl` 釋放舊複製品的位置比上游晚（`preserveExistingPooledClone`）。
 - `eiem_entry_renderer_compositor.h`：`shaderCloneRevision`（宣告一處、累加兩處），以及 `AcquirePooledClone` 後面的 `PartialVecClaim`、`CloneInheritsVec`、`RefreshInheritedVec`。
 - `examples/EFF-Functions/Material-Control/mod.ini` 的 `RuleBodyRainFlow`／`RuleBodyAltRainSilk`：12-31 起數值與上游不同（保留膚色、三檔拉開），`control_program_smoke.cpp` 的檢查也跟著改。合併時保留 EFF-EX 的版本。
 - `eiem_entry_material_overrides.h`：`IsOverlayRule`、`MatVisit::overlayShader`，收集材質時用 `UnwrappedBaseMaterial` 連原本的材質一起維護。
 - `eiem_entry_global_cloth.h`：`StudioPhysicsConfig`、`StudioCharacter`、`SyncTeamsFromMatched` 的名單過濾、`Binding::studioBounce`。
 - `eiem_entry_global_cloth.h` 的 `PerformInit`：排除戰鬥元件時用 `ModHasGlobalRendererRules`，不要改回 `hasGlobalRendererRules`。
-- `eiem_control_panel_win32.h`：`DrawStudioNav`、`StudioText`／`StudioFill`、`StudioWantsFrame`、`SortStudioTargets`／`DrawStudioLiveToggle`（共用 `onlyLiveCharacters`），以及 `showSettings`／`showPerf` 蓋住目前分頁的判斷順序。
+- `eiem_control_panel_win32.h`：`DrawStudioNav`、`StudioText`／`StudioFill`、`StudioWantsFrame`、`SortStudioTargets`／`DrawStudioLiveToggle`（共用 `onlyLiveCharacters`），以及 `showSettings`／`showPerf`／`showGameUi` 蓋住目前分頁的判斷順序。上游再加新頁面時，`DrawStudioNav` 和 `StudioWantsFrame` 都要一起加。
 - `eiem_dds_texture.h`：新增 `MipBytesAny`、`ParseAny`、`LimitSizeAny`（只新增，不改上游函式）。
 - `eiem_global_settings.h`：接受 `auto_mipmap_single_dds`、`mod_texture_streaming`、`lazy_load_hidden_parts`，但不做任何事。
 - `eiem_efmi_bridge.h`：只有 `%APPDATA%\XXMI Launcher\EFMI\Mods` 存在才寫出。

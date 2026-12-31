@@ -1210,6 +1210,21 @@ struct ClipTrackFlagsEntry {
 };
 std::map<std::tuple<const void*, std::string, size_t>, ClipTrackFlagsEntry> clipTrackFlagsCache;
 std::map<EiemAnim::StageSlotKey, SlotInstance> slots;
+
+// A global LOD override must not release a primary or mirrored Stage actor.
+// Called only during main-thread restoration, never from the per-object hot path.
+bool OwnsNpcLod(void* target) noexcept {
+  if (!target) return false;
+  for (const auto& pair : slots) {
+    bool owned = false;
+    ForEachSlotInstanceConst(pair.second, [&](const SlotInstance& slot) {
+      owned = owned || slot.npcLodAvatar.Get() == target || slot.npcLodCrowd.Get() == target;
+    });
+    if (owned) return true;
+  }
+  return false;
+}
+
 std::map<EiemAnim::AnimSessionId, StageAnchorState> stageAnchors;          // session -> base anchor
 std::map<EiemAnim::AnimSessionId, StageAnchorState> stageEffectiveAnchors; // session -> post-transform live anchor
 std::map<EiemAnim::AnimSessionId, FollowingStageAnchor> followingStageAnchors; // session -> live follow anchor target
@@ -3325,6 +3340,9 @@ void SyncSlotsAndProfiles() noexcept {
   // Always keep loading / scene / teleport state fresh BEFORE any idle/no-stage early returns!
   if (UpdateSceneTransitionState()) return;
 
+  // The ordinary Ins character list also needs live names, even with zero Stage Mods.
+  if (RuntimeControls::panel.open.load(std::memory_order_relaxed)) RefreshOperatorNames();
+
   const bool trackPerf = !slots.empty() && settings.DetailedDiagnostics();
   const uint64_t perfStart = trackPerf ? StagePerfTracker::Now() : 0;
   if (trackPerf) stagePerf.BeginFrame(RuntimeShapes::lastFrame);
@@ -4375,6 +4393,8 @@ NpcAvatarStartFn originalNpcAvatarStart = nullptr;
 NpcAvatarResetFn originalNpcAvatarReset = nullptr;
 
 void NpcAvatarStartHook(void* self, void* crowdComp, void* methodInfo) {
+  if (self && RuntimeShapes::managedAlive && RuntimeShapes::Main())
+    EntryForceLod::NpcStarting(self, crowdComp);
   originalNpcAvatarStart(self, crowdComp, methodInfo);
   if (IsSpawningStandIn() || !RuntimeShapes::enabled || !RuntimeShapes::managedAlive || !RuntimeShapes::Main()) {
     return;
@@ -4384,18 +4404,39 @@ void NpcAvatarStartHook(void* self, void* crowdComp, void* methodInfo) {
   } catch (...) {}
 }
 
-void NpcAvatarResetHook(void* self, void* methodInfo) {
-  if (RuntimeShapes::managedAlive && RuntimeShapes::Main() && self) {
-    try {
-      void* rootGo = ReadNpcAvatarModelGo(self);
-      if (rootGo) {
-        RestoreAndReleaseNpcModOverlay(rootGo);
-        nonCharacterRoots.erase(rootGo);
-        if (liveWorldNpcRoots.erase(rootGo) > 0) ++worldNpcRevision;
+void ForgetNpcLodOwner(void* avatar, void*& crowd) {
+  // Drop old slot ownership without sending -1 into a recycled instance.
+  for (auto& pair : slots) {
+    ForEachSlotInstance(pair.second, [&](SlotInstance& slot) {
+      if (slot.npcLodAvatar.Get() == avatar) {
+        if (!crowd) crowd = slot.npcLodCrowd.Get();
+        slot.npcLodAvatar = {};
+        slot.npcLodCrowd = {};
+      } else if (crowd && slot.npcLodCrowd.Get() == crowd && !slot.npcLodAvatar.Get()) {
+        slot.npcLodCrowd = {};
       }
-    } catch (...) {}
+    });
   }
-  originalNpcAvatarReset(self, methodInfo);
+}
+
+void NpcAvatarResetHook(void* self, void* methodInfo) {
+  if (!self || !RuntimeShapes::managedAlive || !RuntimeShapes::Main())
+    return originalNpcAvatarReset(self, methodInfo);
+
+  void* crowd = nullptr;
+  try {
+    void* root = ReadNpcAvatarModelGo(self);
+    auto it = liveWorldNpcRoots.find(root);
+    // A late Reset must not evict a replacement avatar already using this root.
+    if (root && (it == liveWorldNpcRoots.end() || it->second.npcAvatar.Get() == self)) {
+      if (it != liveWorldNpcRoots.end()) crowd = it->second.npcCrowd.Get();
+      RestoreAndReleaseNpcModOverlay(root);
+      nonCharacterRoots.erase(root);
+      if (liveWorldNpcRoots.erase(root)) ++worldNpcRevision;
+    }
+    ForgetNpcLodOwner(self, crowd);
+  } catch (...) {}
+  EntryForceLod::ResetNpc(self, crowd, methodInfo, originalNpcAvatarReset);
 }
 
 void InstallOptional(void** assemblies, size_t count) noexcept {
@@ -4604,7 +4645,7 @@ void InstallOptional(void** assemblies, size_t count) noexcept {
       if (auto avatarCls = FindClass("Beyond.NPC.Avatar", "NPCAvatar", assemblies, count)) {
         next.npcAvatarClass = avatarCls;
         next.npcAvatarGetModelGo = Exact(avatarCls, "GetModelGo", {}, "UnityEngine.GameObject", false);
-        next.npcAvatarForceSetLod = Exact(avatarCls, "ForceSetLod", {"System.Int32"}, "System.Void", false);
+        next.npcAvatarForceSetLod = EntryForceLod::ResolveForceSetLod(avatarCls);
         next.npcAvatarGetRenderVisible = Exact(avatarCls, "GetRenderVisible", {}, "System.Boolean", false);
         next.npcAvatarStartNpc = Exact(avatarCls, "StartNPC", {"Beyond.NPC.NPCCrowdEntityComponent"}, "System.Void", false);
         next.npcAvatarReset = Exact(avatarCls, "Reset", {}, "System.Void", false);
@@ -4627,7 +4668,7 @@ void InstallOptional(void** assemblies, size_t count) noexcept {
         }
       }
       if (auto crowdCls = FindClass("Beyond.NPC", "NPCCrowdEntityComponent", assemblies, count)) {
-        next.npcCrowdForceSetLod = Exact(crowdCls, "ForceSetLod", {"System.Int32"}, "System.Void", false);
+        next.npcCrowdForceSetLod = EntryForceLod::ResolveForceSetLod(crowdCls);
       }
       if (auto defCls = FindClass("Beyond.NPC.Avatar", "NPCAvatarDefine", assemblies, count)) {
         next.npcGetTempletPath = Exact(defCls, "GetAvatarTempletDataPathByName", {"System.String"}, "System.String", true);

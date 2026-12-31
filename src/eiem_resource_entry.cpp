@@ -1297,6 +1297,7 @@ namespace RuntimeGlobalCloth {
 void OwnerReleasing(void* rootGo) noexcept;
 }
 namespace RuntimeStage {
+bool OwnsNpcLod(void* target) noexcept;
 bool IsSpawningStandIn() noexcept;
 bool IsInLoadingOrTransition() noexcept;
 uint64_t SceneTransitionRevision() noexcept;
@@ -1336,6 +1337,7 @@ namespace RuntimeGlobalAttachments { void OwnerReleasing(void* root) noexcept; }
 #if !defined(EIEM_SPLIT_TU_BUILD)
 #include "eiem_entry_unity_api.h"
 #include "eiem_entry_renderer_compositor.h"
+#include "eiem_entry_force_lod.h"
 #include "eiem_entry_runtime_shapes.h"
 #include "eiem_entry_camera_fade.h"
 #endif
@@ -1695,6 +1697,7 @@ void InstallHooks(void **assemblies, size_t count) {
   // Optional diagnostics must never prevent validated inputs from being
   // published, nor unwind the production startup and thread-detach sequence.
   EntryCameraFade::InstallOptional(assemblies,count);
+  EntryForceLod::InstallOptional(assemblies,count);
 #if defined(EIEM_DIAGNOSTICS)
   ReloadObservation::InstallOptional(assemblies,count);
   LoadingObservation::InstallOptional(assemblies,count);
@@ -2168,6 +2171,7 @@ APPLEPIE_PLUGIN_EXPORT bool AP_PluginEnable() {
   Entry::active = true;
   Log("[ENTRY] enabled");
   Entry::EntryCameraFade::Report();
+  Entry::EntryForceLod::Report();
   return true;
 }
 APPLEPIE_PLUGIN_EXPORT bool AP_PluginDisable() {
@@ -2183,6 +2187,7 @@ APPLEPIE_PLUGIN_EXPORT bool AP_PluginDisable() {
   Entry::RuntimeControls::panel.Close();
   Log("[ENTRY] disabled");
   Entry::EntryCameraFade::Report();
+  Entry::EntryForceLod::Report();
   return true;
 }
 APPLEPIE_PLUGIN_EXPORT bool AP_ReloadConfig() {

@@ -1178,6 +1178,318 @@ void KeySettingsChecks(){
   Require(EiemDirectory::KeySwitchEnabled("TRUE")&&!EiemDirectory::KeySwitchEnabled("0"),"INI key boolean parsing differs");
   std::cout<<"PASS per-Mod checkbox state.ini [Settings] persistence (mod.ini strictly read-only), offline Rewrite BOM/CRLF preservation, restart defaults, no resource rewrite, removed Mod save refusal\n";
 }
+void GameUiChecks(){
+  ImGui::CreateContext();
+  struct Context {~Context(){ImGui::DestroyContext();}} context;
+  auto& io=ImGui::GetIO();io.IniFilename=nullptr;
+  unsigned char* pixels;int width,height;io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+  for(bool english:{false,true}){
+    EiemControlPanel::Store isolated;
+    EiemControlPanel::Window window(isolated);
+    auto& channel=isolated.gameUi;
+    auto data=std::make_shared<EiemGameUi::Report>();
+    data->ready=true;
+    data->uidFound=data->uidMasked=1;
+    data->layers={{11,"HUD / Status",3,false,false,false},{12,"Menu / Status",1,false,false,false}};
+    channel.Publish(data);
+    io.DisplaySize={english?980.f:520.f,600.f};
+    auto draw=[&]{
+      ImGui::NewFrame();
+      window.TestDrawGameUi(english);
+      ImGui::Render();
+      Require(ImGui::GetDrawData()->TotalVtxCount>0,"empty game UI frame");
+    };
+    draw();draw();
+    auto click=[&](const std::string& name,const std::string& part="game-ui"){
+      auto r=window.TestRect(Action::BrowseCharacter,part,name);
+      Require(r.left>=0&&r.top>=0&&r.right<=io.DisplaySize.x&&r.bottom<=io.DisplaySize.y&&r.right>r.left,"game UI control out of frame");
+      io.AddMousePosEvent((r.left+r.right)*.5f,(r.top+r.bottom)*.5f);
+      draw();io.AddMouseButtonEvent(0,true);draw();io.AddMouseButtonEvent(0,false);draw();draw();
+    };
+    click("");
+    Require(channel.inspecting&&channel.Read().hideUid&&!channel.Read().hideAll,"game UI default");
+    click("12","game-ui-layer");
+    Require(channel.Read().layers==std::set<uint64_t>{12},"game UI duplicate labels not isolated");
+    click("all");Require(channel.Read().hideAll,"game UI hide all");
+    click("all");Require(!channel.Read().hideAll&&channel.Read().layers.count(12),"game UI lost layer selection");
+    click("all");click("restore");
+    Require(!channel.Read().hideAll&&channel.Read().layers.empty()&&channel.Read().hideUid,"game UI restored UID by mistake");
+    click("uid");Require(!channel.Read().hideUid,"game UI UID toggle");
+    auto serial=channel.revision.load();
+    click("refresh");Require(channel.revision.load()>serial,"game UI refresh request");
+    click("");Require(!channel.inspecting,"game UI back");
+    auto gpuDraw=[&]{ImGui::NewFrame();window.TestDrawGpuProbe();ImGui::Render();};
+    gpuDraw();gpuDraw();
+    auto gpuButton=window.TestRect(Action::BrowseCharacter,"gpu-probe","run");
+    Require(gpuButton.left>=0&&gpuButton.right<=io.DisplaySize.x,"GPU probe button clipped");
+    io.AddMousePosEvent((gpuButton.left+gpuButton.right)*.5f,(gpuButton.top+gpuButton.bottom)*.5f);
+    gpuDraw();io.AddMouseButtonEvent(0,true);gpuDraw();io.AddMouseButtonEvent(0,false);gpuDraw();gpuDraw();
+    Require(isolated.gpuProbe.state==EiemGpuProbe::State::Queued&&!isolated.gpuProbe.Request(),"GPU probe request");
+    isolated.gpuProbe.backend=english?2:21;
+    for(auto status:{EiemGpuProbe::State::Waiting,EiemGpuProbe::State::Passed,EiemGpuProbe::State::Mismatch,
+                     EiemGpuProbe::State::Quarantined,EiemGpuProbe::State::Unsupported,EiemGpuProbe::State::Failed}){
+      isolated.gpuProbe.state=status;gpuDraw();
+      Require(!isolated.gpuProbe.Request(),"GPU probe once per process");
+    }
+    std::cout<<"PASS GPU probe request and results "<<(english?"EN":"ZH")<<"\n";
+    std::cout<<"PASS game UI interactive widgets "<<(english?"EN":"ZH")<<", no Mod graph, UID, per-layer, all, restore, refresh and back\n";
+  }
+}
+// EFF-EX: "remember" keeps the Hide UID switch across restarts; without it every start hides the UID again.
+void RememberUidChecks(){
+  struct Context {
+    Context(){ImGui::CreateContext();ImGui::GetIO().IniFilename=nullptr;}
+    ~Context(){ImGui::DestroyContext();}
+  };
+  const auto file=std::filesystem::temp_directory_path()/("eff_uid_remember_"+std::to_string(GetCurrentProcessId())+".ini");
+  struct Remove {std::filesystem::path p;~Remove(){std::error_code e;std::filesystem::remove(p,e);}} cleanup{file};
+  // One "game run": apply the saved file as the panel worker does, click, and return what would be saved.
+  auto run=[&](bool english,bool startHidden,bool startRemember,std::initializer_list<const char*> clicks){
+    Context context;
+    auto& io=ImGui::GetIO();
+    unsigned char* pixels;int width,height;io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+    EiemControlPanel::Store isolated;isolated.guiSettingsPath=file;
+    EiemControlPanel::Window::ApplySavedStartup(isolated);
+    Require(isolated.gameUi.Read().hideUid==startHidden,"UID switch at game start, before Ins opens");
+    EiemControlPanel::Window window(isolated);
+    window.TestRegisterInsSettings();
+    {
+      std::ifstream input(file,std::ios::binary);
+      const std::string data((std::istreambuf_iterator<char>(input)),std::istreambuf_iterator<char>());
+      ImGui::LoadIniSettingsFromMemory(data.data(),data.size());
+    }
+    Require(isolated.gameUi.Read().hideUid==startHidden,"loading Ins settings changed the UID switch");
+    auto saved=[&]{return std::string(ImGui::SaveIniSettingsToMemory());};
+    Require((saved().find("HideUid=")!=std::string::npos)==startRemember,"remember state at start");
+    // The report has no UID, so the warning line is on screen too.
+    auto data=std::make_shared<EiemGameUi::Report>();data->ready=true;
+    isolated.gameUi.Publish(data);
+    io.DisplaySize={english?980.f:520.f,600.f};
+    auto draw=[&]{ImGui::NewFrame();window.TestDrawGameUi(english);ImGui::Render();};
+    draw();draw();
+    auto click=[&](const std::string& name){
+      auto r=window.TestRect(Action::BrowseCharacter,"game-ui",name);
+      Require(r.left>=0&&r.top>=0&&r.right<=io.DisplaySize.x&&r.bottom<=io.DisplaySize.y&&r.right>r.left,"UID control out of frame: "+name);
+      io.AddMousePosEvent((r.left+r.right)*.5f,(r.top+r.bottom)*.5f);
+      draw();io.AddMouseButtonEvent(0,true);draw();io.AddMouseButtonEvent(0,false);draw();draw();
+    };
+    click("");
+    const auto uid=window.TestRect(Action::BrowseCharacter,"game-ui","uid");
+    const auto keep=window.TestRect(Action::BrowseCharacter,"game-ui","uid-remember");
+    const auto all=window.TestRect(Action::BrowseCharacter,"game-ui","all");
+    Require(keep.top>=uid.bottom&&keep.bottom<=all.top&&keep.left>uid.left,"remember checkbox is not directly below Hide UID");
+    for(const char* name:clicks)click(name);
+    const auto text=saved();
+    std::ofstream(file,std::ios::binary|std::ios::trunc)<<text;
+    return text;
+  };
+  auto has=[](const std::string& text,const char* line){return text.find(line)!=std::string::npos;};
+  for(bool english:{false,true}){
+    std::error_code ignored;std::filesystem::remove(file,ignored);
+    Require(!has(run(english,true,false,{"uid"}),"HideUid="),"unticked remember still saved the UID switch");
+    Require(has(run(english,true,false,{"uid","uid-remember"}),"HideUid=0\n"),"showing the UID was not remembered");
+    Require(has(run(english,false,true,{}),"HideUid=0\n"),"remembered choice was lost after one restart");
+    Require(has(run(english,false,true,{"uid"}),"HideUid=1\n"),"hiding the UID again was not remembered");
+    Require(has(run(english,true,true,{"uid"}),"HideUid=0\n"),"second change was not remembered");
+    Require(!has(run(english,false,true,{"uid-remember"}),"HideUid="),"unticking remember kept the saved value");
+    run(english,true,false,{});
+    std::cout<<"PASS Hide UID remember checkbox across restarts "<<(english?"EN":"ZH")<<"\n";
+  }
+  // A foreign section or a damaged value must never reveal the UID.
+  for(const char* text:{"[Other][Ins]\nHideUid=0\n","[EFF][Ins]\nHideUid=00\n","[EFF][Ins]\nHideUid=\n"}){
+    std::ofstream(file,std::ios::binary|std::ios::trunc)<<text;
+    EiemControlPanel::Store isolated;isolated.guiSettingsPath=file;
+    EiemControlPanel::Window::ApplySavedStartup(isolated);
+    Require(isolated.gameUi.Read().hideUid,"damaged settings revealed the UID");
+  }
+  std::cout<<"PASS damaged UID settings stay hidden\n";
+}
+void ForceLodChecks(){
+  // Exercise the real Stage ownership query, including a secondary instance.
+  {
+    int avatar=0,crowd=0,other=0;
+    auto pinned=[](void* ptr){
+      UnityApi::Ref ref;
+      ref.handle=std::make_shared<uint32_t>(1);
+      ref.pinned=ptr;
+      return ref;
+    };
+    EiemAnim::StageSlotKey key{};
+    key.slotId="lod-ownership-test";
+    auto& primary=RuntimeStage::slots[key];
+    primary.npcLodAvatar=pinned(&avatar);
+    auto& mirror=primary.mirrorInstances[&crowd];
+    mirror=std::make_unique<RuntimeStage::SlotInstance>();
+    mirror->npcLodCrowd=pinned(&crowd);
+    Require(RuntimeStage::OwnsNpcLod(&avatar)&&RuntimeStage::OwnsNpcLod(&crowd)&&
+            !RuntimeStage::OwnsNpcLod(&other),"Stage LOD ownership did not cover primary and mirror");
+    RuntimeStage::slots.erase(key);
+    Require(!RuntimeStage::OwnsNpcLod(&avatar)&&!RuntimeStage::OwnsNpcLod(&crowd),
+            "removed Stage actor still owns LOD");
+    std::cout<<"PASS Stage primary and mirrored NPC LOD ownership\n";
+  }
+  // 1. Global config parsing for [Graphics] force_lod0 / force_lod0_cloth_face
+  {
+    std::istringstream in(
+        "[Hotkeys]\nreload=F10\ngui=INSERT\ntoggle_mods=F11\n"
+        "[Graphics]\nforce_lod0=character\nforce_lod0_cloth_face=false\n");
+    EiemGlobalConfig cfg{};std::string err;
+    Require(EiemParseGlobalConfig(in,&cfg,err),"eff.ini force_lod0 parse failed: "+err);
+    Require(cfg.forceLodMode==EiemForceLod::Mode::Character&&!cfg.forceLodClothFace,
+            "eff.ini force_lod0 values mismatch");
+  }
+  {
+    std::istringstream bad(
+        "[Hotkeys]\nreload=F10\ngui=INSERT\ntoggle_mods=F11\n"
+        "[Graphics]\nforce_lod0=turbo\n");
+    EiemGlobalConfig cfg{};std::string err;
+    Require(!EiemParseGlobalConfig(bad,&cfg,err),"invalid force_lod0 mode should be rejected");
+  }
+  using Mode=EiemForceLod::Mode;
+  struct Context {
+    Context(){ImGui::CreateContext();ImGui::GetIO().IniFilename=nullptr;}
+    ~Context(){ImGui::DestroyContext();}
+  };
+  // Partial eff_gui.ini overrides must work regardless of startup ordering.
+  for(bool configFirst:{false,true}){
+    Context context;
+    EiemControlPanel::Store isolated;
+    EiemControlPanel::Window window(isolated);
+    window.TestRegisterInsSettings();
+    auto& channel=isolated.forceLod;
+    if(configFirst)channel.SeedFromConfig({Mode::Character,true});
+    ImGui::LoadIniSettingsFromMemory("[EFF][Ins]\nForceLodClothFace=0\n\n");
+    if(!configFirst)channel.SeedFromConfig({Mode::Character,true});
+    Require(channel.Read()==EiemForceLod::Options{Mode::Character,false},"partial LOD preference on startup");
+    channel.SeedFromConfig({Mode::All,true});
+    Require(channel.Read()==EiemForceLod::Options{Mode::All,false},"cloth preference pinned mode on reload");
+    const std::string saved=ImGui::SaveIniSettingsToMemory();
+    Require(saved.find("ForceLodMode=")==std::string::npos&&saved.find("ForceLodClothFace=0")!=std::string::npos,
+            "partial LOD preferences captured config-only mode");
+  }
+  // 2. Interactive Ins Settings widgets (ZH & EN, no Mod graph required)
+  for(bool english:{false,true}){
+    Context context;
+    auto& io=ImGui::GetIO();
+    unsigned char* pixels;int width,height;io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);
+    EiemControlPanel::Store isolated;
+    EiemControlPanel::Window window(isolated);
+    window.TestRegisterInsSettings();
+    auto& channel=isolated.forceLod;
+    auto st=std::make_shared<EiemForceLod::Status>();
+    st->ready=true;st->hooksArmed=12;
+    channel.Publish(st);
+    io.DisplaySize={980.f,820.f};
+    auto draw=[&]{
+      ImGui::NewFrame();
+      window.TestDrawGameUi(english);
+      ImGui::Render();
+      Require(ImGui::GetDrawData()->TotalVtxCount>0,"empty settings force-lod frame");
+    };
+    draw();draw();
+    auto click=[&](const std::string& part,const std::string& name=""){
+      auto r=window.TestRect(Action::BrowseCharacter,part,name);
+      Require(r.left>=0&&r.top>=0&&r.right<=io.DisplaySize.x&&r.bottom<=io.DisplaySize.y&&r.right>r.left,
+              "force-lod control out of frame: "+part+"/"+name);
+      const float cx=(name=="force-lod-cloth")?(r.left+10.f):(r.left+r.right)*.5f;
+      io.AddMousePosEvent(cx,(r.top+r.bottom)*.5f);
+      draw();io.AddMouseButtonEvent(0,true);draw();io.AddMouseButtonEvent(0,false);draw();draw();
+    };
+    click("settings");
+    Require(channel.Read().mode==EiemForceLod::Mode::Off&&channel.Read().keepFarClothFace,"force-lod default");
+    click("settings","force-lod-char");
+    Require(channel.Read().mode==EiemForceLod::Mode::Character&&channel.HasUiOverride(),"force-lod character pill");
+    const std::string saved=ImGui::SaveIniSettingsToMemory();
+    Require(saved.find("ForceLodMode=1")!=std::string::npos&&saved.find("ForceLodClothFace=")==std::string::npos,
+            "changing LOD mode persisted an unrelated cloth setting");
+    channel.SeedFromConfig({Mode::Off,false});
+    Require(channel.Read()==EiemForceLod::Options{Mode::Character,false},"mode preference pinned cloth on reload");
+    channel.SeedFromConfig({Mode::Off,true});
+    click("settings","force-lod-all");
+    Require(channel.Read().mode==EiemForceLod::Mode::All,"force-lod all pill");
+    click("settings","force-lod-cloth");
+    Require(!channel.Read().keepFarClothFace,"force-lod cloth/face checkbox off");
+    click("settings","force-lod-off");
+    Require(channel.Read().mode==EiemForceLod::Mode::Off,"force-lod off pill");
+    channel.SeedFromConfig({Mode::All,true});
+    Require(channel.Read()==EiemForceLod::Options{Mode::Off,false},"explicit settings lost during config reload");
+    io.DisplaySize={980.f,1100.f};
+    draw();draw();
+    click("gpu-probe","run");
+    Require(isolated.gpuProbe.state==EiemGpuProbe::State::Queued&&channel.Read()==EiemForceLod::Options{Mode::Off,false},
+            "GPU probe and LOD controls collided");
+    Require(channel.BeginTest(), "failed to lock LOD controls");
+    click("settings","force-lod-char");
+    click("settings","force-lod-cloth");
+    Require(channel.Read()==EiemForceLod::Options{Mode::Off,false},"LOD settings changed during A/B");
+    channel.EndTest();
+    auto stats=std::make_shared<EiemPerf::PerfSnapshot>();
+    stats->lodReady=true;stats->lodMode=1;stats->lodClothFace=true;
+    stats->sampleLevel=EiemPerf::SampleLevel::Detailed;
+    isolated.PublishPerf(stats);
+    click("perf");
+    const auto r=window.TestRect(Action::PerfAbStart,"perf");
+    Require(r.right>r.left && r.bottom>r.top && r.bottom<=io.DisplaySize.y,"F11 comparison button absent");
+    io.AddMousePosEvent((r.left+r.right)*.5f,(r.top+r.bottom)*.5f);
+    draw();io.AddMouseButtonEvent(0,true);draw();io.AddMouseButtonEvent(0,false);draw();draw();
+    auto actions=isolated.Drain();
+    Require(std::count_if(actions.begin(),actions.end(),[](const auto& item){
+      return item.action==Action::PerfAbStart;
+    })==1 && channel.Read()==EiemForceLod::Options{Mode::Off,false},
+            "F11 comparison did not issue one command or changed LOD settings");
+    std::cout<<"PASS force-lod settings widgets "<<(english?"EN":"ZH")<<", partial preferences, GPU coexistence\n";
+  }
+}
+void ShortcutVisibilityChecks(){
+  // No weather/dissolve fixtures: this verifies physical dispatch, not transitions.
+  auto make=[](const std::string& id){
+    auto p=Make(id);
+    p.parts["PartOutfit"].mesh="MeshOutfit";
+    p.defaults["$speed"]=1;
+    ShapeAnimation clip;clip.id="Pose";clip.duration=1;clip.speedVariable="$speed";clip.key={VK_F8,0};
+    p.shapeAnimations.emplace(clip.id,clip);
+    const std::string ini=R"ini([Mod]
+controls=ini
+script_version=2
+[RulePress]
+on=key.press(F7)
+do=$switch = 2
+[RuleRelease]
+on=key.release(F6)
+do=$shape = 0.75
+)ini";
+    auto sections=ParseIni(Bytes(ini.begin(),ini.end()));
+    auto program=EiemControlProgram::Declare(sections,p.defaults,p.persistent);
+    EiemControlProgram::Compile(*program,sections,p.defaults,{"Pose"});
+    p.program=std::move(program);
+    return p;
+  };
+  auto visible=make("Screen"),hidden=make("Background");
+  auto global=Make("Standalone");global.targetIndex.clear();
+  auto anchor=Make("Anchor");anchor.parts["PartAnchor"].gameSkeleton="Rig";
+  physical=0;panel.open=false;panel.modsHidden=false;Install({visible,hidden,global,anchor});
+  auto key=[](UINT vk){physical=vk;Frame(true,.1);physical=0;Frame(true,.1);};
+  shortcutModelRendered=nullptr;
+  key(VK_NUMPAD1);
+  Require(variables.at(visible.id).at("$switch")==0&&variables.at(global.id).at("$switch")==1&&
+          variables.at(anchor.id).at("$switch")==1,"missing view provider or global shortcut handling");
+  shortcutModelRendered=[](const std::string& id){return id=="Screen";};
+  key(VK_NUMPAD1);
+  Require(variables.at(visible.id).at("$switch")==1&&variables.at(hidden.id).at("$switch")==0,
+          "cycle changed a background Mod");
+  key(VK_F7);key(VK_F6);key(VK_F8);
+  Require(variables.at(visible.id).at("$switch")==2&&variables.at(hidden.id).at("$switch")==0&&
+          variables.at(visible.id).at("$shape")==.75&&variables.at(hidden.id).at("$shape")==0,
+          "script press/release did not respect current visibility");
+  Require(animations.at(visible.id).clips.at("Pose").playing&&!animations.at(hidden.id).clips.at("Pose").playing,
+          "animation hotkey did not respect current visibility");
+  physical=VK_NUMPAD1;Frame(true,0);
+  shortcutModelRendered=[](const std::string&){return true;};
+  Frame(true,0);Require(variables.at(hidden.id).at("$switch")==0,"entering view replayed a held cycle");
+  physical=0;Frame(true,0);
+  shortcutModelRendered=nullptr;Install({});
+  std::cout<<"PASS shortcut visibility: provider, cycle, script press/release, animation, anchor, standalone, no replay\n";
+}
 void IniRenderRulesChecks(){
   namespace R=EiemControlRenderRules;
   auto materialCatalog=std::make_shared<EiemDemandAuthorResources::Catalog>("examples/EFF-Functions/Material-Control");
@@ -1253,7 +1565,6 @@ do=
           animations.at(globalShortcut.id).clips.at("PoseKey").playing &&
           animations.at(anchorOnly.id).clips.at("PoseKey").playing,
           "an animation hotkey fired on an offscreen outfit or blocked a standalone/anchor-only mod");
-  shortcutModelRendered=nullptr;
   const auto& transition=partTransitions.at({model.id,"PartOutfit"});
   Require(transition.visible&&transition.profiles->size()==4,"first native key did not use the global dissolve");
   Require(variables.at(model.id).at("$shape")==.625,"legacy key failed to dispatch Rule cascade or Rule repeated itself");
@@ -1271,6 +1582,7 @@ do=
   Require(variables.at(model.id).at("$shape")==.25,"Ins input did not dispatch a parameter Rule");
   panel.open=false;physical=VK_F7;Frame(true,0);
   Require(animations.at(model.id).clips.at("Entry").playing,"conditional key Rule did not start the existing animation");
+  // Retain the on-screen model provider through the post-F10 keyboard assertions.
   Install({model,functions,physicsPack},true);
   Require(variables.at(model.id).at("$shape")==0,"F10 dispatched an input event during state migration");
   panel.open=true;physical=0;
@@ -1303,6 +1615,7 @@ do=
   physical=VK_NUMPAD1;panel.open=false;Frame(true,0);
   Require(variables.at(model.id).at("$switch")==2&&!partTransitions.at({model.id,"PartOutfit"}).visible,
           "reenabling dissolve did not restore the outfit transition");
+  shortcutModelRendered=nullptr;
   Install({model});RefreshCharacterSurface();RefreshDissolveRules();
   Require(characterSurface==0&&!DissolvesFor(EventSource::Keyboard),"removed INI rules retained shader outputs");
   panel.open=false;
@@ -2180,7 +2493,196 @@ ui.type=slider
   std::cout<<"PASS real ImGui/D3D HWND, independent checkboxes, character dropdown, cycle button, shape slider and close; injected foreground/mouse observation\n";
   std::cout<<"PASS Ins language settings switch both ways, work with no Mods, and persist alongside window size\n";
 }
+void ModAttributionChecks() {
+  using namespace EiemPerf;
+  using Mode = EiemForceLod::Mode;
+  using Opt = EiemForceLod::Options;
+  namespace R = Entry::RuntimePerf;
+  auto& channel = Entry::RuntimeControls::panel.forceLod;
+  const auto saved = channel.Read();
+  const auto published = channel.View();
+  const auto requests = Entry::toggleModsRequests.exchange(0);
+  auto applied = [&](bool native = false) {
+    auto status = std::make_shared<EiemForceLod::Status>();
+    const auto effective = channel.Effective();
+    status->appliedMode = native ? Mode::Off : effective.mode;
+    status->appliedKeepFarClothFace = status->appliedMode != Mode::Off && effective.keepFarClothFace;
+    status->ready = true;
+    channel.Publish(status);
+  };
+  R::MonitorState trial;
+  auto step = [&](ULONGLONG t, bool hidden, bool loading = false, float ms = 25.f) {
+    R::StepAbTest(trial, t, ms, .1f, hidden, loading, false);
+  };
+  auto sampleOn = [&] {
+    step(1100,false);
+    Require(trial.abOn.frameMs.empty(), "counted the transition frame");
+    for (unsigned i=0; i<=30; ++i) step(1450+i*100,false);
+    Require(trial.ab.phase==AbPhase::WaitingHide && Entry::toggleModsRequests.load()==1,
+            "on sample did not request one F11 hide");
+  };
+  auto sampleOff = [&](ULONGLONG start) {
+    for (unsigned i=1; i<=30; ++i) step(start+i*100,true,false,16.f);
+    Require(trial.ab.phase==AbPhase::WaitingRestore && Entry::toggleModsRequests.load()==1,
+            "native sample did not request one F11 restore");
+  };
+
+  channel.Write({Mode::Off, true}, false);
+  applied();
+  R::StartAbTest(trial, 1000, true, false);
+  Require(trial.ab.phase == AbPhase::Cancelled && !channel.Frozen(), "test started with Mods hidden");
+  R::StartAbTest(trial, 1000, false, false);
+  Require(channel.Frozen() && trial.ab.lodMode == 0 && trial.ab.phase == AbPhase::SamplingOn,
+          "F11 comparison required LOD0");
+  R::CancelAbTest(trial, "cancel", "cancel", false);
+  Require(!channel.Frozen() && !Entry::toggleModsRequests.load(), "cancel before hiding toggled Mods");
+  R::StartAbTest(trial,1000,false,false);
+  sampleOn();
+  Entry::toggleModsRequests.store(0);
+  step(4600,true);step(5050,true);
+  sampleOff(5050);
+  Entry::toggleModsRequests.store(0);
+  step(8100,false);
+  Require(trial.ab.phase==AbPhase::Done && channel.Read()==Opt{Mode::Off,true} && !channel.Frozen(),
+          "native-to-native F11 comparison did not finish");
+
+  const Opt enabled{Mode::All,true};
+  channel.Write(enabled, false);
+  const auto revision = channel.revision.load();
+  auto first = [&] {
+    applied();
+    R::StartAbTest(trial, 1000, false, false);
+    Require(channel.Frozen() && trial.ab.phase == AbPhase::SamplingOn &&
+            trial.ab.lodMode == 2 && trial.ab.lodClothFace, "F11 missed initial LOD");
+    Require(!channel.WriteOverrides({Mode::Off,false},true,true) && channel.Read() == enabled,
+            "comparison accepted an interactive edit");
+    sampleOn();
+    Require(channel.Read()==enabled && channel.Effective()==enabled, "F11 hide changed LOD preference");
+  };
+  first();
+  step(4600,false);
+  Require(trial.ab.phase == AbPhase::WaitingHide, "off sample began before F11 acknowledgement");
+  Entry::toggleModsRequests.store(0);
+  // EndFrame can see a visibility change before Tick publishes the new LOD.
+  step(4800,true);step(5300,true);
+  Require(trial.ab.phase==AbPhase::WaitingHide && trial.abOff.frameMs.empty(),
+          "hidden sample started while LOD0 was still applied");
+  applied(true);
+  step(5400,true);
+  applied();
+  step(5800,true);
+  applied(true);
+  step(5900,true);step(6349,true);
+  Require(trial.ab.phase==AbPhase::WaitingHide, "non-contiguous LOD acknowledgements counted as settled");
+  step(6350,true);
+  Require(trial.ab.phase==AbPhase::SamplingOff && channel.Effective()==enabled &&
+          channel.View()->appliedMode==Mode::Off, "native sample lost the saved LOD preference");
+  sampleOff(6350);
+  step(9400,true);
+  Require(channel.Frozen(), "test completed before restoration");
+  Entry::toggleModsRequests.store(0);
+  step(9450,false);
+  Require(trial.ab.phase==AbPhase::WaitingRestore && channel.Frozen(),
+          "test completed before original LOD was restored");
+  applied();
+  step(9500,false);
+  Require(trial.ab.phase==AbPhase::Done && !channel.Frozen() && !trial.ab.originalModsHidden &&
+          trial.ab.onFrames==31 && trial.ab.offFrames==30 && trial.ab.fpsGainPct>50 &&
+          channel.revision.load()==revision && channel.Effective()==enabled && !Entry::toggleModsRequests.load(),
+          "F11 sample counts, restoration or frozen LOD wrong");
+  PerfSnapshot result{};
+  result.lodMode=2;result.lodClothFace=true;result.lodReady=true;result.abTest=trial.ab;
+  result.culpritModId="stale";result.culpritModLabel="stale";
+  ClassifyVerdict(result);
+  Require(result.verdict==VerdictKind::Mixed && result.culpritModId.empty() && result.culpritModLabel.empty(),
+          "combined Mod and LOD comparison blamed an individual Mod");
+  const auto txt=FormatReportText(result,"test");
+  const auto json=FormatReportJson(result,"test");
+  Require(txt.find("LOD0")!=std::string::npos && json.find("\"kind\": \"mods\"")!=std::string::npos &&
+          json.find("\"lodMode\": 2")!=std::string::npos && json.find("\"offLodMode\": 0")!=std::string::npos,
+          "F11 comparison missing initial or native LOD context");
+  result.abTest.fpsGainPct=1;result.abTest.offAvgFrameMs=result.abTest.onAvgFrameMs;
+  ClassifyVerdict(result);
+  Require(result.verdict==VerdictKind::Mixed,"combined test blamed the base game");
+  std::cout<<"PASS F11 native LOD handoff, continuous settling, restoration and reports\n";
+
+  first();
+  R::CancelAbTest(trial,"cancel","cancel",false);
+  Require(!channel.Frozen() && Entry::toggleModsRequests.exchange(0)==2 && channel.Effective()==enabled,
+          "cancel did not compensate pending hide");
+  first();
+  step(15000,false);
+  Require(trial.ab.phase==AbPhase::Cancelled && !channel.Frozen() && Entry::toggleModsRequests.exchange(0)==2,
+          "timeout did not compensate pending hide");
+  first();
+  Entry::toggleModsRequests.store(0);
+  step(15000,true);
+  Require(trial.ab.phase==AbPhase::Cancelled && !channel.Frozen() && Entry::toggleModsRequests.exchange(0)==1,
+          "native LOD timeout did not restore hidden Mods");
+  first();
+  Entry::toggleModsRequests.store(0);
+  step(4600,true,true);
+  Require(trial.ab.phase==AbPhase::Cancelled && Entry::toggleModsRequests.exchange(0)==1,
+          "loading did not restore hidden Mods");
+  R::StartAbTest(trial,1000,false,false);
+  applied(true);
+  step(1100,true);
+  Require(trial.ab.phase==AbPhase::Cancelled && !Entry::toggleModsRequests.load(),
+          "manual F11 was undone");
+  auto hidden = [&] {
+    first();
+    Entry::toggleModsRequests.store(0);
+    applied(true);
+    step(4600,true);step(5050,true);
+    Require(trial.ab.phase==AbPhase::SamplingOff, "missing native sample");
+  };
+  hidden();
+  applied();
+  step(5100,false);
+  Require(trial.ab.phase==AbPhase::Cancelled && !Entry::toggleModsRequests.load(),
+          "manual restoration was undone");
+  hidden();
+  applied();
+  step(5100,true);
+  Require(trial.ab.phase==AbPhase::Cancelled && Entry::toggleModsRequests.exchange(0)==1,
+          "native sample accepted an unexpected LOD override");
+  hidden();
+  sampleOff(5050);
+  Entry::toggleModsRequests.store(0);
+  step(19000,false);
+  Require(trial.ab.phase==AbPhase::Cancelled && !channel.Frozen() && !Entry::toggleModsRequests.load(),
+          "LOD restore timeout sent a second F11 toggle");
+  hidden();
+  sampleOff(5050);
+  R::CancelAbTest(trial,"cancel","cancel",true);
+  Require(!channel.Frozen() && Entry::toggleModsRequests.exchange(0)==1 && channel.revision.load()==revision,
+          "cancel duplicated restore or changed LOD");
+  first();
+  channel.Write({Mode::Character,false},false);
+  Require(channel.Effective()==enabled && !channel.TestUnchanged(), "config drift changed the sample");
+  step(4600,false);
+  Require(!channel.Frozen() && channel.Effective()==Opt{Mode::Character,false} &&
+          channel.revision.load()==revision+1 && Entry::toggleModsRequests.exchange(0)==2,
+          "ignored config after cancel or failed to compensate F11");
+  Entry::toggleModsRequests.store(requests);
+  channel.Write(saved,false);
+  channel.Publish(published);
+  std::cout<<"PASS F11 timeout, cancellation, manual override, loading and config drift\n";
+
+  Entry::RuntimeShapes::LodWakeWindow wake;
+  Require(!wake.Consume(),"unnecessary renderer walk at startup");
+  wake.Observe(Mode::Character);
+  Require(wake.Consume(),"missed synchronous LOD switch");
+  wake.Observe(Mode::Character);
+  Require(wake.Consume() && !wake.Consume(),"failed to bound deferred visibility refresh");
+  wake.Observe(Mode::Off);
+  Require(wake.Consume(),"missed native LOD restoration");
+  Require(!Entry::EntryForceLod::CanAssistNpcUpdates(),"unknown scene or time allowed NPC simulation");
+  std::cout<<"PASS LOD visibility wake scheduling and missing scene guard\n";
+}
+
 void PerfDiagnosticsChecks() {
+  ModAttributionChecks();
   using namespace EiemPerf;
   // 1. Healthy baseline
   {
@@ -2300,6 +2802,6 @@ int main(int argc,char** argv) {
   std::cout.setf(std::ios::unitbuf);
   _set_error_mode(_OUT_TO_STDERR);_set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
   if(argc==3&&std::string(argv[1])=="--animation-package")try{auto p=EiemDirectory::Load(std::filesystem::u8path(argv[2]));Require(p.shapeAnimations.size()==1,"Python animation package lost clips");const auto& clip=p.shapeAnimations.begin()->second;Require(clip.label==u8"翅膀运动"&&clip.key.vk==VK_F6&&clip.duration==1&&clip.tracks.size()==1,"Python/C++ animation fields differ");std::cout<<"PASS Python/C++ animation package\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
-  try {if(argc>1&&std::string(argv[1])=="--ini-render-rules"){TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();return 0;}if(argc>1&&std::string(argv[1])=="--graphics-recovery"){TestPanel::GraphicsRecoveryChecks();return 0;}if(argc>1&&std::string(argv[1])=="--cross-thread-window"){TestPanel::CrossThreadWindowChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-images"){TestPanel::GuiImageChecks();return 0;}if(argc>1&&std::string(argv[1])=="--custom-gui"){TestPanel::CustomGuiChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-persistence"){TestPanel::GuiPersistenceChecks();return 0;}if(argc>1&&std::string(argv[1])=="--perf"){TestPanel::PerfDiagnosticsChecks();return 0;}TestPanel::PerfDiagnosticsChecks();TestPanel::InstalledAnimationKeyChecks();TestPanel::Checks();TestPanel::SavedPreferencesChecks();TestPanel::StageMultiGroupAudioAndDraftChecks();TestPanel::KeySettingsChecks();TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();TestPanel::CustomGuiChecks();TestPanel::GuiPersistenceChecks();TestPanel::GuiImageChecks();if(argc>1) TestPanel::WindowChecks(std::string(argv[1])=="--demo");return 0;}
+  try {if(argc>1&&std::string(argv[1])=="--game-ui"){TestPanel::GameUiChecks();TestPanel::RememberUidChecks();return 0;}if(argc>1&&std::string(argv[1])=="--force-lod"){TestPanel::ForceLodChecks();return 0;}if(argc>1&&std::string(argv[1])=="--shortcut-visibility"){TestPanel::ShortcutVisibilityChecks();return 0;}if(argc>1&&std::string(argv[1])=="--ini-render-rules"){TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();return 0;}if(argc>1&&std::string(argv[1])=="--graphics-recovery"){TestPanel::GraphicsRecoveryChecks();return 0;}if(argc>1&&std::string(argv[1])=="--cross-thread-window"){TestPanel::CrossThreadWindowChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-images"){TestPanel::GuiImageChecks();return 0;}if(argc>1&&std::string(argv[1])=="--custom-gui"){TestPanel::CustomGuiChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-persistence"){TestPanel::GuiPersistenceChecks();return 0;}if(argc>1&&std::string(argv[1])=="--perf"){TestPanel::PerfDiagnosticsChecks();return 0;}TestPanel::PerfDiagnosticsChecks();TestPanel::InstalledAnimationKeyChecks();TestPanel::Checks();TestPanel::GameUiChecks();TestPanel::RememberUidChecks();TestPanel::ForceLodChecks();TestPanel::ShortcutVisibilityChecks();TestPanel::SavedPreferencesChecks();TestPanel::StageMultiGroupAudioAndDraftChecks();TestPanel::KeySettingsChecks();TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();TestPanel::CustomGuiChecks();TestPanel::GuiPersistenceChecks();TestPanel::GuiImageChecks();if(argc>1) TestPanel::WindowChecks(std::string(argv[1])=="--demo");return 0;}
   catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
 }

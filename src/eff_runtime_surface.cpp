@@ -10,6 +10,7 @@
 #include "eiem_entry_character_scanner.h"
 
 #include "eiem_entry_renderer_compositor.h"
+#include "eiem_entry_force_lod.h"
 #include "eiem_entry_runtime_shapes.h"
 #include "eiem_entry_camera_fade.h"
 #include "eiem_entry_material_animation.h"

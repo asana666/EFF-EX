@@ -1,41 +1,42 @@
-> [!CAUTION]
-> ### ⚠️ WARNING: This Mod may cause existing Mod corruption (unconfirmed)
-> **Do NOT install if you do not know how to repair Mods or are unfamiliar with how to use EFF!**
+# EFF-EX v1.3
 
-# EFF-EX (EFF Custom)
+[繁體中文](README.md) · [Latest Release](https://github.com/asana666/EFF-EX/releases/latest) · A custom fork of [ssice-a/EFF](https://github.com/ssice-a/EFF) **v2.0.47** (GNU AGPL-3.0) for *Arknights: Endfield*, extending the framework with Material Studio, Rain/Snow & Body Water Streaks, Luminous Womb Tattoos, Body Sculpt with live leg-grounding, Expression Studio, Skinned Accessory Mounting & Auto-Align, Per-Character Physics Studio, Live Overlays, and EFMI Bridge export.
 
-[繁體中文](README.md) · A custom fork of [ssice-a/EFF](https://github.com/ssice-a/EFF) (GNU AGPL-3.0) for *Arknights: Endfield*, extending the framework with Tier 1 Material Studio, Tier 2 Body Sculpt / Expression Studio / Bone Attachments, Live Overlays, and EFMI Bridge export.
+- Upstream Mod Tutorial: [English](Mod%20Tutorial_EN.md) · [中文](Mod%20Tutorial.md)
+- Facial Expression Rig & Blender Control: [docs/facial-expression-rig-and-control.md](docs/facial-expression-rig-and-control.md)
+- Maintenance & Upstream Sync Log (Chinese): [docs/eff-ex-maintenance-log.md](docs/eff-ex-maintenance-log.md)
 
 ## Core Extensions
 
-### Tier 1 (T1) — Material Studio
-- **Global & Per-Character Overrides**: Non-destructive in-place material overrides globally or per character, cleanly restorable at any time.
-- **Skin & Gloss Controls**: One-click presets (Fair, Tan, Bronze, Blush, Oil Gloss) plus live Skin Tint, Hue/Saturation/Brightness, Shadow Tint, `_Smoothness`, and `_Specular` multipliers.
-- **Outline Overrides**: One-click outline disable, width multiplier, and custom outline color.
-- **Hair & Custom Properties**: Independent Hair Dye (Hue/Saturation/Brightness/Tint), custom shader property overrides, and local DDS texture replacement.
-- **Live Character Scanner**: Scene `Animator` scanner that filters out NPCs, props, UI widgets, and enemies, with localized character labels and a top-bar `Scan Chars` trigger.
-- **`F11` Safe Restore Fix**: Prevents `RestoreProp` from writing `nullptr` to `_BaseMap` when original texture weak references expire (fixing white-face bugs on `F11`).
+### Control Panel, Localization & Upstream v2.0.47 Sync
+- **Simplified / Traditional Chinese & English UI + Cross-Script Search**: Full Traditional Chinese support in the `Ins` panel (`简 → 繁 → EN` header cycle, saved in `eff_ui.ini`), plus automatic Simplified/Traditional Chinese cross-script matching across character, mod, animation, attachment, stage, and performance search boxes.
+- **Panel Opacity & In-Scene Filter**: Adjustable main panel opacity slider (25%–100%) in Settings and a shared `In-Scene Only` live filter across all Studio tabs.
+- **Game UI Layer Controls & Persistent UID Masking**: Hide individual game UI layers or all UI in `Ins > Game UI`, with a **Remember my choice** option under `Hide UID` saved to `eff_ui.ini` and applied automatically on startup.
+- **Engine Force LOD0 Lock & Performance Monitor**: Synced upstream Force LOD0 (Characters & NPCs / All Scene), distant cloth/facial options, stutter attribution performance monitor, Mini Perf HUD, and `F11` native comparison.
 
-### Tier 2 (T2) — Body Sculpt, Expression Studio & Attachments
-- **Body Sculpt**: Live bone tree scanning and per-bone scaling/axis adjustments, automatically reapplied after `ClothUpdate` so cloth simulation does not overwrite sculpts.
-- **Expression Studio**: Combines `SkeletalMorph`, `BlendShape`, and `EmotionMap`:
-  - **Presets**: Blush, Gloom, Ahegao, and `EmotionIndex` controls.
-  - **Universal Sliders**: Eye Roll, Mouth Open, Tongue Out (aligned to lip opening), and 3D Eye Highlight control.
-  - **Eye Color & Heart-Eye**: Eye tinting plus side-angle-stable Heart-Eye via runtime GPU `_BaseMap` compositing and `_EmissionMap`.
-- **Global Bone Attachments**: Manual import of game/custom prefabs attached to skeleton bones, with collider neutralization and an in-UI attachment picker.
+### Material Studio, Rain/Snow Override & Body Water Streaks
+- **Global & Per-Character Material Overrides**: Non-destructive in-place overrides for skin presets (Fair, Tan, Bronze, Blush, Oil Gloss), HSV/tint, smoothness/specular multipliers, outline toggles/colors, hair dye, custom shader properties, and local DDS replacement.
+- **Global Rain/Snow & Body Water Streaks**: Built-in Light Rain / Heavy Rain / Heavy Snow presets, rain/wetness/snow sliders, and 3-tier Body Water Streaks (`Natural` / `Clear` / `Strong`) linked to the rain override toggle, synced with custom skin color overrides, and hardened against 1s operator-switch drops and toggle-off residue.
+- **Outfit Dissolve Transition**: Built-in toggle for key-switched part dissolve sweeps.
 
-### Live Overlays & EFMI Bridge
-- **Independent Body Overlay Layers**: Separate enable toggles and independent transform controls (opacity, scale, OX/OY offset, rotation, flip Y, tile repeat) for Built-in Milk, Built-in Graffiti, and Custom `.png`/`.dds` textures (with an in-UI UV alignment notice).
-- **Face & Hair Overlays**: Real-time `_BaseMap` compositing for built-in and custom transparent overlays.
-- **EFMI Bridge Export (`EFF_Overlay_Bridge`)**: Pure-CPU standalone export of `eff_hair_overlay.dds`, `eff_face_overlay.dds`, and `eff_body_overlay.dds`, decoupled from Unity texture lifetimes so EFMI character mods render EFF overlays simultaneously.
+### Luminous Womb Tattoos, Live Overlays & EFMI Bridge
+- **Luminous Womb Tattoos & 3D Mesh Projection**: 11 built-in 4K tattoo presets plus custom images, 3D mesh projection with one-click belly auto-align, static/breathing/rainbow glow modes, and independent additive `HGRP/CharacterNPR_VFX` glow overlay shells (`render_queue = 2950`) that coexist with Body Water Streaks and semi-transparent clothing.
+- **Independent Body / Face / Hair Overlays**: Separate toggles and transform controls for Milk, Graffiti, and Custom `.png`/`.dds` overlays, backed by a bounded 2 GiB async BC7 disk cache and instant streamed-mip compositing with async mip-0 upgrades.
+- **EFMI Bridge Export (`EFF_Overlay_Bridge`)**: Standalone CPU export of `eff_hair_overlay.dds`, `eff_face_overlay.dds`, and `eff_body_overlay.dds` so EFMI character mods can display EFF overlays simultaneously (`F10` reload applies overlay updates).
 
-## Controls & Layout
+### Body Sculpt, Expression Studio, Skinned Attachments & Physics Studio
+- **Body Sculpt with Live Leg Grounding**: Live bone-tree scaling and axis adjustments with per-frame pose-aware leg fitting (`eiem_leg_fit.h`), keeping ankles planted without floating on flat ground, squats, walking, and stairs when adjusting leg length.
+- **Expression Studio**: Combines `SkeletalMorph`, `BlendShape`, and `EmotionMap` for Blush / Gloom / Ahegao presets, Eye Roll / Mouth Open / Tongue Out sliders, 3D eye highlight control, eye tinting, and side-angle-stable Heart-Eye.
+- **Skinned Accessory Mounting & Rest-Pose Auto-Align**: Cross-character skinned part mounting (`part:<pkg>/<PartId>`) with shape-key animation retention, dash-vanish visibility tracking, game/custom prefab bone attachments, and one-click Rest-Pose anatomical auto-alignment.
+- **Global & Per-Character Physics Studio**: Breast, glute inertia, and walk-sway physics tuning with presets and unified global / per-character target selection.
+
+## Controls & Installation
 
 - **`Ins`**: Toggle the EFF control panel.
 - **`F10`**: Reload `plugin/mods/` and overrides.
-- **`F11`**: Suspend / restore all mods and overrides.
+- **`F11`**: Suspend / restore all mods, overrides, and LOD locks (native comparison).
 
-Place build outputs next to `Endfield.exe`:
+Close the game and launcher, then extract the release archive into the directory containing `Endfield.exe`:
 
 ```text
 d3dcompiler_47.dll
@@ -44,12 +45,18 @@ plugin/
   eff.dll
   eff.ini
   package-protocol.json
+  body_overlays/
+  face_overlays/
+  glow_tattoos/
+  hair_overlays/
   mods/
+EFMI_Mods/                 # Optional: only needed for EFMI bridge overlays
+examples/                  # Reference templates; do NOT place into plugin/mods/
 ```
 
 ## Building
 
-Requires MSVC x64 (Visual Studio C++ Build Tools) and Python 3:
+Requires Windows x64 MSVC (Visual Studio C++ Build Tools or portable MSVC) and Python 3:
 
 ```bat
 build.bat

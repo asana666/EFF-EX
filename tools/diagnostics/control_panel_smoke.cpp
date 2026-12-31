@@ -1396,6 +1396,30 @@ void TraditionalChineseChecks(){
     }
   }
 }
+// EFF-EX: a search box accepts either spelling (src/eiem_zh_search.h).
+void SearchSpellingChecks(){
+  using EiemZhSearch::Contains;using EiemZhSearch::Fold;
+  struct Reset {~Reset(){EiemZhTw::SetActive(false);}} reset;
+  EiemZhTw::SetActive(true);
+  std::vector<std::string> names;
+  for(const auto& row:EiemCharacterMods::kKnownOperators){
+    const std::string zh=row.zh,tw=EiemZhTw::Text(row.zh),label=tw+" ("+row.code+")";
+    Require(Contains(label,zh)&&Contains(label,tw)&&Contains(zh,tw)&&Contains(label,row.code),"either spelling does not find: "+zh+" / "+tw);
+    Require(Fold(zh+tw)==Fold(zh)+Fold(tw),"folding depends on the neighbouring text: "+zh);
+    names.push_back(label);
+  }
+  size_t hits=0;for(const auto& name:names)hits+=Contains(name,u8"伊冯");
+  Require(hits==1,"a name search also matched other characters");
+  Require(Contains(u8"[Mod] 冬日禮服 Red",u8"礼服 red")&&Contains(u8"[Mod] 冬日礼服 Red",u8"禮服 RED")&&
+          !Contains(u8"冬日礼服",u8"夏")&&!Contains(u8"冬日礼服","x")&&Contains("abc","")&&!Contains("",u8"诀"),"Mod label search is wrong");
+  const std::string broken="\xE4\xBC"; // half a character: no crash, plain comparison
+  Require(!Contains(u8"诀",broken)&&Fold(broken)==broken,"broken text was not handled");
+  using Clock=std::chrono::steady_clock;
+  volatile size_t sink=0;const auto from=Clock::now();
+  for(int i=0;i<200;++i)for(const auto& name:names)sink=sink+size_t(Contains(name,u8"夏"));
+  const double ns=std::chrono::duration<double,std::nano>(Clock::now()-from).count()/double(200*names.size());
+  std::cout<<"PASS search finds both spellings of "<<names.size()<<" characters, "<<ns<<" ns per row\n";
+}
 void ForceLodChecks(){
   // Exercise the real Stage ownership query, including a secondary instance.
   {
@@ -2226,6 +2250,35 @@ void WindowChecks(bool demo) {
   Require(selectedCharacter=="unrelated","ImGui character selector not wired to runtime");
   Click(window.TestRect(Action::BrowseCharacter,""));Click(window.TestRect(Action::BrowseCharacter,"lizhiyan"));
   Require(selectedCharacter=="lizhiyan","ImGui could not restore character controls");
+  { // EFF-EX: type into the character search in both panel languages; either spelling must find the row.
+    RECT outer{},inner{};GetWindowRect(window.Handle(),&outer);GetClientRect(window.Handle(),&inner);
+    const int borderX=(outer.right-outer.left)-inner.right,borderY=(outer.bottom-outer.top)-inner.bottom;
+    auto resize=[&](int w,int h){SetWindowPos(window.Handle(),nullptr,0,0,w+borderX,h+borderY,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);Pump();Pump();};
+    auto listed=[&](const char* id){try{window.TestRect(Action::BrowseCharacter,id);return true;}catch(const std::exception&){return false;}};
+    auto search=[&](const wchar_t* text){
+      Click(window.TestRect(Action::BrowseCharacter,"filter","scope"));
+      for(int i=0;i<8;++i){SendMessageW(window.Handle(),WM_KEYDOWN,VK_BACK,1);Pump();SendMessageW(window.Handle(),WM_KEYUP,VK_BACK,1);Pump();}
+      for(const wchar_t* c=text;*c;++c)SendMessageW(window.Handle(),WM_CHAR,*c,1);
+      Pump();Pump();
+    };
+    auto language=[&]{Click(window.TestRect(Action::BrowseCharacter,"header","language"));};
+    resize(980,800);
+    for(int round=0;round<2;++round){ // Simplified, then Traditional
+      const std::string where=round?"Traditional panel: ":"Simplified panel: ";
+      Require(EiemZhTw::Active()==(round==1),where+"wrong language");
+      Require(listed("lizhiyan")&&listed("unrelated"),where+"list not complete without a search");
+      for(const wchar_t* text:{L"\u8bc0",L"\u8a23",L"LIZHI"}){ // Simplified, Traditional, character code
+        search(text);
+        Require(listed("lizhiyan")&&!listed("unrelated"),where+"search result is wrong");
+      }
+      search(L"\u590f");Require(!listed("lizhiyan")&&!listed("unrelated"),where+"unrelated text matched");
+      search(L"");
+      language();
+    }
+    language();Require(!EiemZhTw::Active(),"language did not return to Simplified");
+    resize(604,640);
+    std::cout<<"PASS character search typed in the panel: Simplified, Traditional and code, in both languages\n";
+  }
   Click(window.TestRect(Action::Invoke,"other",u8"外套切换组"));
   Require(variables.at("other").at("$switch")==1&&variables.at("lizhiyan").at("$switch")==0,"ImGui cycle button not isolated");
   Tab("parameters");
@@ -2894,6 +2947,6 @@ int main(int argc,char** argv) {
   std::cout.setf(std::ios::unitbuf);
   _set_error_mode(_OUT_TO_STDERR);_set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
   if(argc==3&&std::string(argv[1])=="--animation-package")try{auto p=EiemDirectory::Load(std::filesystem::u8path(argv[2]));Require(p.shapeAnimations.size()==1,"Python animation package lost clips");const auto& clip=p.shapeAnimations.begin()->second;Require(clip.label==u8"翅膀运动"&&clip.key.vk==VK_F6&&clip.duration==1&&clip.tracks.size()==1,"Python/C++ animation fields differ");std::cout<<"PASS Python/C++ animation package\n";return 0;}catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
-  try {if(argc>1&&std::string(argv[1])=="--game-ui"){TestPanel::GameUiChecks();TestPanel::RememberUidChecks();return 0;}if(argc>1&&std::string(argv[1])=="--zh-tw"){TestPanel::TraditionalChineseChecks();return 0;}if(argc>1&&std::string(argv[1])=="--force-lod"){TestPanel::ForceLodChecks();return 0;}if(argc>1&&std::string(argv[1])=="--shortcut-visibility"){TestPanel::ShortcutVisibilityChecks();return 0;}if(argc>1&&std::string(argv[1])=="--ini-render-rules"){TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();return 0;}if(argc>1&&std::string(argv[1])=="--graphics-recovery"){TestPanel::GraphicsRecoveryChecks();return 0;}if(argc>1&&std::string(argv[1])=="--cross-thread-window"){TestPanel::CrossThreadWindowChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-images"){TestPanel::GuiImageChecks();return 0;}if(argc>1&&std::string(argv[1])=="--custom-gui"){TestPanel::CustomGuiChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-persistence"){TestPanel::GuiPersistenceChecks();return 0;}if(argc>1&&std::string(argv[1])=="--perf"){TestPanel::PerfDiagnosticsChecks();return 0;}TestPanel::PerfDiagnosticsChecks();TestPanel::InstalledAnimationKeyChecks();TestPanel::Checks();TestPanel::GameUiChecks();TestPanel::RememberUidChecks();TestPanel::TraditionalChineseChecks();TestPanel::ForceLodChecks();TestPanel::ShortcutVisibilityChecks();TestPanel::SavedPreferencesChecks();TestPanel::StageMultiGroupAudioAndDraftChecks();TestPanel::KeySettingsChecks();TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();TestPanel::CustomGuiChecks();TestPanel::GuiPersistenceChecks();TestPanel::GuiImageChecks();if(argc>1) TestPanel::WindowChecks(std::string(argv[1])=="--demo");return 0;}
+  try {if(argc>1&&std::string(argv[1])=="--game-ui"){TestPanel::GameUiChecks();TestPanel::RememberUidChecks();return 0;}if(argc>1&&std::string(argv[1])=="--zh-tw"){TestPanel::TraditionalChineseChecks();TestPanel::SearchSpellingChecks();return 0;}if(argc>1&&std::string(argv[1])=="--force-lod"){TestPanel::ForceLodChecks();return 0;}if(argc>1&&std::string(argv[1])=="--shortcut-visibility"){TestPanel::ShortcutVisibilityChecks();return 0;}if(argc>1&&std::string(argv[1])=="--ini-render-rules"){TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();return 0;}if(argc>1&&std::string(argv[1])=="--graphics-recovery"){TestPanel::GraphicsRecoveryChecks();return 0;}if(argc>1&&std::string(argv[1])=="--cross-thread-window"){TestPanel::CrossThreadWindowChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-images"){TestPanel::GuiImageChecks();return 0;}if(argc>1&&std::string(argv[1])=="--custom-gui"){TestPanel::CustomGuiChecks();return 0;}if(argc>1&&std::string(argv[1])=="--gui-persistence"){TestPanel::GuiPersistenceChecks();return 0;}if(argc>1&&std::string(argv[1])=="--perf"){TestPanel::PerfDiagnosticsChecks();return 0;}TestPanel::PerfDiagnosticsChecks();TestPanel::InstalledAnimationKeyChecks();TestPanel::Checks();TestPanel::GameUiChecks();TestPanel::RememberUidChecks();TestPanel::TraditionalChineseChecks();TestPanel::SearchSpellingChecks();TestPanel::ForceLodChecks();TestPanel::ShortcutVisibilityChecks();TestPanel::SavedPreferencesChecks();TestPanel::StageMultiGroupAudioAndDraftChecks();TestPanel::KeySettingsChecks();TestPanel::IniRenderRulesChecks();TestPanel::VisibilityEventSources();TestPanel::WeatherRenderingChecks();TestPanel::CustomGuiChecks();TestPanel::GuiPersistenceChecks();TestPanel::GuiImageChecks();if(argc>1) TestPanel::WindowChecks(std::string(argv[1])=="--demo");return 0;}
   catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
 }

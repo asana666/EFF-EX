@@ -2,7 +2,7 @@
 
 > **用途**：記錄 EFF-EX 每次同步上游與修正時做了什麼、目前狀態、還沒做完的事。之後接手時（不論人或 AI）先讀這份，不需要重新翻對話。
 > 每次有新動作就更新「目前狀態」和「待辦」，並在「時間軸」最上面加一筆。
-> 最後更新：2026-12-31 15:42（台北時間）
+> 最後更新：2026-12-31 16:22（台北時間）
 
 ## 作業規則（使用者指定）
 
@@ -27,6 +27,7 @@
 
 ## 待辦
 
+- [ ] **搜尋框簡繁都能找**：12-31 16:22 新增並通過編譯與測試，等遊戲內實測（步驟見時間軸）。
 - [x] **清晰水流開啟後身體仍有明暗差**：12-31 15:26 回報，已分析影片；使用者決定不做獨立一層，換成「自然」檔差距也差不多。結論：換材質本身的限制，維持現狀，不改程式（見時間軸）。
 - [ ] **Ins 面板繁體中文**：12-31 15:13 新增並通過編譯與測試，使用者已提交並推送（`2c65db6`），等遊戲內實測（步驟見時間軸）。
 - [ ] **UID 開關「記住我的選擇」**：12-31 14:55 新增並通過編譯與測試，等遊戲內實測（步驟見時間軸）。
@@ -67,6 +68,19 @@
   - 合成後釋放快取，省 RAM。
 
 ## 時間軸（新的在上）
+
+### 2026-12-31 16:22 — 搜尋框打簡體或繁體都能找
+
+使用者要求。例如打「伊冯」或「伊馮」都找得到伊馮，跟面板選哪個語言無關。**尚未在遊戲內實測。**
+
+- **做法**：新增 `src/eiem_zh_search.h`。先照舊比對；找不到而且打的是中文時，用 Windows 內建的 `LCMapStringEx`（`LCMAP_SIMPLIFIED_CHINESE`）把兩邊都轉成簡體再比一次。不需要對照表，Mod 作者寫的名稱與遊戲讀到的名稱也適用。
+- **套用範圍**：角色、Mod、動作、特效、外觀、參數、舞台角色、骨骼、形態鍵、掛飾部件、性能頁的 Mod 搜尋。屬性名、臉部通道、遊戲 UI 路徑只有英文，沒有改。
+- **限制**：只認字的簡繁寫法，不認兩岸用詞不同（例如「默认」與「預設」）。
+- **驗證**（暫存副本）：`build.bat`、正式 DLL 檢查、DLL 載入、`control_panel_smoke` 預設／`--zh-tw`／`--game-ui`／`--window` 通過。
+  - `--window` 會開真的面板視窗，在角色搜尋框打簡體、繁體、代號，簡體與繁體介面各一次。把轉換關掉的對照版會失敗。其他搜尋框用同一個函式，沒有逐一在視窗裡打字。
+  - 只有打中文時才轉換，每一列約 1 微秒（未最佳化的測試版）。
+- **測試注意**：`control_panel_smoke` 要多帶一個參數（例如 `--window`）才會跑真實視窗那一段，不帶參數會略過。之前的紀錄都沒有跑到這段，這次補跑通過。
+- **實測步驟**：角色搜尋框分別打「伊冯」「伊馮」「yvonne」，三種都要找得到。
 
 ### 2026-12-31 15:42 — 面板版本改為 v1.3
 
@@ -121,7 +135,7 @@
   - 拿掉 `EiemZhTw::Text(...)` 包裝與 include 後，8 個原有檔案裡 6 個和提交前一字不差。
   - 其餘差異只有兩處：`eiem_control_panel_win32.h` 的語言狀態、選項、按鈕、存檔，與測試用函式；`eiem_entry_stage_spawn.h` 在切進或切出繁體時重建角色清單的文字。
   - 沒有程式拿面板文字做比較、當識別碼或存檔。`KnownCharacterZhName` 有兩處用在判斷，但只看有沒有這個角色。
-  - 搜尋框比對的是畫面上顯示的文字，所以選繁體時要用繁體字找角色（代號照舊可用）。
+  - 搜尋框比對的是畫面上顯示的文字，所以選繁體時要用繁體字找角色（代號照舊可用）。同日已改成簡繁都能找，見上面的紀錄。
   - 新舊版各擷取 10 頁 × 簡體／英文比對：`eff_ui.ini` 內容相同，畫面只差語言按鈕（旁邊按鈕跟著移位）和設定頁語言選項。另有 610 個零星像素不同，舊版改變先畫的字之後跟自己比也有同樣的差異，是字型貼圖排列造成的。
 - **實測步驟**：Ins → 設定 → 選「繁體中文」，看各分頁與性能頁；重開遊戲確認還是繁體；再切回簡體與 English。
 - **之後併上游**：跑 `python tools/diagnostics/test_zh_tw.py`，它會列出沒翻的、不再使用的、`%` 欄位不一致的、殘留簡體字的，以及沒走對照表的文字。照著補 `eiem_zh_tw.h`。
@@ -832,6 +846,7 @@ EFF-EX 模組與所在編譯單元（分割建置）：
 - `eiem_entry_global_cloth.h` 的 `PerformInit`：排除戰鬥元件時用 `ModHasGlobalRendererRules`，不要改回 `hasGlobalRendererRules`。
 - `eiem_control_panel_win32.h`：`DrawStudioNav`、`StudioText`／`StudioFill`、`StudioWantsFrame`、`SortStudioTargets`／`DrawStudioLiveToggle`（共用 `onlyLiveCharacters`），以及 `showSettings`／`showPerf`／`showGameUi` 蓋住目前分頁的判斷順序。上游再加新頁面時，`DrawStudioNav` 和 `StudioWantsFrame` 都要一起加。
 - 繁體中文：`eiem_control_panel_win32.h` 的 `Localized`、`SetLanguage`、語言按鈕，以及上面「2026-12-31 — Ins 面板新增繁體中文」列出的 `EiemZhTw::Text` 呼叫。合併後跑 `tools/diagnostics/test_zh_tw.py`，把上游新增的文字補進 `eiem_zh_tw.h`。
+- 搜尋框：`eiem_control_panel_win32.h` 的 `ContainsInsensitive`、舞台角色／骨骼／形態鍵／部件篩選，與 `eiem_panel_perf_view.h` 的 `ContainsCI` 都改用 `EiemZhSearch::Contains`。
 - `eiem_dds_texture.h`：新增 `MipBytesAny`、`ParseAny`、`LimitSizeAny`（只新增，不改上游函式）。
 - `eiem_global_settings.h`：接受 `auto_mipmap_single_dds`、`mod_texture_streaming`、`lazy_load_hidden_parts`，但不做任何事。
 - `eiem_efmi_bridge.h`：只有 `%APPDATA%\XXMI Launcher\EFMI\Mods` 存在才寫出。

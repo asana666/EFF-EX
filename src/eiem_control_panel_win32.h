@@ -1,5 +1,6 @@
 #pragma once
 #include "eiem_control_panel.h"
+#include "eiem_zh_search.h"
 #include "eiem_zh_tw.h"
 #include "eiem_gui_images.h"
 #include "eiem_panel_theme.h"
@@ -1276,9 +1277,7 @@ class Window {
       bool exactMatch=false;
       auto drawChoice=[&](const std::string& cid,const std::string& clbl){
         if(!needle.empty()){
-          std::string hay=clbl+" "+cid;
-          std::transform(hay.begin(),hay.end(),hay.begin(),[](unsigned char c){return char(std::tolower(c));});
-          if(hay.find(needle)==std::string::npos)return;
+          if(!EiemZhSearch::Contains(clbl+" "+cid,needle))return;
           if(cid=="game:"+needle)exactMatch=true;
         }
         ImGui::PushID(cid.empty()?"__auto__":cid.c_str());
@@ -3059,10 +3058,7 @@ class Window {
     }
   }
   static bool ContainsInsensitive(std::string_view haystack,std::string_view needle){
-    if(needle.empty())return true;
-    const auto lowHay=EiemCharacterMods::LowerAscii(haystack);
-    const auto lowNeedle=EiemCharacterMods::LowerAscii(needle);
-    return lowHay.find(lowNeedle)!=std::string::npos;
+    return EiemZhSearch::Contains(haystack,needle);
   }
   std::string GroupDisplayLabel(const std::string& id) const {
     return EiemCharacterMods::TargetDisplayLabel(id,english,(view&&view->displayNames)?view->displayNames.get():nullptr);
@@ -4793,8 +4789,8 @@ class Window {
             for(size_t bi=0;bi<rig.bones.size();++bi){
               const auto& b=rig.bones[bi];
               if(boneSkinnedOnly&&!b.skinned&&b.semanticTag.empty())continue;
-              if(!filterLow.empty()&&EiemGlobalMaterials::LowerAscii(b.relPath).find(filterLow)==std::string::npos&&
-                 EiemGlobalMaterials::LowerAscii(b.semanticTag).find(filterLow)==std::string::npos)continue;
+              if(!filterLow.empty()&&!EiemZhSearch::Contains(b.relPath,filterLow)&&
+                 !EiemZhSearch::Contains(b.semanticTag,filterLow))continue;
               ImGui::PushID(int(bi));
               if(ImGui::SmallButton("+")){
                 EiemBodySculpt::CustomBoneRule rule;
@@ -5306,7 +5302,7 @@ class Window {
         }else if(ImGui::BeginChild("##bs-scroll",ImVec2(0,250),true)){
           for(size_t i=0;i<list.size();++i){
             const auto& name=list[i];
-            if(!filterLow.empty()&&EiemGlobalMaterials::LowerAscii(name).find(filterLow)==std::string::npos)continue;
+            if(!filterLow.empty()&&!EiemZhSearch::Contains(name,filterLow))continue;
             float val=0.f;
             if(auto it=workProf.blendShapes.find(name);it!=workProf.blendShapes.end())val=it->second;
             if(shapeActiveOnly&&std::fabs(val)<=1e-3f)continue;
@@ -5544,9 +5540,8 @@ class Window {
           for(const auto& src:catalog->availableParts){
             auto lblIt=catalog->availablePartLabels.find(src);
             const std::string display=(lblIt!=catalog->availablePartLabels.end()&&!lblIt->second.empty())?lblIt->second:src.substr(5);
-            if(!filterLow.empty()&&
-               EiemGlobalMaterials::LowerAscii(src).find(filterLow)==std::string::npos&&
-               EiemGlobalMaterials::LowerAscii(display).find(filterLow)==std::string::npos)continue;
+            if(!filterLow.empty()&&!EiemZhSearch::Contains(src,filterLow)&&
+               !EiemZhSearch::Contains(display,filterLow))continue;
             if(shown>=80){++hidden;continue;}
             ImGui::PushID(src.c_str());
             if(ImGui::SmallButton("+")){
@@ -6394,6 +6389,7 @@ class Window {
             ImGui::InputTextWithHint("##scope_filter",
                 Localized(u8"搜索角色 / 代号 / Mod...","Search name / ID / Mod..."),
                 scopeFilter,sizeof(scopeFilter));
+            Item(Action::BrowseCharacter,"filter","scope");
             if(hasSearch){ImGui::SameLine();if(ImGui::SmallButton("X##scope_clr"))scopeFilter[0]='\0';}
             if(hasLiveChars)CheckboxWrapped("only_live",Localized(u8"★ 仅看在场角色","★ In-Scene Only"),&onlyLiveCharacters);
             drawBatchCharButtons(true);

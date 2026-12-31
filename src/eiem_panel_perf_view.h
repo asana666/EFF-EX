@@ -10,6 +10,7 @@
 #include <functional>
 #include <string>
 #include <vector>
+#include "eiem_zh_search.h"
 #include "eiem_zh_tw.h"
 
 namespace EiemPanelPerfView {
@@ -49,11 +50,7 @@ inline bool ComparisonActive(EiemPerf::AbPhase phase) noexcept {
 }
 
 inline bool ContainsCI(const std::string& hay, const char* needle) noexcept {
-  if (!needle || !*needle) return true;
-  std::string h = hay, n = needle;
-  for (auto& c : h) if (c >= 'A' && c <= 'Z') c = char(c + ('a' - 'A'));
-  for (auto& c : n) if (c >= 'A' && c <= 'Z') c = char(c + ('a' - 'A'));
-  return h.find(n) != std::string::npos;
+  return !needle || EiemZhSearch::Contains(hay, needle);
 }
 
 inline ImVec4 VerdictColor(EiemPerf::VerdictKind kind, const Palette& p) noexcept {

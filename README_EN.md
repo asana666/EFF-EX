@@ -1,4 +1,4 @@
-# EFF-EX v1.3.1
+# EFF-EX v1.3.2
 
 [繁體中文](README.md) · [Latest Release](https://github.com/asana666/EFF-EX/releases/latest) · A custom fork of [ssice-a/EFF](https://github.com/ssice-a/EFF) **v2.0.48** (GNU AGPL-3.0) for *Arknights: Endfield*, extending the framework with Material Studio, Rain/Snow & Body Water Streaks, Luminous Womb Tattoos, Body Sculpt with live leg-grounding, Expression Studio, Skinned Accessory Mounting & Auto-Align, Per-Character Physics Studio, Live Overlays, and EFMI Bridge export.
 

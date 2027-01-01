@@ -2,7 +2,7 @@
 
 > **用途**：記錄 EFF-EX 每次同步上游與修正時做了什麼、目前狀態、還沒做完的事。之後接手時（不論人或 AI）先讀這份，不需要重新翻對話。
 > 每次有新動作就更新「目前狀態」和「待辦」，並在「時間軸」最上面加一筆。
-> 最後更新：2027-01-01 12:03（台北時間）
+> 最後更新：2027-01-01 20:42（台北時間）
 
 ## 作業規則（使用者指定）
 
@@ -17,11 +17,11 @@
 
 | 項目 | 狀態 |
 | --- | --- |
-| 版本 | **EFF-EX v1.3.1**（`VERSION` 第一行 `1.3.1`、`EFF_EX_VERSION = "1.3.1"`），上游基準 ssice-a/EFF **v2.0.48**（`44b1db6`） |
+| 版本 | **EFF-EX v1.3.2**（`VERSION` 第一行 `1.3.2`、`EFF_EX_VERSION = "1.3.2"`），上游基準 ssice-a/EFF **v2.0.48**（`44b1db6`） |
 | 版控遠端 | `main` 追蹤本機 D 槽裸倉 `local`（`D:\GitBackups\EFF-EX.git`）；GitHub `origin` 帳號停權申訴中，`upstream` 已設為匿名拉取 |
 | 本機原始碼 | `C:\Users\asus\Desktop\EFF-EX\repo`（已通過 MSVC x64 完整建置與部署） |
 | 換行 | 使用者資料夾由 Windows git checkout，檔案是 **CRLF**。之後寫入檔案請維持 CRLF，避免整檔 diff |
-| 建置／實測 | **EFF-EX v1.3.1**（含上游 v2.0.48 與發光淫紋外殼效能最佳化 `21b206a`）已於 2027-01-01 通過實測：`body_water_streaks=true` + `FORCE-LOD0=character` 下由 `15.9 FPS / p95 165.6 ms / surface 1.374 ms` 恢復至 `47.5～48.1 FPS / p95 23.80 ms / surface 0.135 ms` |
+| 建置／實測 | **EFF-EX v1.3.2**（含多配色 `lazyParts` 切色＋`*_VFXInstance`／蝴蝶衝刺消隱同步＋戰鬥自發光保護 `7837d67`）已於 2027-01-01 實機驗證：`LAZY-PART-STALL=0`、`DEMAND-LIFETIME-RECLAIM=0`、`RENDERER-COMPOSITOR-GAP=0`、`avgFps=47.8～48.6` |
 | 迴歸測試 | `runtime_shape_bridge_smoke`（monolithic 路徑，發布腳本 `prepare_local_release.ps1` 會跑）已可編譯，五種模式全過，見時間軸 2026-12-31 11:55。發布腳本整份尚未重跑 |
 | 已知限制 | 3D 烘焙接縫（正反面交界、脖子、大腿內側）會斷字或拉出殘影，整理工作延後（見待辦）。身體貼圖解析度上限，見「已知問題」。開啟身體清晰水流時，皮膚會稍微變亮、偏冷（換成布料材質的限制，見時間軸 2026-12-31） |
 
@@ -68,6 +68,18 @@
   - 合成後釋放快取，省 RAM。
 
 ## 時間軸（新的在上）
+
+### 2027-01-01 20:42 — 發布 EFF-EX v1.3.2（修復多配色 `lazyParts` 切色消失／特殊衝刺殘留 與 戰鬥攻擊掉自發光）
+
+- 以 `7837d67` 為功能基準升版至 **EFF-EX v1.3.2**（`src/eiem_version.h`、`VERSION`、`README.md`、`README_EN.md`，tag `eff-ex-v1.3.2`，避開上游舊 tag `v1.3.2`），打包本機發行包 `EFF-EX-v1.3.2.zip` 與 `RELEASE_NOTES_v1.3.2.md` 並推送至本機裸倉 `local`。
+- **Issue 1：修復多配色 `lazyParts` 切換 `$color` 消失、重載震盪、變黑與特殊衝刺殘留（`7837d67`）**：
+  - `src/eiem_entry_demand_material_switch.h`：新增 `CollectProtectedSwitchKeys()` 在 `ReclaimSwitchProxyVram()` 卸載共用貼圖前保護所有存活及排隊中（含 `prepared && !submitted`）的 `SwitchLoad` 依賴；`kMinIdleSwitchCache` 改為動態 `max(48, 活躍數×2)` 並在有切換進行中暫緩非強制 LRU 驅逐；`kMaxSubmitsPerFrame` 由 `2` 提升至 `4`，徹底消除 1.3 秒反覆重載震盪。
+  - `src/eiem_entry_unity_api.h` ＋ `src/eiem_entry_renderer_compositor.h`：綁定 `UnityApi::matGetTexture`，新增 `IsStaleWrongTextureVfx()`（比對同 Shader 與 `_BaseMap`，拒收遊戲以出生期佔位材質建立的過期 `*_VFXInstance`，不原地改寫共用實例避免串色，同時豁免 `EFF_*` 疊圖合成貼圖）與 `TickStaleVfxVanish()`（每幀監聽被拒收舊 `*_VFXInstance` 與 `info.replacingMaterials[0]` 之 `VFX_CHARACTER_DISSOLVE`／alpha／dissolve 狀態，讓切色後的飾品在訣蝴蝶特殊衝刺期間同步隱身、結束即回歸）。
+  - `src/eiem_entry_runtime_shapes.h` ＋ `src/entry_surface_controls_api.h`：於 `UpdateLazyMaterial()` 加入低噪音 `[LAZY-PART-STALL]` 異常卡隱形診斷（平常零輸出）。
+- **Issue 2：修復戰鬥攻擊期僅綁 `_EmissionBrightness` 的部件偶發掉自發光（`7837d67`）**：
+  - `src/eiem_entry_material_animation.h`：新增 `CaptureEmissionGuard()`，凡 Layer 2 綁定 `_EmissionBrightness`（或 `_EmissionColor`）且來源 authored 材質啟用 `_EMISSION` 與 `_UseEmission > 0.5`，自動將未由作者覆寫的 `_UseEmission`、`_AlbedoAffectEmissive`、`_EmissionColor` 收進同一份 MPB 與直接寫入清單（零額外 MPB，不影響靜態部件 SRP Batcher），擋住戰鬥 Global MPB 寫 `0` 透穿。
+  - `src/eiem_entry_renderer_compositor.h`：新增 `MaterialAnimLayer::preserveEmissionKeyword` 與 `EnsureGameReplEmissionKeyword()`，於 `gameReplacingSlot0`（`*_VFXInstance`）期間持續確保 `_EMISSION` keyword 啟用。
+- 實機驗證（潔淨 49-Binding 訣 Mod 連續切色＋蝴蝶特殊衝刺＋戰鬥普攻放招）：`LAZY-PART-STALL=0`、`DEMAND-LIFETIME-RECLAIM=0`、`RENDERER-COMPOSITOR-GAP=0`、`MATERIAL-ANIMATION-GAP=0`，`[SWITCH-VFX-STALE-REJECT]` 與 `[SWITCH-VFX-VANISH]` 精準觸發，`avgFps=47.8～48.6`、`shapes=0.32～0.37 ms`。
 
 ### 2027-01-01 12:03 — 發布 EFF-EX v1.3.1（同步上游 v2.0.48 ＋ 修復清晰水流搭配發光淫紋嚴重掉幀）
 

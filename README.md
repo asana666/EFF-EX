@@ -1,4 +1,4 @@
-# EFF-EX v1.3.1
+# EFF-EX v1.3.2
 
 [English](README_EN.md) · [最新版本下載（Releases）](https://github.com/asana666/EFF-EX/releases/latest) · 基於 [ssice-a/EFF](https://github.com/ssice-a/EFF) **v2.0.48**（GNU AGPL-3.0）深度擴充的《明日方舟：終末地》資源替換、即時材質與雨雪水流、發光淫紋、身材調整、表情工坊、蒙皮掛飾、附加物理與 EFMI 橋接疊圖框架。
 

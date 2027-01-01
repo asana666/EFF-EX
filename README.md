@@ -1,6 +1,6 @@
-# EFF-EX v1.3
+# EFF-EX v1.3.1
 
-[English](README_EN.md) · [最新版本下載（Releases）](https://github.com/asana666/EFF-EX/releases/latest) · 基於 [ssice-a/EFF](https://github.com/ssice-a/EFF) **v2.0.47**（GNU AGPL-3.0）深度擴充的《明日方舟：終末地》資源替換、即時材質與雨雪水流、發光淫紋、身材調整、表情工坊、蒙皮掛飾、附加物理與 EFMI 橋接疊圖框架。
+[English](README_EN.md) · [最新版本下載（Releases）](https://github.com/asana666/EFF-EX/releases/latest) · 基於 [ssice-a/EFF](https://github.com/ssice-a/EFF) **v2.0.48**（GNU AGPL-3.0）深度擴充的《明日方舟：終末地》資源替換、即時材質與雨雪水流、發光淫紋、身材調整、表情工坊、蒙皮掛飾、附加物理與 EFMI 橋接疊圖框架。
 
 - 上游 Mod 製作教學：[中文](Mod%20Tutorial.md) · [English](Mod%20Tutorial_EN.md)
 - 角色表情系統與 Blender 面部操控：[docs/facial-expression-rig-and-control.md](docs/facial-expression-rig-and-control.md)
@@ -9,7 +9,7 @@
 
 ## 核心擴充功能
 
-### 面板體驗、多語言與上游 v2.0.47 整合
+### 面板體驗、多語言與上游 v2.0.48 整合
 - **簡體 / 繁體 / English 三語切換與簡繁互通搜尋**：`Ins` 控制面板完整支援繁體中文（標題列 `简 → 繁 → EN` 循環切換，保存於 `eff_ui.ini`）；角色、Mod、動作、掛飾、舞台與效能頁搜尋框全面支援簡繁互通檢索。
 - **主面板透明度與在場角色篩選**：設定頁提供主面板整體透明度滑桿（25%～100%）；各 Studio 分頁共用「★ 僅看在場角色」與 1 秒即時刷新。
 - **遊戲 UI 圖層管理與 UID 隱藏**：`Ins → 遊戲 UI` 可搜尋並隱藏單一 UI 圖層或全部介面；「隱藏 UID」下方支援「記住我的選擇」，開機自動套用。

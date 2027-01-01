@@ -1,6 +1,6 @@
-# EFF-EX v1.3
+# EFF-EX v1.3.1
 
-[繁體中文](README.md) · [Latest Release](https://github.com/asana666/EFF-EX/releases/latest) · A custom fork of [ssice-a/EFF](https://github.com/ssice-a/EFF) **v2.0.47** (GNU AGPL-3.0) for *Arknights: Endfield*, extending the framework with Material Studio, Rain/Snow & Body Water Streaks, Luminous Womb Tattoos, Body Sculpt with live leg-grounding, Expression Studio, Skinned Accessory Mounting & Auto-Align, Per-Character Physics Studio, Live Overlays, and EFMI Bridge export.
+[繁體中文](README.md) · [Latest Release](https://github.com/asana666/EFF-EX/releases/latest) · A custom fork of [ssice-a/EFF](https://github.com/ssice-a/EFF) **v2.0.48** (GNU AGPL-3.0) for *Arknights: Endfield*, extending the framework with Material Studio, Rain/Snow & Body Water Streaks, Luminous Womb Tattoos, Body Sculpt with live leg-grounding, Expression Studio, Skinned Accessory Mounting & Auto-Align, Per-Character Physics Studio, Live Overlays, and EFMI Bridge export.
 
 - Upstream Mod Tutorial: [English](Mod%20Tutorial_EN.md) · [中文](Mod%20Tutorial.md)
 - Facial Expression Rig & Blender Control: [docs/facial-expression-rig-and-control.md](docs/facial-expression-rig-and-control.md)
@@ -8,7 +8,7 @@
 
 ## Core Extensions
 
-### Control Panel, Localization & Upstream v2.0.47 Sync
+### Control Panel, Localization & Upstream v2.0.48 Sync
 - **Simplified / Traditional Chinese & English UI + Cross-Script Search**: Full Traditional Chinese support in the `Ins` panel (`简 → 繁 → EN` header cycle, saved in `eff_ui.ini`), plus automatic Simplified/Traditional Chinese cross-script matching across character, mod, animation, attachment, stage, and performance search boxes.
 - **Panel Opacity & In-Scene Filter**: Adjustable main panel opacity slider (25%–100%) in Settings and a shared `In-Scene Only` live filter across all Studio tabs.
 - **Game UI Layer Controls & Persistent UID Masking**: Hide individual game UI layers or all UI in `Ins > Game UI`, with a **Remember my choice** option under `Hide UID` saved to `eff_ui.ini` and applied automatically on startup.

@@ -27,7 +27,6 @@ struct ShellApi {
   void* matClass = nullptr;
   void* matCtorShader = nullptr;
   void* matSetTag = nullptr;
-  void* matGetKeywords = nullptr;
   void* rendererSetEnabled = nullptr;
   void* rendererSetShadowMode = nullptr;
   void* rendererSetReceiveShadows = nullptr;
@@ -39,6 +38,36 @@ inline ShellApi shellApi;
 inline Ref observedVfxShader;
 inline bool loggedVfxTemplateInfo = false;
 inline Ref sharedEmptyMat;
+
+struct PooledMatKey {
+  std::string character;
+  void* glowTex = nullptr;
+  int cullMode = 2;
+  bool operator==(const PooledMatKey& o) const noexcept {
+    return cullMode == o.cullMode && glowTex == o.glowTex && character == o.character;
+  }
+};
+
+struct PooledMatKeyHash {
+  size_t operator()(const PooledMatKey& k) const noexcept {
+    size_t h = std::hash<std::string>{}(k.character);
+    h ^= std::hash<void*>{}(k.glowTex) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    h ^= std::hash<int>{}(k.cullMode) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    return h;
+  }
+};
+
+struct PooledGlowMat {
+  PooledMatKey key;
+  Ref mat;
+  Ref glowTexRef;
+  std::array<float, 4> lastCol{-1.f, -1.f, -1.f, -1.f};
+  float lastBright = -1.f;
+  bool glowOn = true;
+  uint32_t refCount = 0;
+};
+
+inline std::unordered_map<PooledMatKey, std::shared_ptr<PooledGlowMat>, PooledMatKeyHash> pooledMats;
 
 struct OverlayRequest {
   void* hostSmr = nullptr;
@@ -56,9 +85,10 @@ struct ShellInstance {
   Ref go;
   Ref smr;
   void* smrRaw = nullptr;
-  Ref mat;
+  std::shared_ptr<PooledGlowMat> pooledMat;
   Ref appliedTex;
   std::string character;
+  int cullMode = 2;
   size_t totalSlots = 0;
   std::vector<size_t> skinSlots;
   int blendShapeCount = 0;
@@ -331,19 +361,52 @@ inline void* EnsureEmptyMaterial(void* vfxShader) noexcept {
   return sharedEmptyMat.Get();
 }
 
+inline void ReleasePooledGlowMat(std::shared_ptr<PooledGlowMat>& entry) noexcept {
+  if (!entry) return;
+  auto owned = std::move(entry);
+  if (owned->refCount > 1) {
+    --owned->refCount;
+    return;
+  }
+  owned->refCount = 0;
+  DestroyObjectSafe(owned->mat);
+  auto it = pooledMats.find(owned->key);
+  if (it != pooledMats.end() && it->second.get() == owned.get()) {
+    pooledMats.erase(it);
+  }
+}
+
 inline void DestroyShell(ShellInstance& sh) noexcept {
   if (sh.smrRaw) ownOverlayRenderers.erase(sh.smrRaw);
   sh.smrRaw = nullptr;
   sh.smr = {};
   DestroyObjectSafe(sh.go);
-  DestroyObjectSafe(sh.mat);
+  ReleasePooledGlowMat(sh.pooledMat);
 }
 
 inline void DestroyAll() noexcept {
   for (auto& [k, sh] : shells) DestroyShell(sh);
   shells.clear();
+  for (auto& [k, pm] : pooledMats) {
+    if (pm) DestroyObjectSafe(pm->mat);
+  }
+  pooledMats.clear();
   ownOverlayRenderers.clear();
   DestroyObjectSafe(sharedEmptyMat);
+}
+
+inline int SampleMaterialCullMode(void* sampleBaseMat) noexcept {
+  if (Alive(sampleBaseMat)) {
+    const int cullId = UnityApi::PropertyId("_Cull");
+    if (cullId && UnityApi::matHasPropertyIdIcall && UnityApi::matHasPropertyIdIcall(sampleBaseMat, cullId) &&
+        UnityApi::matGetFloatIcall) {
+      const float c = UnityApi::matGetFloatIcall(sampleBaseMat, cullId);
+      if (c == 0.f) return 0;
+      if (c == 1.f) return 1;
+      if (c == 2.f) return 2;
+    }
+  }
+  return 2;
 }
 
 inline bool ComputeGlowColorAndBrightness(ULONGLONG nowMs, const EiemGlobalMaterials::Config& gcfg,
@@ -462,6 +525,41 @@ inline bool AssignMaterials(void* ovSmr, void* glowMat, void* vfxShader,
   }
 }
 
+inline std::shared_ptr<PooledGlowMat> AcquirePooledGlowMat(
+    const std::string& character, void* glowTex, int cullMode, void* vfxShader,
+    ULONGLONG nowMs, const EiemGlobalMaterials::Config& gcfg) noexcept {
+  if (!Alive(glowTex) || !Alive(vfxShader)) return nullptr;
+  PooledMatKey key{character, glowTex, cullMode};
+  if (auto it = pooledMats.find(key); it != pooledMats.end()) {
+    auto& pm = it->second;
+    if (pm && Alive(pm->mat.Get()) && pm->glowTexRef.Get() == glowTex) {
+      ++pm->refCount;
+      return pm;
+    }
+    if (pm && pm->refCount == 0) DestroyObjectSafe(pm->mat);
+    pooledMats.erase(it);
+  }
+  auto mat = CreateVfxMaterial(vfxShader, true, float(cullMode));
+  if (!Alive(mat.Get())) return nullptr;
+  SetTexIfHas(mat.Get(), "_MainTex", glowTex);
+  auto pm = std::make_shared<PooledGlowMat>();
+  pm->key = key;
+  pm->mat = std::move(mat);
+  pm->glowTexRef = Ref::Make(glowTex, true);
+  std::array<float, 4> col{1.f, 1.f, 1.f, 1.f};
+  float bright = 5.5f;
+  pm->glowOn = ComputeGlowColorAndBrightness(nowMs, gcfg, character, col, bright);
+  if (pm->glowOn) {
+    SetColorIfHas(pm->mat.Get(), "_TintColor", col[0], col[1], col[2], 1.f);
+    SetFloatIfHas(pm->mat.Get(), "_TintColorIntensity", bright);
+    pm->lastCol = col;
+    pm->lastBright = bright;
+  }
+  pm->refCount = 1;
+  pooledMats.emplace(std::move(key), pm);
+  return pm;
+}
+
 inline bool CreateShell(const OverlayRequest& req, void* vfxShader,
                         ULONGLONG nowMs, const EiemGlobalMaterials::Config& gcfg,
                         ShellInstance& out) noexcept {
@@ -475,46 +573,30 @@ inline bool CreateShell(const OverlayRequest& req, void* vfxShader,
     void* parentTr = UnityApi::trGetParentIcall ? UnityApi::trGetParentIcall(hostTr)
                                                 : Call(UnityApi::trGetParent, hostTr);
 
-    float cullMode = 2.f;
-    if (Alive(req.sampleBaseMat)) {
-      const int cullId = UnityApi::PropertyId("_Cull");
-      if (cullId && UnityApi::matHasPropertyIdIcall && UnityApi::matHasPropertyIdIcall(req.sampleBaseMat, cullId) &&
-          UnityApi::matGetFloatIcall) {
-        const float c = UnityApi::matGetFloatIcall(req.sampleBaseMat, cullId);
-        if (c == 0.f || c == 1.f || c == 2.f) cullMode = c;
-      }
-    }
-
-    auto mat = CreateVfxMaterial(vfxShader, true, cullMode);
-    if (!Alive(mat.Get())) return false;
-    SetTexIfHas(mat.Get(), "_MainTex", req.glowTex);
-    std::array<float, 4> col{1.f, 1.f, 1.f, 1.f};
-    float bright = 5.5f;
-    if (ComputeGlowColorAndBrightness(nowMs, gcfg, req.character, col, bright)) {
-      SetColorIfHas(mat.Get(), "_TintColor", col[0], col[1], col[2], 1.f);
-      SetFloatIfHas(mat.Get(), "_TintColorIntensity", bright);
-    }
+    const int cullMode = SampleMaterialCullMode(req.sampleBaseMat);
+    auto pm = AcquirePooledGlowMat(req.character, req.glowTex, cullMode, vfxShader, nowMs, gcfg);
+    if (!pm || !Alive(pm->mat.Get())) return false;
 
     auto go = Ref::Make(il2cpp_object_new(shellApi.goClass), false);
-    if (!go.Get()) { DestroyObjectSafe(mat); return false; }
+    if (!go.Get()) { ReleasePooledGlowMat(pm); return false; }
     {
       auto label = Ref::Make(il2cpp_string_new("EFF_GlowOverlayShell"), false);
       void* ca[] = {label.Get()};
       Call(shellApi.goCtor, go.Get(), ca);
     }
-    if (!Alive(go.Get())) { DestroyObjectSafe(mat); return false; }
+    if (!Alive(go.Get())) { ReleasePooledGlowMat(pm); return false; }
 
     struct CreateGuard {
       Ref* goRef;
-      Ref* matRef;
+      std::shared_ptr<PooledGlowMat>* pmRef;
       bool ok = false;
       ~CreateGuard() noexcept {
         if (!ok) {
           if (goRef) DestroyObjectSafe(*goRef);
-          if (matRef) DestroyObjectSafe(*matRef);
+          if (pmRef) ReleasePooledGlowMat(*pmRef);
         }
       }
-    } guard{&go, &mat};
+    } guard{&go, &pm};
 
     void* ovTr = Call(FullResourceReload::api.goTransform, go.Get());
     if (!Alive(ovTr)) return false;
@@ -581,7 +663,7 @@ inline bool CreateShell(const OverlayRequest& req, void* vfxShader,
       } catch (...) {}
     }
 
-    if (!AssignMaterials(ovSmr, mat.Get(), vfxShader, req.totalSlots, req.skinSlots)) return false;
+    if (!AssignMaterials(ovSmr, pm->mat.Get(), vfxShader, req.totalSlots, req.skinSlots)) return false;
 
     int shapeCount = 0;
     if (UnityApi::meshShapeCount) {
@@ -596,6 +678,16 @@ inline bool CreateShell(const OverlayRequest& req, void* vfxShader,
       }
     }
 
+    bool initEnabled = true;
+    if (!pm->glowOn && shellApi.rendererSetEnabled) {
+      try {
+        unsigned char en = 0;
+        void* a[] = {&en};
+        Call(shellApi.rendererSetEnabled, ovSmr, a);
+        initEnabled = false;
+      } catch (...) {}
+    }
+
     guard.ok = true;
     out.hostSmr = Ref::Make(req.hostSmr, true);
     out.hostGo = Alive(hostGo) ? Ref::Make(hostGo, true) : Ref{};
@@ -603,14 +695,15 @@ inline bool CreateShell(const OverlayRequest& req, void* vfxShader,
     out.go = std::move(go);
     out.smr = Ref::Make(ovSmr, true);
     out.smrRaw = ovSmr;
-    out.mat = std::move(mat);
+    out.pooledMat = std::move(pm);
     out.appliedTex = Ref::Make(req.glowTex, true);
     out.character = req.character;
+    out.cullMode = cullMode;
     out.totalSlots = req.totalSlots;
     out.skinSlots = req.skinSlots;
     out.blendShapeCount = shapeCount;
     out.lastWeights = std::move(weights);
-    out.lastEnabled = true;
+    out.lastEnabled = initEnabled;
     if (Alive(hostGo) && UnityApi::goGetLayer) {
       try {
         out.lastLayer = UnityApi::goGetLayerIcall ? UnityApi::goGetLayerIcall(hostGo)
@@ -618,7 +711,7 @@ inline bool CreateShell(const OverlayRequest& req, void* vfxShader,
       } catch (...) {}
     }
     ownOverlayRenderers.insert(ovSmr);
-    Log("[GLOW-VFX-SHELL-CREATE] ch=%s host=%p ov=%p slots=%zu/%zu shapes=%d cull=%.0f",
+    Log("[GLOW-VFX-SHELL-CREATE] ch=%s host=%p ov=%p slots=%zu/%zu shapes=%d cull=%d",
         req.character.c_str(), req.hostSmr, ovSmr, req.skinSlots.size(), req.totalSlots, shapeCount, cullMode);
     return true;
   } catch (const std::exception& e) {
@@ -650,10 +743,13 @@ inline void Sync(const std::unordered_map<void*, OverlayRequest>& requests,
   }
 
   // Destroy shells whose host SMR no longer needs a VFX glow overlay.
+  bool changed = false;
   for (auto it = shells.begin(); it != shells.end();) {
-    if (!requests.count(it->first)) {
+    auto reqIt = requests.find(it->first);
+    if (reqIt == requests.end() || !Alive(it->first) || !Alive(reqIt->second.glowTex)) {
       DestroyShell(it->second);
       it = shells.erase(it);
+      changed = true;
     } else {
       ++it;
     }
@@ -661,6 +757,7 @@ inline void Sync(const std::unordered_map<void*, OverlayRequest>& requests,
 
   // Create or update active shells.
   for (const auto& [hostPtr, req] : requests) {
+    if (!Alive(hostPtr) || !Alive(req.glowTex)) continue;
     auto it = shells.find(hostPtr);
     if (it != shells.end()) {
       auto& sh = it->second;
@@ -669,50 +766,118 @@ inline void Sync(const std::unordered_map<void*, OverlayRequest>& requests,
         if (Alive(hostPtr)) curHostMesh = Call(UnityApi::smrSharedMeshGet, hostPtr);
       } catch (...) {}
       const bool intact = (sh.hostSmr.Get() == hostPtr) && Alive(hostPtr) &&
-                          Alive(sh.go.Get()) && Alive(sh.smr.Get()) && Alive(sh.mat.Get()) &&
+                          Alive(sh.go.Get()) && Alive(sh.smr.Get()) &&
+                          sh.pooledMat && Alive(sh.pooledMat->mat.Get()) &&
                           Alive(curHostMesh) && (sh.hostMesh.Get() == curHostMesh);
       if (intact) {
-        sh.character = req.character;
-        if (sh.totalSlots != req.totalSlots || sh.skinSlots != req.skinSlots) {
-          if (AssignMaterials(sh.smr.Get(), sh.mat.Get(), vfxShader, req.totalSlots, req.skinSlots)) {
+        const int wantCull = SampleMaterialCullMode(req.sampleBaseMat);
+        const bool matChanged = (sh.appliedTex.Get() != req.glowTex) ||
+                                (sh.character != req.character) ||
+                                (sh.cullMode != wantCull);
+        if (matChanged) {
+          auto nextPm = AcquirePooledGlowMat(req.character, req.glowTex, wantCull, vfxShader, nowMs, gcfg);
+          if (nextPm && Alive(nextPm->mat.Get()) &&
+              AssignMaterials(sh.smr.Get(), nextPm->mat.Get(), vfxShader, req.totalSlots, req.skinSlots)) {
+            ReleasePooledGlowMat(sh.pooledMat);
+            sh.pooledMat = std::move(nextPm);
+            sh.appliedTex = Ref::Make(req.glowTex, true);
+            sh.character = req.character;
+            sh.cullMode = wantCull;
+            sh.totalSlots = req.totalSlots;
+            sh.skinSlots = req.skinSlots;
+            changed = true;
+          } else {
+            ReleasePooledGlowMat(nextPm);
+          }
+        } else if (sh.totalSlots != req.totalSlots || sh.skinSlots != req.skinSlots) {
+          if (AssignMaterials(sh.smr.Get(), sh.pooledMat->mat.Get(), vfxShader, req.totalSlots, req.skinSlots)) {
             sh.totalSlots = req.totalSlots;
             sh.skinSlots = req.skinSlots;
           }
-        }
-        if (sh.appliedTex.Get() != req.glowTex && Alive(req.glowTex)) {
-          SetTexIfHas(sh.mat.Get(), "_MainTex", req.glowTex);
-          sh.appliedTex = Ref::Make(req.glowTex, true);
         }
         continue;
       }
       DestroyShell(sh);
       shells.erase(it);
+      changed = true;
     }
     ShellInstance created;
     if (CreateShell(req, vfxShader, nowMs, gcfg, created)) {
       shells.emplace(hostPtr, std::move(created));
+      changed = true;
     }
+  }
+  if (changed) {
+    Log("[GLOW-VFX-SHELL-SYNC] active=%zu mats=%zu", shells.size(), pooledMats.size());
   }
 }
 
 inline void TickFrame(ULONGLONG nowMs, const EiemGlobalMaterials::Config& gcfg, bool forceHide) noexcept {
   if (shells.empty()) return;
+
+  // 1) Update each pooled VFX material once per frame (only 1-4 materials total) with dirty gating
+  //    so static glow performs ZERO Material writes per frame!
+  static int tintColId = 0, tintIntId = 0;
+  if (!tintColId) tintColId = UnityApi::PropertyId("_TintColor");
+  if (!tintIntId) tintIntId = UnityApi::PropertyId("_TintColorIntensity");
+  for (auto& [key, pm] : pooledMats) {
+    if (!pm) continue;
+    void* mat = pm->mat.Get();
+    if (!Alive(mat)) {
+      pm->glowOn = false;
+      continue;
+    }
+    std::array<float, 4> col{1.f, 1.f, 1.f, 1.f};
+    float bright = 0.f;
+    pm->glowOn = !forceHide && ComputeGlowColorAndBrightness(nowMs, gcfg, pm->key.character, col, bright);
+    if (pm->glowOn) {
+      if (std::abs(col[0] - pm->lastCol[0]) > 1e-4f ||
+          std::abs(col[1] - pm->lastCol[1]) > 1e-4f ||
+          std::abs(col[2] - pm->lastCol[2]) > 1e-4f) {
+        if (tintColId && UnityApi::matSetColor) {
+          try {
+            int pid = tintColId;
+            void* args[] = {&pid, col.data()};
+            Call(UnityApi::matSetColor, mat, args);
+            pm->lastCol = col;
+          } catch (...) {}
+        } else {
+          SetColorIfHas(mat, "_TintColor", col[0], col[1], col[2], 1.f);
+          pm->lastCol = col;
+        }
+      }
+      if (std::abs(bright - pm->lastBright) > 1e-4f) {
+        if (tintIntId) {
+          UnityApi::SetMatFloat(mat, tintIntId, bright);
+          pm->lastBright = bright;
+        } else {
+          SetFloatIfHas(mat, "_TintColorIntensity", bright);
+          pm->lastBright = bright;
+        }
+      }
+    }
+  }
+
+  // 2) Sync visibility, layer, and BlendShape weights on the few active shells (~4-8 total).
   for (auto it = shells.begin(); it != shells.end();) {
     auto& sh = it->second;
     void* host = sh.hostSmr.Get();
     void* ovSmr = sh.smr.Get();
     void* ovGo = sh.go.Get();
-    void* mat = sh.mat.Get();
+    void* mat = sh.pooledMat ? sh.pooledMat->mat.Get() : nullptr;
     if (host != it->first || !Alive(host) || !Alive(ovSmr) || !Alive(ovGo) || !Alive(mat)) {
       DestroyShell(sh);
       it = shells.erase(it);
       continue;
     }
 
-    bool hostVisible = !forceHide;
+    bool hostVisible = !forceHide && sh.pooledMat->glowOn;
     if (hostVisible) {
       try {
-        if (RuntimeShapes::api.getEnabled && Scalar<unsigned char>(RuntimeShapes::api.getEnabled, host) == 0) {
+        if (RendererCompositor::originalGetEnabled) {
+          if (!RendererCompositor::originalGetEnabled(host)) hostVisible = false;
+        } else if (RuntimeShapes::api.getEnabled &&
+                   Scalar<unsigned char>(RuntimeShapes::api.getEnabled, host) == 0) {
           hostVisible = false;
         }
         if (hostVisible) {
@@ -728,22 +893,18 @@ inline void TickFrame(ULONGLONG nowMs, const EiemGlobalMaterials::Config& gcfg, 
       } catch (...) {}
     }
 
-    std::array<float, 4> col{1.f, 1.f, 1.f, 1.f};
-    float bright = 0.f;
-    const bool glowOn = hostVisible && ComputeGlowColorAndBrightness(nowMs, gcfg, sh.character, col, bright);
-    const bool wantEnabled = hostVisible && glowOn;
-    if (wantEnabled != sh.lastEnabled && shellApi.rendererSetEnabled) {
+    if (hostVisible != sh.lastEnabled && shellApi.rendererSetEnabled) {
       try {
-        unsigned char en = wantEnabled ? 1 : 0;
+        unsigned char en = hostVisible ? 1 : 0;
         void* a[] = {&en};
         Call(shellApi.rendererSetEnabled, ovSmr, a);
-        sh.lastEnabled = wantEnabled;
+        sh.lastEnabled = hostVisible;
       } catch (...) {}
     }
-    if (wantEnabled) {
+    if (hostVisible) {
       // Keep layer synced if character transitions between world/cutscene/UI layers.
       void* hgo = sh.hostGo.Get();
-      if (Alive(hgo) && UnityApi::goGetLayer && UnityApi::goSetLayer) {
+      if (Alive(hgo) && (UnityApi::goGetLayerIcall || UnityApi::goGetLayer) && UnityApi::goSetLayer) {
         try {
           int layer = UnityApi::goGetLayerIcall ? UnityApi::goGetLayerIcall(hgo)
                                                 : Scalar<int>(UnityApi::goGetLayer, hgo);
@@ -764,9 +925,6 @@ inline void TickFrame(ULONGLONG nowMs, const EiemGlobalMaterials::Config& gcfg, 
           }
         }
       }
-      // Update HDR glow color + breathing/rainbow intensity.
-      SetColorIfHas(mat, "_TintColor", col[0], col[1], col[2], 1.f);
-      SetFloatIfHas(mat, "_TintColorIntensity", bright);
     }
     ++it;
   }

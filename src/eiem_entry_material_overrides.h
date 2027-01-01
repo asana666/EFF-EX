@@ -2756,9 +2756,41 @@ void Frame() noexcept {
           if(!baseShader.empty()&&baseShader!=visit.shaderName){
             visit.overlayShader=baseShader;
             if(isSkinned&&baseShader=="HGRP/CharacterNPR_Skin"&&!visit.isFace&&!owner.isUiModel){
-              auto& host=swappedSkinHosts[rObj];
-              host.totalSlots=matRefs.size();
-              host.slots.push_back({slotIdx,base,visit.character});
+              // Skip LOD1/2/3 and shadow-proxy renderers: EFF_GlowOverlayShell lives outside the
+              // character's LODGroup, so spawning shells on LOD1..3 causes Unity to skin and overdraw
+              // all LOD tiers simultaneously every frame.
+              bool skipShell=false;
+              try{
+                auto isLowLodOrShadow=[](const std::string& low)->bool{
+                  return low.find("lod1")!=std::string::npos||low.find("lod2")!=std::string::npos||
+                         low.find("lod3")!=std::string::npos||low.find("_lod_1")!=std::string::npos||
+                         low.find("_lod_2")!=std::string::npos||low.find("_lod_3")!=std::string::npos||
+                         low.find("shadowproxy")!=std::string::npos||
+                         low.find("hairshadow")!=std::string::npos;
+                };
+                const std::string baseMatLow=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,base)));
+                if((baseMatLow.find("_lod_")!=std::string::npos&&baseMatLow.find("_lod_0")==std::string::npos)||
+                   baseMatLow.rfind("lod_",0)==0||isLowLodOrShadow(baseMatLow)){
+                  skipShell=true;
+                }
+                if(!skipShell){
+                  const std::string rLow=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,rObj)));
+                  if(isLowLodOrShadow(rLow)){
+                    skipShell=true;
+                  }else{
+                    void* sm=RuntimeShapes::SourceMesh(rObj);
+                    if(RuntimeShapes::Alive(sm)){
+                      const std::string mLow=EiemGlobalMaterials::LowerAscii(String(Call(RuntimeShapes::api.name,sm)));
+                      if(isLowLodOrShadow(mLow))skipShell=true;
+                    }
+                  }
+                }
+              }catch(...){}
+              if(!skipShell){
+                auto& host=swappedSkinHosts[rObj];
+                host.totalSlots=matRefs.size();
+                host.slots.push_back({slotIdx,base,visit.character});
+              }
             }
           }
         }

@@ -2,7 +2,7 @@
 
 > **用途**：記錄 EFF-EX 每次同步上游與修正時做了什麼、目前狀態、還沒做完的事。之後接手時（不論人或 AI）先讀這份，不需要重新翻對話。
 > 每次有新動作就更新「目前狀態」和「待辦」，並在「時間軸」最上面加一筆。
-> 最後更新：2026-12-31 16:47（台北時間）
+> 最後更新：2027-01-01 11:20（台北時間）
 
 ## 作業規則（使用者指定）
 
@@ -13,15 +13,15 @@
 - 分工（2026-12-22 15:02 起）：Claude 沒有這個 repo 的推送權限，由 Claude 改好、過編譯檢查、寫進使用者資料夾並附上提交指令；使用者推送；使用者說推了之後，Claude 比對 GitHub 與檢查過的版本。
 - **提交時不要弄掉子模組連結**：`EFF-Mod-Manager`、`tools/Blender`、`tools/AnimeStudio` 三個資料夾必須存在（空的也可以），否則 `git add -A` 會把連結當成刪除（`671ac98` 就是這樣掉的）。
 
-## 目前狀態（2026-12-31）
+## 目前狀態（2027-01-01）
 
 | 項目 | 狀態 |
 | --- | --- |
-| 版本 | **EFF-EX v1.3**（`VERSION` 第一行 `1.3`），上游基準 ssice-a/EFF **v2.0.47**（`a75ed45`） |
-| GitHub `asana666/EFF-EX` main | 功能基準 `2796c15` ＋ v1.3 版號與維護紀錄提交（2026-12-31 發布 tag `v1.3`），上游基準 v2.0.47 |
+| 版本 | **EFF-EX v1.3**（`VERSION` 第一行 `1.3`），上游基準 ssice-a/EFF **v2.0.48**（`44b1db6`） |
+| 版控遠端 | `main` 追蹤本機 D 槽裸倉 `local`（`D:\GitBackups\EFF-EX.git`）；GitHub `origin` 帳號停權申訴中，`upstream` 已設為匿名拉取 |
 | 本機原始碼 | `C:\Users\asus\Desktop\EFF-EX\repo`（已通過 MSVC x64 完整建置與部署） |
 | 換行 | 使用者資料夾由 Windows git checkout，檔案是 **CRLF**。之後寫入檔案請維持 CRLF，避免整檔 diff |
-| 建置／實測 | v1.3（`2796c15`）已於 2026-12-31 16:28 建置並部署至遊戲 `plugin\eff.dll`（12,832,256 bytes，`SHA256: 50A75B15D84D35DC8DAED359715410CCC4A6AB6804CE5AE765EBBD70FDFE7DD9`） |
+| 建置／實測 | 上游 v2.0.48 合併版已於 2027-01-01 11:19 建置並部署至遊戲 `plugin\eff.dll`（12,834,304 bytes，`SHA256: 27FA24EE319142BFCCCF7E49C9E78F31FBA5BDA576E248D90E8427677061C94E`），等遊戲內驗證 `mode=character` AI 隊友 LOD0 鎖定 |
 | 迴歸測試 | `runtime_shape_bridge_smoke`（monolithic 路徑，發布腳本 `prepare_local_release.ps1` 會跑）已可編譯，五種模式全過，見時間軸 2026-12-31 11:55。發布腳本整份尚未重跑 |
 | 已知限制 | 3D 烘焙接縫（正反面交界、脖子、大腿內側）會斷字或拉出殘影，整理工作延後（見待辦）。身體貼圖解析度上限，見「已知問題」。開啟身體清晰水流時，皮膚會稍微變亮、偏冷（換成布料材質的限制，見時間軸 2026-12-31） |
 
@@ -68,6 +68,13 @@
   - 合成後釋放快取，省 RAM。
 
 ## 時間軸（新的在上）
+
+### 2027-01-01 11:20 — 併入上游 EFF v2.0.48（修正 `[FORCE-LOD0]` 僅角色檔反向降級）
+
+- 乾淨套用上游 `v2.0.47..v2.0.48`（`a75ed45..44b1db6`，13 個檔案，0 衝突）：
+  - **PR #44（`a83bbce`）**：修正 `src/eiem_entry_force_lod.h` 中 `kForceLod0DistanceBias` 從 `100000.0f` 改為 `1.0e-7f`（`HGCullingSystem.SetArtTagLODBias` 為距離乘數，原值誤把非主控 AI 隊友距離放大 10 萬倍導致退回 LOD2/LOD3、EFMI 失效與陰影消失）。
+  - **v2.0.48（`44b1db6`）**：分離 Stage 與遊戲原生的 NPC LOD 請求（`stagePins`）、修正 `F11` 與效能 A/B 測試取消時的殘留狀態。
+- `test_zh_tw.py`（952 條）通過；MSVC x64 `build.bat` 通過（`12,834,304 bytes`，`SHA256: 27FA24EE319142BFCCCF7E49C9E78F31FBA5BDA576E248D90E8427677061C94E`），已部署至遊戲並推送至本機 `local`（`D:\GitBackups\EFF-EX.git`）。
 
 ### 2026-12-31 16:47 — 發布 EFF-EX v1.3 正式版
 

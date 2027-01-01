@@ -379,6 +379,8 @@ struct Bound {
     bool bindingPending = false;
     ULONGLONG bindingRetryAt = 0;
     ULONGLONG failedAt = 0;
+    ULONGLONG stalledHiddenSince = 0;
+    bool stalledLogged = false;
   };
   std::shared_ptr<LazyMaterial> lazyMaterial;
 };

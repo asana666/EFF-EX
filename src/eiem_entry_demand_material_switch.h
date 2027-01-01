@@ -383,6 +383,26 @@ void DrainRetiringSwitchLeases() noexcept {
   }
 }
 
+void CollectProtectedSwitchKeys(const std::shared_ptr<SharedScope>& shared, uint64_t skipRoot,
+                                std::unordered_set<uint64_t>& out) noexcept {
+  if (!shared) return;
+  using Status = RuntimeShapes::SwitchMaterial;
+  for (const auto& [k, ptr] : switchLoads) {
+    if (!ptr || !ptr->value || ptr->value->status == Status::Failed) continue;
+    if (!ptr->lease || ptr->lease->shared != shared) continue;
+    const uint64_t r = ptr->root;
+    if (!r || r == skipRoot) continue;
+    out.insert(r);
+    EiemDemandSharedGraph::Input inp;
+    if (shared->graph.Find(r, inp)) {
+      for (uint64_t dep : inp.dependencies) out.insert(dep);
+    }
+    if (const auto sel = SharedDependencyRetainScope::Read(shared, r)) {
+      for (uint64_t ck : sel->all) out.insert(ck);
+    }
+  }
+}
+
 void ReclaimSwitchProxyVram(void* manager,const std::shared_ptr<SharedScope>& shared,
                             uint64_t root,void* matProxy,const std::vector<uint64_t>& childKeys,
                             const std::set<uint64_t>& authoredTextureKeys) noexcept {
@@ -397,6 +417,12 @@ void ReclaimSwitchProxyVram(void* manager,const std::shared_ptr<SharedScope>& sh
     // fallback to native game textures!). Always retire with Unload(false) to free the
     // AssetBundle archive + shared->graph/VFS CPU caches immediately while keeping all live
     // Unity objects 100% intact for Unity's own safe GC/UnloadUnusedAssets reclamation.
+    // EFF-EX: Never retire a root or shared texture child BundleProxy while any other live or
+    // queued (prepared && !submitted) SwitchLoad in switchLoads still depends on it.
+    std::unordered_set<uint64_t> protectedKeys;
+    CollectProtectedSwitchKeys(shared, root, protectedKeys);
+    if (protectedKeys.count(root) != 0) return;
+
     auto finalizeRetiredInGraph=[&](uint64_t key){
       if(!shared||key==0)return;
       SharedPreparation prep(shared,0,false);
@@ -410,6 +436,7 @@ void ReclaimSwitchProxyVram(void* manager,const std::shared_ptr<SharedScope>& sh
       size_t retiredTex=0;
       if(manager&&shared){
         for(uint64_t childKey:childKeys){
+          if(protectedKeys.count(childKey)!=0)continue;
           const bool isAuthoredTex=authoredTextureKeys.count(childKey)!=0;
           if(!isAuthoredTex){
             EiemDemandSharedGraph::Input ci;
@@ -440,8 +467,8 @@ void MaterialSwitchFrame() noexcept {
     return;
   }
   using Status=RuntimeShapes::SwitchMaterial;
-  constexpr size_t kMaxIdleSwitchCache=12;
-  constexpr size_t kMaxSubmitsPerFrame=2;
+  constexpr size_t kMinIdleSwitchCache=48;
+  constexpr size_t kMaxSubmitsPerFrame=4;
   const bool purgeIdle=RuntimeControls::panel.modsHidden||RuntimeControls::panel.stopping;
   const uint64_t curReleaseRev=RuntimeShapes::switchLeaseReleaseRevision.load(std::memory_order_acquire);
   const uint64_t curSceneRev=RuntimeStage::SceneTransitionRevision();
@@ -469,11 +496,20 @@ void MaterialSwitchFrame() noexcept {
     return false;
   };
 
-  // Bounded per-manifest LRU for Ready idle switch materials: keeps recent 2 toggles instant
-  // while immediately unloading older outfits' Materials and unshared Textures on lease drop,
-  // scene transition, F10 generation change, or F11 hide.
+  // Bounded per-manifest LRU for Ready idle switch materials: scales with active switch count
+  // and defers non-forced LRU eviction while a new switch batch is still in flight so shared
+  // textures are never retired mid-toggle.
   std::set<SwitchKey> evictKeys;
-  const bool needEvictCheck=releaseChanged||sceneChanged||serialChanged||purgeIdle;
+  bool anyPendingSwitchLoads=false;
+  std::map<uint64_t,size_t> activeCountByManifest;
+  for(const auto& [key,ptr]:switchLoads){
+    if(!ptr||!ptr->value)continue;
+    const bool prepared=ptr->prepared.load(std::memory_order_acquire);
+    if(!prepared||ptr->value->status==Status::Waiting)anyPendingSwitchLoads=true;
+    if(ptr->value->activeHolders.load(std::memory_order_acquire)>0)++activeCountByManifest[std::get<0>(key)];
+  }
+  bool deferredIdleEvict=false;
+  const bool needEvictCheck=releaseChanged||sceneChanged||serialChanged||purgeIdle||switchHasInFlight;
   if(needEvictCheck){
     std::map<uint64_t,std::vector<SwitchKey>> idleByManifest;
     for(auto& [key,ptr]:switchLoads){
@@ -495,17 +531,23 @@ void MaterialSwitchFrame() noexcept {
       }
     }
     for(auto& [manifestSerial,keys]:idleByManifest){
-      if(keys.size()<=kMaxIdleSwitchCache)continue;
+      const size_t activeCnt=activeCountByManifest[manifestSerial];
+      const size_t maxIdle=(std::max)(kMinIdleSwitchCache,activeCnt*2u);
+      if(keys.size()<=maxIdle)continue;
+      if(anyPendingSwitchLoads){
+        deferredIdleEvict=true;
+        continue;
+      }
       std::sort(keys.begin(),keys.end(),[&](const SwitchKey& a,const SwitchKey& b){
         return switchLoads.at(a)->value->idleSeq.load(std::memory_order_acquire)>
                switchLoads.at(b)->value->idleSeq.load(std::memory_order_acquire);
       });
-      for(size_t i=kMaxIdleSwitchCache;i<keys.size();++i)evictKeys.insert(keys[i]);
+      for(size_t i=maxIdle;i<keys.size();++i)evictKeys.insert(keys[i]);
     }
   }
-  if(!switchHasInFlight&&evictKeys.empty())return;
+  if(!switchHasInFlight&&evictKeys.empty()&&!deferredIdleEvict)return;
 
-  bool stillInFlight=false;
+  bool stillInFlight=deferredIdleEvict;
   size_t submitsThisFrame=0;
   for(auto it=switchLoads.begin();it!=switchLoads.end();){
     auto& load=*it->second;

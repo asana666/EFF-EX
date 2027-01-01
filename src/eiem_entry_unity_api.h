@@ -245,6 +245,7 @@ inline void* matSetFloat = nullptr;
 inline void* matSetVector = nullptr;
 inline void* matSetColor = nullptr;
 inline void* matSetTexture = nullptr;
+inline void* matGetTexture = nullptr;
 inline void* matGetFloat = nullptr;
 inline void* matGetVector = nullptr;
 inline void* matGetColor = nullptr;
@@ -895,6 +896,7 @@ inline void Bind(void** assemblies, size_t count) noexcept {
       matSetVector         = Exact(materialClass, "SetVector", {"System.Int32", "UnityEngine.Vector4"}, "System.Void", false);
       matSetColor          = Exact(materialClass, "SetColor", {"System.Int32", "UnityEngine.Color"}, "System.Void", false);
       matSetTexture        = Exact(materialClass, "SetTexture", {"System.Int32", "UnityEngine.Texture"}, "System.Void", false);
+      matGetTexture        = Exact(materialClass, "GetTexture", {"System.Int32"}, "UnityEngine.Texture", false);
       matGetFloat          = Exact(materialClass, "GetFloat", {"System.Int32"}, "System.Single", false);
       matGetVector         = Exact(materialClass, "GetVector", {"System.Int32"}, "UnityEngine.Vector4", false);
       if (!matGetVector) matGetVector = Exact(materialClass, "GetColorImpl", {"System.Int32"}, "UnityEngine.Color", false);

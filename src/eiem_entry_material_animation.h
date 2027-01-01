@@ -63,6 +63,19 @@ struct Bound {
   bool observed = false;
   std::optional<Dissolve> dissolve;
   bool transient = false;
+  struct EmissionGuard {
+    bool active = false;
+    bool hasUseEmission = false;
+    int useEmissionId = 0;
+    float useEmissionVal = 1.f;
+    bool hasAlbedoAffect = false;
+    int albedoAffectId = 0;
+    float albedoAffectVal = 0.f;
+    bool hasEmissionColor = false;
+    int emissionColorId = 0;
+    Components emissionColorVal{1.f, 1.f, 1.f, 1.f};
+  };
+  EmissionGuard emissionGuard;
 };
 
 std::unordered_map<void*, Bound> bound;
@@ -161,6 +174,23 @@ void SubmitLayer2(Bound& b, Samples samples) {
       ov.colorMask = (property.kind == "COLOR") ? mask : 0u;
       for (int i = 0; i < 4; ++i) ov.values[i] = values[i];
       EiemRender::MergeVecSorted(l2.animVecs, property.id, ov);
+    }
+  }
+
+  if (!samples.empty() && b.emissionGuard.active) {
+    l2.preserveEmissionKeyword = true;
+    if (b.emissionGuard.hasUseEmission) {
+      EiemRender::UpsertFloatSorted(l2.animFloats, b.emissionGuard.useEmissionId, b.emissionGuard.useEmissionVal);
+    }
+    if (b.emissionGuard.hasAlbedoAffect) {
+      EiemRender::UpsertFloatSorted(l2.animFloats, b.emissionGuard.albedoAffectId, b.emissionGuard.albedoAffectVal);
+    }
+    if (b.emissionGuard.hasEmissionColor) {
+      EiemRender::VecPropOverride colOv{};
+      colOv.mask = 0x0Fu;
+      colOv.colorMask = 0x0Fu;
+      for (int i = 0; i < 4; ++i) colOv.values[i] = b.emissionGuard.emissionColorVal[i];
+      EiemRender::MergeVecSorted(l2.animVecs, b.emissionGuard.emissionColorId, colOv);
     }
   }
 
@@ -346,6 +376,7 @@ void ClearDefinition(Bound& b) {
   b.pendingDefinition.reset();
   b.properties.clear();
   b.sampleOwners.clear();
+  b.emissionGuard = {};
   b.definitionRevision = RuntimeControls::revision;
   Stop(b);
 }
@@ -406,6 +437,71 @@ std::vector<Property> Describe(void* material, std::map<std::string, Property> p
   return result;
 }
 
+void CaptureEmissionGuard(Bound& b, void* source) noexcept {
+  b.emissionGuard = {};
+  if (!UnityApi::Alive(source)) return;
+  bool bindsEmissive = false;
+  bool hasBoundUseEm = false, hasBoundAlbAff = false, hasBoundEmCol = false;
+  for (const auto& p : b.properties) {
+    if (p.name == "_EmissionBrightness" || p.name == "_EmissionColor") bindsEmissive = true;
+    if (p.name == "_UseEmission") hasBoundUseEm = true;
+    if (p.name == "_AlbedoAffectEmissive") hasBoundAlbAff = true;
+    if (p.name == "_EmissionColor") hasBoundEmCol = true;
+  }
+  if (!bindsEmissive) return;
+  try {
+    if (!UnityApi::MatIsKeywordEnabled(source, "_EMISSION")) return;
+    static int idUseEm = 0, idAlbAff = 0, idEmCol = 0;
+    if (!idUseEm) idUseEm = UnityApi::PropertyId("_UseEmission");
+    if (!idAlbAff) idAlbAff = UnityApi::PropertyId("_AlbedoAffectEmissive");
+    if (!idEmCol) idEmCol = UnityApi::PropertyId("_EmissionColor");
+    if (!idUseEm || !UnityApi::MatHasPropertyId(source, idUseEm)) return;
+    auto readFloat = [&](int pid, float& out) -> bool {
+      if (UnityApi::matGetFloatIcall) { out = UnityApi::matGetFloatIcall(source, pid); return std::isfinite(out); }
+      if (UnityApi::matGetFloat) { int id = pid; void* a[] = {&id}; out = Scalar<float>(UnityApi::matGetFloat, source, a); return std::isfinite(out); }
+      return false;
+    };
+    float useVal = 0.f;
+    if (!readFloat(idUseEm, useVal) || useVal <= 0.5f) return;
+    b.emissionGuard.active = true;
+    if (!hasBoundUseEm) {
+      b.emissionGuard.hasUseEmission = true;
+      b.emissionGuard.useEmissionId = idUseEm;
+      b.emissionGuard.useEmissionVal = useVal;
+    }
+    if (!hasBoundAlbAff && idAlbAff && UnityApi::MatHasPropertyId(source, idAlbAff)) {
+      float albVal = 0.f;
+      if (readFloat(idAlbAff, albVal)) {
+        b.emissionGuard.hasAlbedoAffect = true;
+        b.emissionGuard.albedoAffectId = idAlbAff;
+        b.emissionGuard.albedoAffectVal = albVal;
+      }
+    }
+    if (!hasBoundEmCol && idEmCol && UnityApi::MatHasPropertyId(source, idEmCol)) {
+      Components col{1.f, 1.f, 1.f, 1.f};
+      bool gotCol = false;
+      if (UnityApi::matGetColorIcall) {
+        UnityApi::Vec4Aligned v{};
+        UnityApi::matGetColorIcall(source, idEmCol, &v);
+        for (int i = 0; i < 4; ++i) col[i] = v.v[i];
+        gotCol = true;
+      } else if (UnityApi::matGetColor) {
+        int id = idEmCol;
+        void* a[] = {&id};
+        col = Scalar<Components>(UnityApi::matGetColor, source, a);
+        gotCol = true;
+      }
+      if (gotCol && std::isfinite(col[0]) && std::isfinite(col[1]) && std::isfinite(col[2]) && std::isfinite(col[3])) {
+        b.emissionGuard.hasEmissionColor = true;
+        b.emissionGuard.emissionColorId = idEmCol;
+        b.emissionGuard.emissionColorVal = col;
+      }
+    }
+  } catch (...) {
+    b.emissionGuard = {};
+  }
+}
+
 void Define(Bound& b, const Package& owner, std::vector<Property> properties) {
   std::vector<std::shared_ptr<EiemAnimationSamples::Owner>> owners;
   std::set<EiemAnimationSamples::Activity*> activities;
@@ -426,6 +522,7 @@ void Define(Bound& b, const Package& owner, std::vector<Property> properties) {
   b.properties = std::move(properties);
   b.sampleOwners = std::move(owners);
   b.definitionRevision = RuntimeControls::revision;
+  CaptureEmissionGuard(b, b.sourceMaterial.Get());
 }
 
 // Only retire the binding owned by the departing lease. Forget also stops
@@ -1055,6 +1152,10 @@ void Frame() {
       bool extOverride = RendererCompositor::HasExternalMaterialOverride(renderer);
       if (extOverride && assigned && RendererCompositor::SyncExternalOverrideIfRestored(renderer)) {
         extOverride = false;
+      }
+      if (b.emissionGuard.active && b.installed && assigned && !extOverride &&
+          RendererCompositor::IsGameReplacingSlot0(renderer)) {
+        RendererCompositor::EnsureGameReplEmissionKeyword(renderer);
       }
       if (assigned && b.observed && !extOverride && !b.dissolve && !hasTween && b.lastCheckedStateRev == curStateRev)
         continue;

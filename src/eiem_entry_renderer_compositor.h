@@ -135,6 +135,7 @@ struct MaterialAnimLayer {
   std::string expectedSourceBaseName; // Stripped base name so same-shader runtime clones (Instance/Clone) keep Layer 2
   EiemRender::FloatPropList animFloats;
   EiemRender::VecPropList animVecs;
+  bool preserveEmissionKeyword = false;
 
   bool hasDissolve = false;
   bool dissolveWaitingForMask = false;
@@ -189,6 +190,8 @@ struct AppliedHardwareState {
   PooledCloneKey pooledKey{};
   std::shared_ptr<PooledCloneEntry> pooledEntry;
   Ref gameReplSwappedMat;            // Weak Ref to game *_VFXInstance clone patched with Layer 1 shader/props
+  Ref staleGameReplMat;              // Weak Ref to pre-switch *_VFXInstance clone superseded by SwitchMaterial
+  bool staleVfxVanished = false;     // True while staleGameReplMat is actively dissolving/vanishing (e.g. special dash)
   Ref appliedShader;                 // Weak Ref to currently set shader on clonedMaterial
   std::string appliedShaderName;
   EiemRender::KeywordList appliedKeywords;
@@ -259,6 +262,7 @@ inline std::unordered_map<void*, RendererRecord> records;
 // Poll only while a temporary material owns a slot used by a switch,
 // surface rule or animation. Unity can restore it without a setter callback.
 inline std::unordered_set<void*> pendingMaterialRestores;
+inline std::unordered_set<void*> staleGameReplKeys;
 inline std::map<PooledCloneKey, std::shared_ptr<PooledCloneEntry>> pooledClones;
 // EFF-EX: bumped whenever a clone with a swapped shader is made (e.g. body water streaks), so
 // RuntimeMaterialOverrides can put its overlays on the new material right away. Main thread only.
@@ -381,6 +385,10 @@ inline void UpdateRecordCounters(RendererRecord& rec) noexcept {
     pendingMaterialRestores.insert(rec.rawPtr);
   else
     pendingMaterialRestores.erase(rec.rawPtr);
+  if (rec.hw.staleGameReplMat.Get() != nullptr && rec.layer0.switchMaterial.Get() != nullptr)
+    staleGameReplKeys.insert(rec.rawPtr);
+  else
+    staleGameReplKeys.erase(rec.rawPtr);
   SyncCounter(rec.countedVis, wantVis, activeVisCount);
   SyncCounter(rec.countedMat, wantMat, activeMatCount);
   SyncCounter(rec.countedBlock, wantBlock, activeBlockCount);
@@ -393,6 +401,7 @@ inline void UpdateRecordCounters(RendererRecord& rec) noexcept {
 
 inline void ClearRecordCounters(RendererRecord& rec) noexcept {
   pendingMaterialRestores.erase(rec.rawPtr);
+  staleGameReplKeys.erase(rec.rawPtr);
   SyncCounter(rec.countedVis, false, activeVisCount);
   SyncCounter(rec.countedMat, false, activeMatCount);
   SyncCounter(rec.countedBlock, false, activeBlockCount);
@@ -779,6 +788,24 @@ inline bool IsGameReplacingSlot0(void* r) noexcept {
   return rec && rec->native.gameReplacingSlot0;
 }
 
+inline void EnsureGameReplEmissionKeyword(void* r) noexcept {
+  if (!r || !UnityApi::Alive(r) || !UnityApi::matEnableKeyword) return;
+  auto* rec = FindRecord(r);
+  if (!rec || !rec->native.gameReplacingSlot0 || !rec->layer2.active || !rec->layer2.preserveEmissionKeyword) return;
+  try {
+    void* curSlot0 = UnityApi::GetSharedMaterial(r);
+    if (!UnityApi::Alive(curSlot0) || curSlot0 == rec->hw.clonedMaterial.Get() ||
+        curSlot0 == rec->hw.baseMaterial.Get() || curSlot0 == rec->layer0.switchMaterial.Get() ||
+        curSlot0 == rec->layer0.originalMaterial.Get()) return;
+    if (!UnityApi::MatIsKeywordEnabled(curSlot0, "_EMISSION")) {
+      if (void* kw = UnityApi::InternString("_EMISSION")) {
+        void* kArgs[] = {kw};
+        Call(UnityApi::matEnableKeyword, curSlot0, kArgs);
+      }
+    }
+  } catch (...) {}
+}
+
 inline bool SameMaterialShader(void* candMat, void* refShader, void* refMat) noexcept {
   if (!UnityApi::Alive(candMat) || !UnityApi::matShaderGet) return false;
   try {
@@ -857,6 +884,73 @@ inline bool MatchesMaterialFamily(void* candidate, void* expectedMat,
   }
 }
 
+// Detects whether a game *_VFXInstance material is currently vanishing/dissolving
+// (e.g. Lizhiyan's butterfly special dash using VFX_CHARACTER_DISSOLVE or alpha/dissolve floats).
+inline bool IsVfxMaterialVanished(void* mat, void* refShader, void* refMat) noexcept {
+  if (!UnityApi::Alive(mat)) return false;
+  if (!SameMaterialShader(mat, refShader, refMat)) return true;
+  try {
+    if (UnityApi::MatIsKeywordEnabled(mat, "VFX_CHARACTER_DISSOLVE")) return true;
+    static int idAlpha = 0, idDither = 0, idActorAlpha = 0, idOpacity = 0, idDissolve = 0, idDissolveAmt = 0;
+    static bool idsInit = false;
+    if (!idsInit) {
+      idsInit = true;
+      idAlpha = UnityApi::PropertyId("_Alpha");
+      idDither = UnityApi::PropertyId("_DitherAlpha");
+      idActorAlpha = UnityApi::PropertyId("_ActorAlpha");
+      idOpacity = UnityApi::PropertyId("_Opacity");
+      idDissolve = UnityApi::PropertyId("_Dissolve");
+      idDissolveAmt = UnityApi::PropertyId("_DissolveAmount");
+    }
+    auto readF = [&](int pid, float& out) -> bool {
+      if (!pid || !UnityApi::MatHasPropertyId(mat, pid)) return false;
+      if (UnityApi::matGetFloatIcall) { out = UnityApi::matGetFloatIcall(mat, pid); return std::isfinite(out); }
+      if (UnityApi::matGetFloat) { int id = pid; void* a[] = {&id}; out = Scalar<float>(UnityApi::matGetFloat, mat, a); return std::isfinite(out); }
+      return false;
+    };
+    float v = 0.f;
+    if ((readF(idAlpha, v) && v < 0.1f) || (readF(idDither, v) && v < 0.1f) ||
+        (readF(idActorAlpha, v) && v < 0.1f) || (readF(idOpacity, v) && v < 0.1f))
+      return true;
+    if ((readF(idDissolve, v) && v > 0.5f) || (readF(idDissolveAmt, v) && v > 0.5f))
+      return true;
+  } catch (...) {}
+  return false;
+}
+
+// Returns true when cur is a same-shader non-vanished game *_VFXInstance clone whose _BaseMap
+// does NOT match our active SwitchMaterial (e.g., cloned from the spawn-time vanilla placeholder
+// or an older $color variant before SyncGameRendererInfoSourceSlot0 took effect).
+inline bool IsStaleWrongTextureVfx(void* r, void* cur, void* switchMat, void* switchShader = nullptr) noexcept {
+  if (!UnityApi::Alive(cur) || !UnityApi::Alive(switchMat) || cur == switchMat) return false;
+  if (!IsGameReplacingMaterial(r, cur) || !UnityApi::matGetTexture) return false;
+  if (!SameMaterialShader(cur, switchShader, switchMat)) return false;
+  if (IsVfxMaterialVanished(cur, switchShader, switchMat)) return false;
+  static int baseMapId = 0;
+  if (!baseMapId) baseMapId = UnityApi::PropertyId("_BaseMap");
+  if (!baseMapId) return false;
+  if (UnityApi::matHasPropertyIdIcall &&
+      (!UnityApi::matHasPropertyIdIcall(switchMat, baseMapId) ||
+       !UnityApi::matHasPropertyIdIcall(cur, baseMapId))) {
+    return false;
+  }
+  try {
+    int pid = baseMapId;
+    void* args[] = {&pid};
+    void* swTex = Call(UnityApi::matGetTexture, switchMat, args);
+    if (!UnityApi::Alive(swTex)) return false;
+    void* curTex = Call(UnityApi::matGetTexture, cur, args);
+    if (curTex == swTex) return false;
+    if (UnityApi::Alive(curTex)) {
+      const std::string curTexName = UnityApi::Name(curTex);
+      if (curTexName.rfind("EFF_", 0) == 0) return false;
+    }
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
 // The same check applies on a setter event, a silent restore and the first
 // submission after rebind. A replacement must never validate against itself.
 inline bool CompatibleGameClone(const RendererRecord& rec, void* r, void* cur) noexcept {
@@ -867,6 +961,8 @@ inline bool CompatibleGameClone(const RendererRecord& rec, void* r, void* cur) n
   void* shader = useSwitch ? rec.layer0.switchShader.Get() :
       (rec.layer2.active ? rec.layer2.expectedSourceShader.Get() : rec.native.slot0Shader.Get());
   return cur != source && cur != rec.native.slot0Material.Get() && cur != rec.layer0.originalMaterial.Get() &&
+         !(useSwitch && cur == rec.hw.staleGameReplMat.Get() && !IsVfxMaterialVanished(cur, shader, selected)) &&
+         !(useSwitch && IsStaleWrongTextureVfx(r, cur, selected, shader)) &&
          IsGameReplacingMaterial(r, cur) &&
          // EFF-EX: FlushRecord puts the Layer 1 shader (body water streaks) on the game's own clone, and the game may
          // also clone our swapped material. Both stay compatible even though the source shader differs.
@@ -1068,7 +1164,7 @@ inline EiemRender::VisibilityInputs BuildVisInputs(const RendererRecord& rec, bo
     } else if (rec.retiredIntentOnly && ownsMesh) {
       vi.retiredCompanionHold = rec.layer0.retiredCompanionHold;
     }
-    vi.surfaceVis = rec.layer1.visible;
+    vi.surfaceVis = rec.hw.staleVfxVanished ? std::optional<bool>(false) : rec.layer1.visible;
   }
   return vi;
 }
@@ -1238,7 +1334,8 @@ inline void FlushRecord(RendererRecord& rec) {
                             rec.layer1.visible.has_value() ||
                             rec.layer2.dissolveVisible.has_value() ||
                             rec.retiredIntentOnly ||
-                            rec.hw.suppressed;
+                            rec.hw.suppressed ||
+                            rec.hw.staleVfxVanished;
     if (managesVis) {
       if (!rec.native.enabledCaptured) {
         rec.native.enabled = ReadHardwareEnabled(r);
@@ -1292,9 +1389,14 @@ inline void FlushRecord(RendererRecord& rec) {
           rec.native.externalMaterialOverride = true;
           rec.native.gameReplacingSlot0 = false;
         } else if (!CompatibleGameClone(rec, r, curCheck)) {
-          // A silent swap can change the shader while retaining the VFX suffix.
+          // A silent swap can change the shader while retaining the VFX suffix, or install a
+          // stale vanilla-placeholder *_VFXInstance whose _BaseMap differs from switchMat.
+          const bool staleWrongTex = UnityApi::Alive(switchMat) &&
+                                     ((curCheck == rec.hw.staleGameReplMat.Get() &&
+                                       !IsVfxMaterialVanished(curCheck, rec.layer0.switchShader.Get(), switchMat)) ||
+                                      IsStaleWrongTextureVfx(r, curCheck, switchMat, rec.layer0.switchShader.Get()));
           rec.native.gameReplacingSlot0 = false;
-          rec.native.externalMaterialOverride = curCheck != switchMat && curCheck != nativeMat &&
+          rec.native.externalMaterialOverride = !staleWrongTex && curCheck != switchMat && curCheck != nativeMat &&
                                                 IsGameReplacingMaterial(r, curCheck);
         }
       }
@@ -1402,6 +1504,13 @@ inline void FlushRecord(RendererRecord& rec) {
             for (const auto& [id, ov] : direct.vecs) {
               WriteVecOverrideToMaterial(curSlot0, readBase, id, ov);
               EiemLoadPerformance::Add(EiemLoadPerformance::Operation::MaterialValueWrite);
+            }
+            if (rec.layer2.preserveEmissionKeyword && UnityApi::matEnableKeyword &&
+                !UnityApi::MatIsKeywordEnabled(curSlot0, "_EMISSION")) {
+              if (void* kw = UnityApi::InternString("_EMISSION")) {
+                void* kArgs[] = {kw};
+                Call(UnityApi::matEnableKeyword, curSlot0, kArgs);
+              }
             }
           }
           if (UnityApi::Alive(baseMatPtr)) {
@@ -1890,6 +1999,11 @@ inline void SetSwitchMaterial(void* r, const Ref& originalMat, const Ref& switch
     // and restore our author material natively instead of the spawn-time placeholder!
     SyncGameRendererInfoSourceSlot0(r, switchMat.Get());
   } else {
+    rec.hw.staleGameReplMat = {};
+    if (rec.hw.staleVfxVanished) {
+      rec.hw.staleVfxVanished = false;
+      rec.dirty |= EiemRender::DirtyVisibility;
+    }
     void* restoreMat = UnityApi::Alive(originalMat.Get()) ? originalMat.Get() : rec.native.slot0Material.Get();
     if (UnityApi::Alive(restoreMat)) SyncGameRendererInfoSourceSlot0(r, restoreMat);
   }
@@ -1900,6 +2014,15 @@ inline void SetSwitchMaterial(void* r, const Ref& originalMat, const Ref& switch
                           switchTargetAlive ? switchMat.Get() : rec.native.slot0Material.Get()) ||
        (rec.layer1.active && SameMaterialShader(curUnwrapped, rec.layer1.resolvedShader.Get(), nullptr)) ||
        (prevSwitch && SameMaterialShader(curUnwrapped, prevSwitchShader.Get(), prevSwitch)));
+  const bool stalePlaceholderVfx = switchTargetAlive && isReplacingCur &&
+      !IsVfxMaterialVanished(curUnwrapped, rec.layer0.switchShader.Get(), switchMat.Get()) &&
+      (prevSwitch != switchMat.Get() || IsStaleWrongTextureVfx(r, curUnwrapped, switchMat.Get(), rec.layer0.switchShader.Get()));
+  if (stalePlaceholderVfx) {
+    // EFF-EX: curUnwrapped is a pre-switch or wrong-texture *_VFXInstance (often shared across
+    // hidden lazyParts that started on the same placeholder material). Never mutate it in place
+    // (which bleeds textures across sibling parts); mark it stale and install switchMat on slot 0.
+    rec.hw.staleGameReplMat = Ref::Make(curUnwrapped, true);
+  }
   const bool deadMaterialSlot = (curUnwrapped != nullptr && !UnityApi::Alive(curUnwrapped));
   if (!curUnwrapped) {
     // Empty slot-0 (e.g. dash vanish sharedMaterials=[]): yield to external override;
@@ -1914,7 +2037,7 @@ inline void SetSwitchMaterial(void* r, const Ref& originalMat, const Ref& switch
         (prevSwitch && MatchesMaterialFamily(curUnwrapped, prevSwitch, prevSwitchShader.Get(), prevSwitchBase)) ||
         (switchTargetAlive && MatchesMaterialFamily(curUnwrapped, switchMat.Get(), rec.layer0.switchShader.Get(), rec.layer0.switchBaseName))))) {
     rec.native.externalMaterialOverride = false;
-    rec.native.gameReplacingSlot0 = isReplacingCur;
+    rec.native.gameReplacingSlot0 = isReplacingCur && !stalePlaceholderVfx;
   } else {
     // Incompatible active VFX material (e.g. different shader during dash/skill): yield until restored.
     rec.native.externalMaterialOverride = true;
@@ -1978,9 +2101,13 @@ inline bool SyncExternalOverrideIfRestored(void* r) noexcept {
         rec->native.lastRejectedExternalOrigMat == origMat &&
         rec->native.lastRejectedExternalL2Mat == l2Mat &&
         rec->native.lastRejectedExternalL2 == rec->layer2.active;
-    const bool isGameRepl = CompatibleGameClone(*rec, r, cur);
+    const bool isStaleGameRepl = UnityApi::Alive(switchMat) &&
+                                 ((cur == rec->hw.staleGameReplMat.Get() &&
+                                   !IsVfxMaterialVanished(cur, rec->layer0.switchShader.Get(), switchMat)) ||
+                                  IsStaleWrongTextureVfx(r, cur, switchMat, rec->layer0.switchShader.Get()));
+    const bool isGameRepl = !isStaleGameRepl && CompatibleGameClone(*rec, r, cur);
     if (isGameRepl && rec->native.gameReplacingSlot0) return false;
-    if (!isGameRepl && cachedFamilyRejected) return false;
+    if (!isGameRepl && !isStaleGameRepl && cachedFamilyRejected) return false;
 
     const bool isSwitchFamily = UnityApi::Alive(switchMat) &&
                                 MatchesMaterialFamily(cur, switchMat, rec->layer0.switchShader.Get(), rec->layer0.switchBaseName);
@@ -1994,7 +2121,7 @@ inline bool SyncExternalOverrideIfRestored(void* r) noexcept {
                                                       rec->native.slot0Shader.Get(), rec->native.slot0BaseName);
 
     bool matched = false;
-    if (isGameRepl) {
+    if (isGameRepl || isStaleGameRepl) {
       matched = true;
     } else if (UnityApi::Alive(switchMat)) {
       matched = isSwitchFamily || isOrigFamily;
@@ -2017,7 +2144,7 @@ inline bool SyncExternalOverrideIfRestored(void* r) noexcept {
       SyncGameRendererInfoSourceSlot0(r, switchMat);
     rec->native.externalMaterialOverride = false;
     rec->native.gameReplacingSlot0 = isGameRepl;
-    if (!isSwitchFamily && !isGameRepl) {
+    if (!isSwitchFamily && !isGameRepl && !isStaleGameRepl) {
       CaptureNativeSlot0(*rec, cur);
       if (rec->layer2.active && cur != rec->layer2.expectedSourceMaterial.Get()) {
         rec->layer2.expectedSourceMaterial = Ref::Make(cur, false);
@@ -2040,7 +2167,63 @@ inline bool SyncExternalOverrideIfRestored(void* r) noexcept {
   }
 }
 
+inline void TickStaleVfxVanish() noexcept {
+  if (staleGameReplKeys.empty()) return;
+  static thread_local std::vector<void*> snap;
+  snap.assign(staleGameReplKeys.begin(), staleGameReplKeys.end());
+  for (void* r : snap) {
+    auto* rec = FindRecord(r);
+    if (!rec || !UnityApi::Alive(r)) {
+      staleGameReplKeys.erase(r);
+      continue;
+    }
+    void* sw = rec->layer0.switchMaterial.Get();
+    void* staleMat = rec->hw.staleGameReplMat.Get();
+    if (!UnityApi::Alive(sw) || !UnityApi::Alive(staleMat)) {
+      rec->hw.staleGameReplMat = {};
+      staleGameReplKeys.erase(r);
+      if (rec->hw.staleVfxVanished) {
+        rec->hw.staleVfxVanished = false;
+        rec->dirty |= EiemRender::DirtyVisibility;
+        try { FlushRecord(*rec); } catch (...) {}
+      }
+      continue;
+    }
+    // Check both the rejected stale VFX material and any live info.replacingMaterials[0]
+    // so special-dash dissolve/vanish hides switched lazyParts in lockstep with the body.
+    bool wantVanish = IsVfxMaterialVanished(staleMat, rec->layer0.switchShader.Get(), sw);
+    if (!wantVanish) {
+      if (void* info = ResolveGameRendererInfo(r); info && gameMatCtrl.infoMaterialReplacingField && gameMatCtrl.infoReplacingMatsField) {
+        try {
+          unsigned char replacing = 0;
+          il2cpp_field_get_value(info, gameMatCtrl.infoMaterialReplacingField, &replacing);
+          if (replacing != 0) {
+            void* repMats = nullptr;
+            il2cpp_field_get_value(info, gameMatCtrl.infoReplacingMatsField, &repMats);
+            if (void* rep0 = repMats ? ReadMaterialSlot0(repMats) : nullptr;
+                UnityApi::Alive(rep0) && rep0 != staleMat) {
+              wantVanish = IsVfxMaterialVanished(rep0, rec->layer0.switchShader.Get(), sw);
+            }
+          }
+        } catch (...) {}
+      }
+    }
+    if (wantVanish != rec->hw.staleVfxVanished) {
+      rec->hw.staleVfxVanished = wantVanish;
+      rec->dirty |= EiemRender::DirtyVisibility;
+      try { FlushRecord(*rec); } catch (...) {}
+      static unsigned vanishLogs = 0;
+      if (vanishLogs < 16) {
+        ++vanishLogs;
+        Log("[SWITCH-VFX-VANISH] renderer=%p vanished=%d stale=%s",
+            r, int(wantVanish), UnityApi::Name(staleMat).c_str());
+      }
+    }
+  }
+}
+
 inline void CheckPendingMaterialRestores(int frame) {
+  TickStaleVfxVanish();
   if (pendingMaterialRestores.empty() || (unsigned(frame) & 7u)) return;
   // FlushRecord can remove the current entry or cause another renderer to bind.
   const std::vector<void*> keys(pendingMaterialRestores.begin(), pendingMaterialRestores.end());
@@ -3061,7 +3244,30 @@ inline void HandleSetMaterialsImpl(void* r, CallOriginal&& callOriginal) {
         const bool isNativeBase = hasNativeBase &&
                                   MatchesMaterialFamily(cur, rec->native.slot0Material.Get(),
                                                         rec->native.slot0Shader.Get(), rec->native.slot0BaseName);
-        const bool isGameRepl = CompatibleGameClone(*rec, r, cur);
+        const bool curVanished = UnityApi::Alive(switchMat) && UnityApi::Alive(cur) &&
+                                 IsVfxMaterialVanished(cur, rec->layer0.switchShader.Get(), switchMat);
+        const bool isStaleGameRepl = UnityApi::Alive(switchMat) && cur != nullptr && !curVanished &&
+                                     ((cur == rec->hw.staleGameReplMat.Get() &&
+                                       SameMaterialShader(cur, rec->layer0.switchShader.Get(), switchMat)) ||
+                                      IsStaleWrongTextureVfx(r, cur, switchMat, rec->layer0.switchShader.Get()));
+        if (isStaleGameRepl) {
+          rec->hw.staleGameReplMat = Ref::Make(cur, true);
+          static unsigned staleRejectLogs = 0;
+          if (staleRejectLogs < 16) {
+            ++staleRejectLogs;
+            std::string shName;
+            try {
+              if (UnityApi::matShaderGet) {
+                if (void* sh = Call(UnityApi::matShaderGet, cur); UnityApi::Alive(sh)) shName = UnityApi::Name(sh);
+              }
+            } catch (...) {}
+            Log("[SWITCH-VFX-STALE-REJECT] renderer=%p cur=%s sh=%s dkw=%d switch=%s",
+                r, UnityApi::Name(cur).c_str(), shName.c_str(),
+                int(UnityApi::MatIsKeywordEnabled(cur, "VFX_CHARACTER_DISSOLVE")),
+                UnityApi::Name(switchMat).c_str());
+          }
+        }
+        const bool isGameRepl = !isStaleGameRepl && CompatibleGameClone(*rec, r, cur);
         bool extOverride = false;
         bool gameReplacing = false;
         // Yield immediately whenever the game swaps slot 0 to an incompatible combat/skill VFX
@@ -3070,6 +3276,9 @@ inline void HandleSetMaterialsImpl(void* r, CallOriginal&& callOriginal) {
         if (!cur || !rec->helperInitDetached) {
           if (!UnityApi::Alive(cur)) {
             extOverride = true;
+          } else if (isStaleGameRepl) {
+            extOverride = false;
+            gameReplacing = false;
           } else if (isGameRepl) {
             extOverride = false;
             gameReplacing = true;
@@ -3123,7 +3332,7 @@ inline void HandleSetMaterialsImpl(void* r, CallOriginal&& callOriginal) {
                 int(isSwitchFamily), int(isOrigMat), int(isExpectedL2));
           }
         }
-        if (!isSwitchFamily && !gameReplacing && !extOverride && UnityApi::Alive(cur)) {
+        if (!isSwitchFamily && !gameReplacing && !isStaleGameRepl && !extOverride && UnityApi::Alive(cur)) {
           CaptureNativeSlot0(*rec, cur);
           if (rec->layer2.active && isExpectedL2 && cur != rec->layer2.expectedSourceMaterial.Get()) {
             rec->layer2.expectedSourceMaterial = Ref::Make(cur, false);

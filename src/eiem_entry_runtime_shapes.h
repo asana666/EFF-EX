@@ -226,6 +226,8 @@ struct Bound {
     bool bindingPending = false;
     ULONGLONG bindingRetryAt = 0;
     ULONGLONG failedAt=0;
+    ULONGLONG stalledHiddenSince=0;
+    bool stalledLogged=false;
   };
   std::shared_ptr<LazyMaterial> lazyMaterial;
 };
@@ -1588,9 +1590,26 @@ void UpdateLazyMaterial(void* renderer,Bound& binding,const Spec& spec) {
             spec.package.c_str(),spec.part.c_str(),lm.material.c_str(),e.what());
       }
     }
+    auto noteStall=[&](const char* reason){
+      if(!lm.stalledHiddenSince)lm.stalledHiddenSince=GetTickCount64();
+      else if(!lm.stalledLogged&&GetTickCount64()-lm.stalledHiddenSince>=1500){
+        lm.stalledLogged=true;
+        static unsigned stallLogs=0;
+        if(stallLogs<32){
+          ++stallLogs;
+          const int rs=lm.requested?int(lm.requested->status):-1;
+          const int aliveMat=(lm.requested&&Alive(lm.requested->object.Get()))?1:0;
+          Log("[LAZY-PART-STALL] mod=%s part=%s mat=%s renderer=%p reason=%s reqStatus=%d aliveMat=%d extOv=%d gameRepl=%d nativeEn=%d",
+              spec.package.c_str(),spec.part.c_str(),lm.material.c_str(),renderer,reason,rs,aliveMat,
+              int(RendererCompositor::HasExternalMaterialOverride(renderer)),
+              int(RendererCompositor::IsGameReplacingSlot0(renderer)),int(binding.nativeEnabled));
+        }
+      }
+    };
     lm.waiting=lm.requested&&lm.requested->status==SwitchMaterial::Waiting;
     if(lm.waiting){
       // Hold newly toggled-on Part hidden until its async material finishes loading (zero flash).
+      noteStall("waiting");
       binding.authorVisible=false;
       return;
     }
@@ -1629,6 +1648,7 @@ void UpdateLazyMaterial(void* renderer,Bound& binding,const Spec& spec) {
                              RendererCompositor::IsGameReplacingSlot0(renderer))){
             // Defer initial reveal while a dash/vanish/VFX override holds slot 0 so we never
             // flash the spawn-time vanilla placeholder material; LazyActive retries next frame.
+            noteStall("ext-or-repl-apply");
             binding.authorVisible=false;
             return;
           }
@@ -1636,6 +1656,7 @@ void UpdateLazyMaterial(void* renderer,Bound& binding,const Spec& spec) {
         }
         if(!hadDisplayed&&(RendererCompositor::HasExternalMaterialOverride(renderer)||
                            RendererCompositor::IsGameReplacingSlot0(renderer))){
+          noteStall("ext-or-repl");
           binding.authorVisible=false;
           return;
         }
@@ -1645,9 +1666,12 @@ void UpdateLazyMaterial(void* renderer,Bound& binding,const Spec& spec) {
     }
     if(!materialReady){
       // Do not expose native placeholder material if lazy load failed or was retired.
+      noteStall("not-ready");
       binding.authorVisible=false;
       return;
     }
+    lm.stalledHiddenSince=0;
+    lm.stalledLogged=false;
     const bool wasSettled=lm.settled;
     lm.settled=true;
     binding.authorVisible=true;
@@ -1660,6 +1684,8 @@ void UpdateLazyMaterial(void* renderer,Bound& binding,const Spec& spec) {
   }
   // Hidden branch: zero-flicker sibling handoff — keep outgoing outfit visible for the
   // 1-4 frames while a sibling lazy outfit in the same model is asynchronously loading.
+  lm.stalledHiddenSince=0;
+  lm.stalledLogged=false;
   lm.waiting=false;
   lm.deferredForInactive=false;
   if(!binding.materialSwitch||!binding.materialSwitch->deferredForInactive)deferredInactiveRenderers.erase(renderer);
